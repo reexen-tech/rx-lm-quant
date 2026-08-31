@@ -1,0 +1,70 @@
+# ===== IDE / 编辑器 =====
+.idea/
+.cursor/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+ENV/
+
+# ===== 打包 / 构建产物 =====
+# 发布时按 vYYMMDD 生成，不入库
+/VERSION
+build/
+dist/
+/.release/
+*.egg-info/
+*.egg
+.eggs/
+pip-wheel-metadata/
+
+# ===== 测试 / Lint =====
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# ===== llama.cpp 本地编译 =====
+llama.cpp/build*/
+llama.cpp/.cache
+llama.cpp/logs
+llama.cpp/**/output
+llama.cpp/**/output_*
+llama.cpp/**/output-*
+
+# ===== 模型权重 / 量化产物 =====
+*.pth
+*.pt
+*.ckpt
+*.bin
+*.safetensors
+*.onnx
+*.gguf
+!llama.cpp/models/ggml-vocab-*.gguf*
+*.encodings
+
+# ===== 日志 / 示例输出 =====
+*.log
+logs/
+examples/output/
+examples/**/output/
+
+# ===== 大压缩包 =====
+*.tar
+*.tar.gz
+*.zip

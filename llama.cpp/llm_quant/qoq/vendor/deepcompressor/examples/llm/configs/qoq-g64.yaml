@@ -1,0 +1,80 @@
+# === REEX_QOQ BEGIN: 9B historical recipe with scale.0 = bf16 ===
+# Same as vendor qoq-g64.yaml except scale_dtypes[0] is bfloat16.
+# Historical 9B used this yaml + --smooth-proj-alpha 0.25 --smooth-proj-beta 0.75.
+quant:
+  calib:
+    num_samples: 128
+    seq_length: 1024
+    min_seq_length: 0
+    max_seq_length: 0
+  wgts:
+    dtype: uint4
+    zero_point: PostScale
+    group_shapes:
+    - - 1
+      - -1
+    - - 1
+      - 64
+    scale_dtypes:
+    - torch.bfloat16
+    - sint8
+    intermediate_dtypes:
+    - sint8
+    intermediate_levels:
+    - 0
+    needs_dequant_saturation: false
+    enable_kernel_gptq: true
+    kernel_gptq:
+      damp_percentage: 0.01
+      block_size: 128
+      num_inv_tries: 250
+      hessian_block_size: 512
+  ipts:
+    static: false
+    dtype: sint8
+    group_shapes:
+    - - 1
+      - -1
+    scale_dtypes:
+    - torch.bfloat16
+  opts: {}
+  enable_rotation: true
+  enable_reorder: true
+  reorder:
+    strategy: Manual
+    channel_metric: InputsAbsMax
+    channel_index: Sequential
+    skips:
+    - residual
+  enable_smooth: true
+  rotation:
+    transforms:
+    - out_proj
+  smooth:
+    enable_proj: true
+    proj:
+      objective: OutputsError
+      strategy: Manual
+      granularity: Layer
+      degree: 2
+      spans:
+      - - AbsMax
+        - AbsMax
+      alpha: 0.3
+      beta: 0.7
+      num_grids: 20
+      skips:
+      - qkv_proj
+      - up_proj
+      - out_proj
+    enable_attn: true
+    attn:
+      strategy: Manual
+      degree: 2
+      spans:
+      - - AbsMax
+        - AbsMax
+      alpha: 0.5
+      beta: 0
+      num_grids: 20
+# === REEX_QOQ END ===

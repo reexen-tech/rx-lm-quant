@@ -1,0 +1,547 @@
+# REEX 相对官方 llama.cpp 的变更清单
+
+当前官方基线：`ggml-org/llama.cpp@ece963f41b0b02d7a0d61436ae365762c073a4c8`。
+
+只记录**当前树**相对官方多了什么、改了什么。某次合入过程见 [official-merge-log/](official-merge-log/README.md)；以后怎么再合见 [sync.md](sync.md)。Q64 文件级清单和内核细节见 [REEX_Q64_CHANGES.md](REEX_Q64_CHANGES.md)，这里只讲模块职责和接缝。
+
+本目录嵌在 `rx-lm-quant` 中，没有独立官方 Git 历史，不能 `git merge upstream/main`。
+
+---
+
+## 修改规则
+
+往官方树上加能力时按下面做。目标是：开关关掉后热路径仍等于官方；下次合官方时能按标记把增量贴回去。
+
+**1. 新功能必须有宏开关。** 在 `ggml/CMakeLists.txt` 或根 `CMakeLists.txt` 登记选项，默认 OFF（产品例外：`GGML_USE_REEX_Q64` 默认 ON）。实现、头文件、CMake 源文件列表都包在对应宏里。关开关时：能编过；CPU/CUDA 热路径与官方等价；不得泄漏 `reex` / `REEX` 符号到官方路径。
+
+**例外：只加 CLI / 运行时参数、且默认关闭时，可以不包 CMake 宏。** 不传该参数时行为必须等于官方。实现仍进 `reex_*` 文件，官方文件只留带 `REEX BEGIN/END` 的短接缝。不要用「默认关的 CLI」去绕过 kernel / 库热路径的宏要求。
+
+**2. 能新建文件就新建，放到** `reex/`**。** 算法、表、kernel、工具、测试不要摊进官方 `.c/.cu`。按层放：
+
+| 层                 | 目录                                                                                           |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| 公共头 / 表        | `ggml/include/reex/`、`ggml/include/ggml-reex-*.h`                                         |
+| CPU                | `ggml/src/ggml-cpu/reex/`                                                                    |
+| CUDA               | `ggml/src/ggml-cuda/reex/`                                                                   |
+| llama 上层         | `src/reex/`、`src/llama-reex-*.h`                                                          |
+| 工具 / 测试 / 文档 | `tools/reex*`、`tests/reex/`、`tests/test-reex-*.cpp`、`docs/reex/`、`scripts/reex/` |
+| Python 量化包      | 根目录`llm_quant/`、`vision_quant/`（与官方转换器并列，不进 `reex/`）                    |
+
+文件名用 `reex_*` 或 `ggml-reex-*`。新文件在对应 `CMakeLists.txt` 里按开关加入编译。
+
+**3. 只有必须和官方源码耦合时才改官方文件。** **接缝**：类型表、op 分发、`supports_op`、计算图、CLI、量化/加载。接缝尽量短，官方文件里只留 include、表项、`#ifdef` 分支、一次函数调用；大块逻辑放回 `reex/`。
+
+**4. 接缝必须有成对标记，注释写清改了什么。** 推荐：
+
+```c
+// === REEX BEGIN: 一句话说明这段接什么 ===
+#ifdef GGML_USE_REEX_Q64
+    ...
+#endif
+// === REEX END ===
+```
+
+模块多时用 `REEX` / `REEX_Q64` / `REEX_TURBOQUANT` 区分。BEGIN 和 END 必须成对；不要只改官方代码不打标记。合官方时以目标官方为底稿，再按这些块移植。
+
+**5. 热路径替换写在调用点，不要新造通用包装。** 例如 LUT：每个 `expf`/`rsqrtf` 用 `#ifdef GGML_USE_REEX` 直接调 `ggml_*_lut_*_REEX`，`#else` 走 native。不要再加一层 `GGML_EXPF` / `REEX_CPU_RSQRT` 之类全文件包装。官方已有的接缝宏（如 FATTN 里的 `FATTN_EXPF`）沿用，不另起一套。
+
+**6. 公开 ABI 和类型号。** `include/llama.h` 不增加内部 ftype。内部类型走 500–529 私有号段，C / 私有 `llama_ftype` / Python 必须同号。`ggml.h` 里占位的 `ggml_type` / `GGML_OP_REEX_WHT` 可以不包 ifdef（关开关时 ID 仍占位），但实现必须包开关。
+
+**7. 改完同步这份清单。** 新模块补「做什么 / 自有文件 / 官方接缝」；只动接缝就更新对应表。开关表、合官方优先文件列表一并改。
+
+---
+
+## 怎么读这份清单
+
+每个模块分三块：
+
+- **做什么**：相对官方多出来的能力。
+- **自有文件**：`reex/`、私有头、内部工具等，合官方时通常整目录保留。
+- **官方接缝**：改了哪些官方文件、改的是表项/分发/CLI 还是计算图。合官方时这些是必须手工移植的点。
+
+产品默认：`GGML_USE_REEX_Q64=ON`，LUT / GEMM / TurboQuant / 文本 SageAttention / 视觉 SageAttention / HW dump 关。门禁只覆盖对称 `Q4_0_64`、`Q8_0_64`（量化须 `--pure`）。其余 Q64 变体源码保留、不进发布门禁。
+
+---
+
+## 类型编号与公开 ABI
+
+**做什么。** 给内部量化类型留私有数字号段，避免和官方从 43 继续往下加号冲突。公开 `include/llama.h` 的 `llama_ftype` **不增加** Q64 项，保持与官方 ABI 一致。
+
+当前分段：
+
+| 段                  | ID                | 用途                                 |
+| ------------------- | ----------------- | ------------------------------------ |
+| 官方                | 用到`Q2_0 = 42` | 不得改号                             |
+| TurboQuant          | `500–504`      | KV 缓存类型                          |
+| 空号                | `505–515`      | 给后续内部类型                       |
+| Q64                 | `516–529`      | 权重 block-64；门禁是`516`/`517` |
+| `GGML_TYPE_COUNT` | `530`           | 类型表长度                           |
+
+C/`ggml_type`、私有 `llama_ftype`、Python `GGMLQuantizationType` / `LlamaFileType` 必须同号。旧 REEX 数字编号（曾用 240 段）不兼容，必须重生成 GGUF。
+
+**自有文件。**
+
+- `src/llama-reex-ftype.h`：Q64 的 `LLAMA_FTYPE_MOSTLY_*` 常量，值为 516–529。
+
+**官方接缝。**
+
+- `ggml/include/ggml.h`：`ggml_type` 写入 500–529，并把 `GGML_TYPE_COUNT` 扩到 530；`ggml_op` 增加 `GGML_OP_REEX_WHT`（WHT 图节点，实现由 `REEX_TURBOQUANT` 编译）。这两处枚举**不包 ifdef**，关开关时 ID 仍占位。
+- `gguf-py/gguf/constants.py`、`gguf-py/gguf/quants.py`、`gguf-py/tests/test_quants.py`：Python 侧类型、块大小、Q4_0_64 参考量化。
+- `include/llama.h`：无 Q64 ftype。上层用私有头，不要把内部号写进公开 ABI。
+
+---
+
+## Q64 权重量化
+
+**做什么。** 对齐硬件的 block-64 权重量化。Legacy 每块 64 元素；K-quant 超块 256、子块 64。对称类型按二进制补码存权重（不再 `q − mid`）。CUDA 上这些类型不走官方 MMQ，而是强制 MMVQ，并让激活 scale 与 CPU 对齐（legacy 每 64、K-quant 每 256），换吞吐换数值一致。`GGML_REEX_BF16_SCALE` 同时控制 Legacy 权重 scale 和 CUDA MMVQ 激活 staging 的 `d/s`：关时均按 FP16，开时均按 BF16 RNE；两个官方布局兼容的 `block_q8_1` 继续共享一个 64 元素 `d`，不增加类型或改变缓冲区 / GGUF ABI。
+
+门禁：`Q4_0_64`、`Q8_0_64`。可选环境变量 `REEX_Q64_PSUM_BITS` 截断整数 Psum，模拟有限位宽。
+
+**自有文件。**
+
+- 块格式 / 参考量化：`ggml/include/reex/ggml-reex-q64*.h`、`ggml/src/ggml-reex-q64.c`
+- CPU `from_float` / `vec_dot`：`ggml/src/ggml-cpu/reex/reex_q64_quants.*`
+- CUDA 反量化、MMVQ、get_rows、激活量化：`ggml/src/ggml-cuda/reex/reex_q64_*.cuh`；其中 `reex_q64_activation.cuh` 私有解释 staging 的 16-bit `d/s`
+- MMQ 模板实例仍编译、热路径不用：`ggml/src/ggml-cuda/template-instances/mmq-instance-q*_64.cu`
+- HW dump（默认关）：`ggml/include/reex/ggml-reex-q64-hw-dump.h`、`ggml/src/ggml-reex-q64-hw-dump.c`、`ggml/src/ggml-cuda/reex/reex_q64_hw_dump.*`
+- 回归测试：`tests/test-reex-q64-activation-scale.cpp`（公开 `ggml_mul_mat`，CPU Q64 路径对照 CUDA decode / prefill）
+
+逐文件职责见 [REEX_Q64_CHANGES.md](REEX_Q64_CHANGES.md)。
+
+**官方接缝。**
+
+| 层              | 文件                                                                                                                                                                                         | 耦什么                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 类型表          | `ggml/src/ggml.c`                                                                                                                                                                          | `type_traits` 的 blck_size / to_float；`ggml_quantize_chunk` 按类型分发     |
+| 校验            | `ggml/src/ggml-quants.c`                                                                                                                                                                   | `validate_row_data`；`GGML_REEX_BF16_SCALE` 时 Legacy scale 按 BF16 解释    |
+| CPU 后端        | `ggml/src/ggml-cpu/ggml-cpu.c`                                                                                                                                                             | `type_traits_cpu`：`from_float` / `vec_dot` / `vec_dot_type`            |
+| CPU 算子        | `ggml/src/ggml-cpu/ops.cpp`                                                                                                                                                                | `GET_ROWS` 增加 Q64 分支                                                      |
+| CUDA 类型元数据 | `ggml/src/ggml-cuda/common.cuh`                                                                                                                                                            | qk / qr / qi                                                                    |
+| CUDA 反量化     | `ggml/src/ggml-cuda/convert.cu`                                                                                                                                                            | `to_fp16` / `to_fp32`                                                       |
+| CUDA gather     | `ggml/src/ggml-cuda/getrows.cu`                                                                                                                                                            | `get_rows` 分发                                                               |
+| CUDA MMVQ       | `ggml/src/ggml-cuda/mmvq.cu`                                                                                                                                                               | kernel 表、激活量化器、大 batch 按 ≤8 列切块；可选 HW dump                     |
+| CUDA MMQ        | `ggml/src/ggml-cuda/mmq.cu`、`mmq.cuh`                                                                                                                                                   | 表项仍在；Q64 热路径被`ggml-cuda.cu` 挡住                                     |
+| CUDA 调度       | `ggml/src/ggml-cuda/ggml-cuda.cu`                                                                                                                                                          | `supports_op`、`mul_mat` 强制 MMVQ、`mul_mat_id` 分块、fusion 对 Q64 关闭 |
+| 测试登记        | `tests/CMakeLists.txt`                                                                                                                                                                      | Q64 + CUDA 时登记激活 scale CPU/CUDA 回归                                   |
+| 量化            | `src/llama-quant.cpp`                                                                                                                                                                      | ftype→ggml_type、张量回退仍落在 block-64                                       |
+| 加载            | `src/llama-model-loader.cpp`                                                                                                                                                               | ftype 名称与类型映射                                                            |
+| CLI             | `tools/quantize/quantize.cpp`                                                                                                                                                              | `llama-quantize` 注册 Q64 格式名                                              |
+| 构建            | `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、`ggml/src/ggml-cpu/CMakeLists.txt`、`ggml/src/ggml-cuda/CMakeLists.txt`、`src/CMakeLists.txt`、`tools/quantize/CMakeLists.txt` | 开关、源文件、宏                                                                |
+
+`include/llama.h` 不改；quantize / loader 通过 `llama-reex-ftype.h` 拿到 ftype 常量。
+
+---
+
+## TurboQuant KV 压缩
+
+**做什么。** 把 K/V cache 压成内部类型：K 用 `TQ_K3`（3-bit + 块 WHT），V 用 `TQ_V2` / `TQ_V4` / `TQ_V_POLAR2` / `TQ_V_POLAR4`。写 cache 前对 K 做 WHT；读 attention 时对 Q 做同组 WHT，使 `<WHT(Q), WHT(K)> = <Q,K>`。可选 InnerQ：按通道 EMA 方差得到 `scale_inv`，在 WHT 前作用到 Q。head_dim 必须能被 128 整除，否则该层回退官方 cache 类型。
+
+开关 `REEX_TURBOQUANT`，默认 OFF。CLI：官方 `-ctk`/`-ctv` 增加 TQ 类型名，另有 `--tq-key-bits`、`--tq-value-bits`、`--tq-seed`、`--tq-innerq`。
+
+**自有文件。**
+
+- 参考量化（进 `libggml-base`）：`ggml/src/reex_turboquant_quants.h`、`ggml/src/reex_turboquant_quants_ref.c`（不在 `reex/` 子目录，历史位置，CMake 已登记）
+- CPU 量化 / WHT / codebook：`ggml/src/ggml-cpu/reex/reex_turboquant_*`
+- CUDA 反量化、KV 量化、WHT、FATTN 辅助：`ggml/src/ggml-cuda/reex/reex_turboquant_*`
+- FATTN 向量核实例：`ggml/src/ggml-cuda/template-instances/fattn-vec-instance-{f16-tq_v2,tq_k3-tq_*}.cu`
+- llama 层：`src/reex/reex_turboquant_layer_spec.*`（按层决定最终 K/V 类型）、`src/reex/reex_turboquant_innerq.*`
+- 离线生成常量表：`tools/reex/reex_turboquant_gen_*.cpp` → 写入 `reex_turboquant_wht_signs.inc` 等
+- 协议测试：`tests/reex/`、`tests/oracle/`
+
+**官方接缝。**
+
+| 层              | 文件                                                                                  | 耦什么                                                                  |
+| --------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 图算子          | `ggml/include/ggml.h`                                                               | `GGML_OP_REEX_WHT`；`ggml_reex_wht()` 仅 `REEX_TURBOQUANT`        |
+| 类型表 / 量化   | `ggml/src/ggml.c`                                                                   | TQ traits、`ggml_quantize_chunk`、WHT 节点构造                        |
+| CPU             | `ggml/src/ggml-cpu/ggml-cpu.c`、`ops.cpp`                                         | TQ`type_traits_cpu`、`GET_ROWS`、WHT 前向                           |
+| CUDA copy       | `ggml/src/ggml-cuda/cpy.cu`                                                         | F32→TQ_* 写 cache                                                      |
+| CUDA 调度       | `ggml/src/ggml-cuda/ggml-cuda.cu`                                                   | WHT 进 op switch；TQ 权重`mul_mat` 走 dequant+cuBLAS；`supports_op` |
+| CUDA FATTN      | `ggml/src/ggml-cuda/fattn.cu`                                                       | `FATTN_VEC_CASE` 注册 TQ_K3×TQ_V*；类型白名单                        |
+| KV 分配 / 读写  | `src/llama-kv-cache.cpp`、`llama-kv-cache.h`、`llama-kv-cache-iswa.*`           | 按层覆盖 cache 类型；WHT 写路径；head_dim 校验                          |
+| 混合模型 memory | `src/llama-memory-hybrid*.cpp/.h`                                                   | 把 per-layer 类型传进 KV                                                |
+| 计算图          | `src/llama-graph.cpp`、`llama-graph.h`                                            | `build_attn` 里对 Q 插 `ggml_reex_wht`；InnerQ `scale_inv`        |
+| 上下文          | `src/llama-context.cpp`、`llama-cparams.h`                                        | 启动日志、InnerQ 统计与 freeze                                          |
+| CLI             | `common/arg.cpp`、`common/common.h`、`common/common.cpp`                        | KV 类型表、`--tq-*`，环境变量 `REEX_TQ_*`                           |
+| 构建            | 根`CMakeLists.txt`、`ggml/CMakeLists.txt`、`src/CMakeLists.txt`、CUDA/CPU CMake | 宏与源文件                                                              |
+
+`ggml_cuda_reex_can_use_fattn_vector_kernel`（`fattn-policy.h`）目前只被 `tests/test-reex-fattn-policy.cpp` 引用，**还没接到** `fattn.cu`。
+
+---
+
+## LUT 激活近似
+
+**做什么。** 用分段线性/二次 LUT 近似 sin/cos/exp/log/silu/sigmoid/rsqrt/sqrt/reciprocal，对齐硬件查表。段数 `GGML_LUT_NUM_SEGMENTS_REEX`（16/31/63）。各算子可单独 `GGML_*_NO_LUT` 退回 native。默认核心输出先收到 FP16；`GGML_REEX_LUT_FP32_OUTPUT` 保持 FP32。`GGML_REEX_LUT_QUADRATIC_FIT` 选二次表。
+
+开关 `GGML_USE_REEX`，默认 OFF。Q4/Q8 精度门禁关 LUT。
+
+**自有文件。**
+
+- 表数据与配置：`ggml/include/ggml-reex-lut.h`、`ggml/include/reex/ggml-reex-lut-*`
+- 初始化：`ggml/src/ggml-reex-lut.cpp`
+- CPU 求值：`ggml/src/ggml-cpu/reex/reex_lut*.{h,cpp}`
+- CUDA 求值与常数上传：`ggml/src/ggml-cuda/reex/reex_lut.cu`、`reex_lut.cuh`
+
+**官方接缝。**
+
+`GGML_USE_REEX` 打开时，CPU/CUDA 热路径把对应 SFU 换成 LUT，写法是调用点上的 `#ifdef GGML_USE_REEX`，直接调 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`，不开则走 native。各算子仍可用 `GGML_REEX_*_NO_LUT` 单独退回 native。
+
+CPU：
+
+- `unary-ops.cpp`：sigmoid / exp / sqrt / sin / cos / log / expm1 / softplus / xielu / elu / tanh（2·sigmoid(2x)−1）
+- `vec.cpp` / `vec.h`：softmax exp、log、silu、sigmoid、exp、elu、div→reciprocal、tanh、GELU-tanh、GELU-quick
+- `binary-ops.cpp`：div → reciprocal
+- `ops.cpp`：norm/rms_norm/group_norm/l2_norm 的 rsqrt；softmax sinks 的 exp/reciprocal；RoPE yarn 的 log/reciprocal/sin/cos；RoPE `theta_scale` 的 exp(log)；timestep embedding；Flash Attention 的 exp/reciprocal/tanh；SSM / gated delta net 的 exp 与 `rsqrt(S_v)`；dsv4-hc 的 exp/reciprocal；swiglu_oai 的 exp/reciprocal；FWHT 的 rsqrt
+- `ggml-cpu.c`：`ggml_cpu_init()` 里先 `ggml_init_trigonometric_lut_REEX()` 再填 GELU 表
+
+CUDA：
+
+- `unary.cu` / `unary.cuh`：silu / sigmoid / exp / sin / cos / log / sqrt / gelu_quick / gelu-tanh / tanh / expm1 / elu / softplus / xielu / silu_back / swiglu_oai（exp+reciprocal）
+- `rope.cu`：RoPE sin/cos；`pow(theta_scale, p)` → exp(p·log)；yarn 的 log/reciprocal；fused RMS_NORM+MUL+ROPE 的 rsqrt
+- `norm.cu`：rsqrt
+- `softmax.cu`：exp、reciprocal
+- `fattn-common.cuh` / `fattn-*.cuh`：attention exp / reciprocal；logit_softcap 的 tanh
+- `softcap.cu`：tanh
+- `ssm-scan.cu`、`gated_delta_net.cu`：exp / log（softplus）；GDN 的 `rsqrt(S_v)`
+- `topk-moe.cu`：softmax exp、sigmoid、reciprocal、sqrt(softplus)
+- `binbcast.cu`：div → reciprocal
+- `tsembd.cu`：exp / log / sin / cos
+- `cross-entropy-loss.cu`：exp / log（前向）
+- `opt-step-adamw.cu`：sqrt（训练向）
+- `dsv4-hc.cu`：exp / reciprocal
+- `snake.cu`：sin
+- `fwht.cu`：`rsqrt(n)`
+- `ggml-cuda.cu`：`ggml_backend_cuda_init` 时 `ggml_cuda_init_trigonometric_lut_REEX(device)`
+
+硬件 LUT 只有 sin/cos、exp、log、reciprocal、rsqrt、sqrt。其余函数在调用点用这六张表组合：sigmoid/silu = exp+reciprocal；tanh = 2·sigmoid(2x)−1；expm1 = exp−1；softplus = log(1+exp)；pow(a,b) = exp(b·log(a))；div = mul·reciprocal。
+
+**不能组合、保持 native：** `erf` / GELU-erf（不是这六张表能拼出来的）。ALiBi 的 `get_alibi_slope` 仍是 device `powf`（`common.cuh` 不能 include LUT，会循环依赖）；Qwen3.5 的 `max_bias=0` 会直接返回 1。CUDA RoPE 启动器里一次算出来的 `theta_scale = freq_base^(-2/d)` 仍是 host IEEE；kernel 里按 dim 的 `theta_scale^p` 已走 exp/log。建图立即数 `kq_scale = 1/sqrt(d_head)` 仍是 host 常量。TurboQuant WHT 仍按 golden 用 `1/sqrtf`。
+
+---
+
+## DSP SFU LUT
+
+**做什么。** 同一套 REEX LUT 入口上的**另一套**六原语实现：把 `Program/sfu` 的定点二次插值器（Oberman/Siu，硬件 DSP SFU）接到 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`。官方热路径的调用点**不改**；sigmoid / silu / tanh / softplus 等仍用上面那节的组合。关 `GGML_REEX_LUT_SFU` 时走上一节的多项式 LUT。
+
+硬件表：exp2 / log2 / sqrt / rsqrt / sin 各 64 项，rcp 128 项。自然 `exp`/`log` 和弧度 `sin`/`cos` 在包装函数里换底（`exp(x)=exp2(x·log2e)`，`log(x)=log2(x)·ln2`，`sin/cos` 先乘 `2/π` 再查 `sin(π/2·x)` 表）。sqrt / rsqrt 按指数奇偶分 even/odd 两张表。
+
+开关 `GGML_REEX_LUT_SFU`，默认 OFF，**要求** `GGML_USE_REEX=ON`。与多项式路径编译期互斥：开 SFU 后不再加载 `ggml-reex-lut-data.h` 的 a/b/c 表，也不走 `GGML_LUT_NUM_SEGMENTS_REEX` / `GGML_REEX_LUT_QUADRATIC_FIT` / `GGML_REEX_LUT_FP32_OUTPUT`。各算子 `GGML_REEX_*_NO_LUT` 仍优先，退回 native。
+
+**自有文件。**
+
+- C-model + CUDA device 求值（同一份头）：`ggml/include/reex/ggml-reex-sfu-lut.h`
+- Host 系数表（从 `Program/sfu/lut/*.txt` 生成）：`ggml/include/reex/ggml-reex-sfu-lut-data.h`
+
+**官方接缝。**
+
+不新增 op 分发。只在已有 LUT 包装里加 `#elif defined(GGML_REEX_LUT_SFU)`，改调 `ggml_reex_sfu_expf` / `logf` / `rcpf` / `sqrtf` / `rsqrtf` / `sinf` / `cosf`：
+
+- CPU：`ggml/src/ggml-cpu/reex/reex_lut.cpp`（sin/cos）、`reex_lut_direct.cpp`（exp）、`reex_lut_normalized.cpp`（sqrt/log/rcp/rsqrt）
+- CUDA：`ggml/src/ggml-cuda/reex/reex_lut.cuh`（同样六个包装）
+- 表定义与上传：`ggml/src/ggml-cuda/unary.cu` 在 `GGML_REEX_SFU_LUT_DEFINE` 下实例化 `__constant__` 表；`ggml_cuda_init_trigonometric_lut_REEX` 里 `cudaMemcpyToSymbol` 拷 exp2/log2/rcp/sqrt_{even,odd}/rsqrt_{even,odd}/sin。开 SFU 时跳过多项式 `GGML_CUDA_REEX_COPY_TABLE`
+- CMake：`ggml/CMakeLists.txt` 登记选项与 `GGML_USE_REEX` 依赖；`ggml-cpu/CMakeLists.txt`、`ggml-cuda/CMakeLists.txt` 给对应 target 加 `GGML_REEX_LUT_SFU`
+
+编译：`-DGGML_USE_REEX=ON -DGGML_REEX_LUT_SFU=ON`。
+
+---
+
+## REEX GEMM
+
+**做什么。** 实验性 W4（官方 `Q4_K`）× 激活 GEMM，激活可选 Q8 / Q16 / FLOAT（`GGML_REEX_GEMM_ACTIVATION`）。用来对照硬件整数 GEMM，不是 Q64 产品路径。与 `GGML_CPU_REPACK` 互斥。
+
+开关 `GGML_REEX_GEMM`，默认 OFF。
+
+**自有文件。**
+
+- CPU：`ggml/src/ggml-cpu/reex/reex_gemm_cpu.*`（Q16/FLOAT vec_dot；Q8 主要是对照接口，CPU 主分发仍用官方 `Q4_K×Q8_K`）
+- CUDA：`ggml/src/ggml-cuda/reex/reex_gemm_cuda.*`、`reex_dispatch.cuh`（层过滤、是否走 Q16 matmul）
+- 相关 trace：`reex_cuda_trace.*`、`reex_q16_trace.*`
+
+**官方接缝。**
+
+- `ggml/src/ggml-cuda/ggml-cuda.cu`：`ggml_cuda_mul_mat` / `mul_mat_id` 在官方 MMVQ/MMQ/cuBLAS 之前，若 `GGML_USE_REEX_GEMM_CUDA` 且激活为 Q16，可改走 `ggml_cuda_mul_mat_reex_q16`。
+- `ggml/src/ggml-cpu/ggml-cpu.c`：include GEMM 头；`Q4_K` 的 `vec_dot` **仍指向官方** `ggml_vec_dot_q4_K_q8_K`。CPU GEMM 函数给测试/对照，没有替换官方 CPU matmul 分发。
+- CMake：`ggml/CMakeLists.txt` 选项与互斥检查；CPU/CUDA CMake 登记源文件。
+
+---
+
+## BF16 层间总线
+
+**做什么。** 让层间激活用 BF16 走，进官方 matmul 前再 cast 回 F32，并保住 stride。
+
+开关 `GGML_REEX_BF16_PIPELINE`，默认 OFF。
+
+**自有文件。** 无独立目录；逻辑写在官方 CUDA / 计算图里。
+
+**官方接缝。**
+
+- `ggml/src/ggml-cuda/ggml-cuda.cu`：激活 cast kernel；matmul / MoE 入口把低精度 src1 提成 F32 再进官方路径。
+- `ggml/src/ggml-cuda/norm.cu`：pipeline 打开时 include `convert.cuh`；BF16 RMSNorm 走 `reex_rms_norm_lowp*` 后 return，F32 仍走官方 `rms_norm_f32_cuda`。
+- `src/llama-graph.cpp`：FlashAttn 前把 BF16 Q/K/V cast 成 FA kernel 能吃的类型。
+- `src/models/qwen35.cpp`、`src/models/qwen35moe.cpp`：层边界 `reex_cast_bf16`；dense / MoE 都接。
+- `src/models/qwen3moe.cpp`：**已去掉**原 FP16 pipeline 接缝（`reex_cast_f16` / `reex_fp16_pipeline`），关 BF16 开关时与官方同图。
+- `src/models/delta-net-base.cpp`：低精度 pipeline 存完后把 fused GDN 张量契约拉回 F32。Prefill chunk-local K/V GEMM 走 `reex_gdn_mul_mat_w8bf16`（W 端在线 `Q8_0`，Q/P BF16）。
+- `src/llama-graph.cpp`：`reex_gdn_mul_mat_w8bf16` 在 `GGML_REEX_GDN_STEP_BF16` 下把 W 端 F32 动态量化为 `Q8_0`，再反量化成 BF16 与 Q/P 做 BF16×BF16 GEMM。
+- `ggml/src/ggml-cuda/gated_delta_net.cu`：`GGML_REEX_BF16_PIPELINE` 打开时对 q/k/v/beta/g/out 做 bf16 roundtrip，叠在 LUT exp/rsqrt 接缝上。
+- `src/CMakeLists.txt`、`ggml/src/CMakeLists.txt`：把宏传到 `llama` / `ggml-base`。
+
+---
+
+## CUDA BF16 FMA（decode mmvf + 2D/3D SIMT GEMM）
+
+**做什么。** 官方 BF16 `mul_mat` 在 decode 走 mmvf（权重升 FP32 再 `FFMA.FTZ`），prefill 走 mmf / cuBLAS（`bf16×bf16→f32`）。NVIDIA 上 3D `mul_mat_id`（routed 专家）decode/prefill 都走 mmf（`tile_C` 仍是 `float`），不走 mmvf。打开后 Ampere+ 用同一套 `__hfma2(nv_bfloat162)`：激活 F32→BF16，packed `bf16×bf16+bf16`，两个 lane 加成 F32 再 reduce。`mul_mat` / `mul_mat_id` 输出仍是 F32。PTX `fma.rn.bf16x2`；sm_120 热循环是 `F2FP.BF16.F32.PACK_AB` + `HFMA2.BF16_V2`（不是 IEEE FP16 的 `HFMA2`）。`PREC_F32` 仍走官方 FP32 acc。
+
+TODO（同一套 `__hfma2`，先不实现）：
+
+- `n_seq>1` / `ne[2]!=1` 的 batched 权重 GEMM：现在 `should_use` 退回 mmf/cuBLAS。
+- 全注意力 `Q@K` / `attn@V`：激活 GEMM，图上 `PREC_F32`，FMA 拦不到。内层可以同样 F32→BF16 pack 再 `HFMA2.BF16_V2`，dst 仍 F32；KQ 分数对动态范围敏感，要重测 KLD。
+- FlashAttn 内部点积：另一套 kernel，不是上面的 SIMT GEMM。
+- GDN BF16×BF16 `mul_mat`（chunk / AR）在 `GGML_REEX_GDN_STEP_BF16` 下走 `reex_gdn_bf16_mm`，内层 FMA 与本宏相同；不进 2D 权重 intercept。`SSM_CONV` / norm `MUL` / FlashAttn 仍不是这条。
+
+三条路径共用一个开关：
+
+- **decode 2D**（`n_tokens=1`）：已有 mmvf，`type_acc = nv_bfloat16`。
+- **prefill 2D**（`n_tokens>1`）：自写 SIMT GEMM，拦所有 2D BF16 `mul_mat`（路由 / QKV / 共享专家 / lm_head）。
+- **3D `mul_mat_id`**（decode 与 prefill）：自写 SIMT，按 ids 选专家，内层 FMA 与上面相同。NVIDIA 官方这条不走 mmvf，必须自己拦。ids 在 device 上读，不走需要 host sync 的 sorted fallback。
+
+开关 `GGML_REEX_BF16_FMA`，默认 OFF。关开关时与官方相同。旧名 `GGML_REEX_BF16_MMVF` 已替换。
+
+**自有文件。** `ggml/src/ggml-cuda/reex/reex_bf16_fma_mm.cuh`、`reex_bf16_fma_mm.cu`。decode 乘加仍接在已有 `ggml_cuda_mad`。
+
+**官方接缝。**
+
+- `ggml/src/ggml-cuda/common.cuh`：`nv_bfloat162` 的 `ggml_cuda_mad` → `__hfma2`
+- `ggml/src/ggml-cuda/mmvf.cu`：decode `type_acc = nv_bfloat16`；`PREC_DEFAULT` 且 `bf16_mma_hardware_available` 时选用
+- `ggml/src/ggml-cuda/ggml-cuda.cu`：prefill 在 mmf / cuBLAS 前拦 2D BF16 `mul_mat`；`mul_mat_id` 在 mmf 前拦 3D BF16
+- `ggml/CMakeLists.txt`、`ggml/src/ggml-cuda/CMakeLists.txt`：登记开关；开开关才编译 GEMM 文件
+
+编译：`-DGGML_CUDA=ON -DGGML_REEX_BF16_FMA=ON`。
+
+Serving：只改路由存储 0.0038；gate + 当前 decode 2D/3D FMA 0.0075；全量 C1 0.0060、再叠 2D/3D 0.0075，均门禁 **A**。Prefill：只改路由存储 0.0051；gate + 当前 2D/3D FMA 0.0088；全量 C1 0.0066、再叠 2D/3D 0.0094，均门禁 **A**。过程行（瘦 2D / 只 2D / 08-25 无 3D 的 Serving）见实验文档，不要和结论表混列。两套口径不要混列。
+
+---
+
+## GDN BF16×BF16 SIMT GEMM
+
+**做什么。** `GGML_REEX_GDN_STEP_BF16` 把 GDN `mul_mat` 两边 cast 成 BF16。官方 CUDA 见 `src1!=F32` 就进 cuBLAS（`CUDA_R_16BF` + `COMPUTE_32F`）。改为与 `reex_bf16_fma_mm` 同一套 packed `__hfma2`：两边已是 BF16，不再从 F32 pack；dst 仍 F32。额外覆盖 GDN 的 batched `ne[2]/ne[3]`（chunk × head），这是 2D 权重 FMA intercept 明确不做的。命中失败（非 NVIDIA / 奇数 K / `PREC_F32` 等）回退 cuBLAS。
+
+开关随 `GGML_REEX_GDN_STEP_BF16`；不要求 `GGML_REEX_BF16_FMA`。
+
+**自有文件。** `ggml/src/ggml-cuda/reex/reex_gdn_bf16_mm.cuh`、`reex_gdn_bf16_mm.cu`。
+
+**官方接缝。**
+
+- `ggml/src/ggml-cuda/common.cuh`：`nv_bfloat162` 的 `ggml_cuda_mad` 在 `BF16_FMA` 或 `GDN_STEP_BF16` 下编译
+- `ggml/src/ggml-cuda/ggml-cuda.cu`：在 `src1!=F32` 的 cuBLAS 回退之前拦 BF16×BF16
+- `ggml/src/ggml-cuda/CMakeLists.txt`：开 `GDN_STEP_BF16` 才编译该 kernel
+
+---
+
+## Linear Attention 定点 roundtrip
+
+**做什么。** 提供可复用的 `ggml_reex_fixed_quant_roundtrip()` 图节点。输入输出均保持 F32
+容器和原 shape；沿 dimension 0 每 64 元素独立做对称 INT8/INT16 fake quant，末尾不足
+64 的 block 单独量化。scale 经 BF16 RNE roundtrip，整数采用 RNE、zero-point 0 和
+`[-127,127]` / `[-32767,32767]` 饱和，再反量化为 F32。
+
+开关 `GGML_REEX_LINEAR_ATTN_FIXED_SIM`，默认 OFF；开启时要求
+`GGML_REEX_BF16_SCALE=ON`。
+
+**自有文件。**
+
+- CPU：`ggml/src/ggml-cpu/reex/reex_fixed_quant_roundtrip.*`
+- CUDA：`ggml/src/ggml-cuda/reex/reex_fixed_quant_roundtrip.*`；
+  `reex_gated_delta_net_fixed.*` 为 tagged Qwen3.5 fused GDN 提供 correctness-first
+  AR/chunk kernel。该 kernel 保持 fused operator，不拆图；每个 block 拥有完整列向量，
+  Q/K/gate/beta 按真实 ≤64 元素块做 INT8，state/V/KV reduction/prediction/residual/delta
+  按真实 ≤64 元素块做 INT16，scale 均为 BF16 RNE。矩阵 state/gated-state 沿每列的
+  row dimension 分块，其余中间量沿 column dimension 分块。
+- 测试：`tests/test-reex-fixed-quant-roundtrip.cpp`
+
+**官方接缝。**
+
+- `ggml/include/ggml.h`：`GGML_OP_REEX_FIXED_QUANT_ROUNDTRIP` 占位（关开关仍占 ID）；`ggml_reex_fixed_quant_roundtrip` / `ggml_reex_mark_linear_attn_fixed_sim` 声明包在 `GGML_REEX_LINEAR_ATTN_FIXED_SIM` 里。
+- `ggml/src/ggml.c`：builder 与 `ggml_reex_mark_linear_attn_fixed_sim`（给 `GGML_OP_SSM_CONV` / `GGML_OP_GATED_DELTA_NET` 写 op_params 标签）。
+- `ggml/src/ggml-cpu/ggml-cpu.c`、`ggml-cpu.cpp`：include、`compute_forward` / `supports_op`；CPU 实现调用 `reex_fixed_quant_roundtrip_f32_rows`。关开关时该 op `GGML_ABORT`。
+- `ggml/src/ggml-cuda/ggml-cuda.cu`：CUDA dispatch / `supports_op` 转到 `ggml_cuda_op_reex_fixed_quant_roundtrip`。
+- `ggml/src/ggml-cuda/gated_delta_net.cu`：读标签后 **tagged** 节点转给 `ggml_cuda_op_reex_gated_delta_net_fixed` 后 return；untagged/default 仍走官方 fused kernel。官方 kernel 里仍留有 `#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM` 的 inline fake-quant（tagged 已 early-return，合官方时整块跟着走）。
+- `ggml/src/ggml-cuda/ssm-conv.cu`：官方 conv kernel 增加 `fixed_sim` / `weight_bits`；定点 helper 目前写在该官方文件里（尚无 `reex_ssm_conv*`）。
+- `src/models/qwen35.cpp`、`qwen35moe.cpp`：Linear Attention 投影（`in_proj` / gate / `out_proj`）始终 `build_lora_mm`（Q64 W4A8）；FIXED_SIM 只给 conv / fused GDN / L2-before-QK 打标。
+- CMake：`ggml/CMakeLists.txt` 选项（要求 `GGML_REEX_BF16_SCALE` + `GGML_CUDA`）；CPU/CUDA/`ggml-base` 源文件与宏；`tests/CMakeLists.txt` 登记 `test-reex-fixed-quant-roundtrip`。
+- 宏由 `ggml-base` `PUBLIC` 传到 `llama`，`src/CMakeLists.txt` 不再单独 `target_compile_definitions`。
+
+---
+
+## SageAttention A8W8 与视觉编码器
+
+**做什么。** 用 INT8 QK/PV（group=64）替换部分 attention：
+
+- 文本路径由编译期开关 `REEX_SAGE_A8W8` 控制，默认 OFF；打开后仍可用 `LLAMA_REEX_SAGE_A8W8=0` 或 `LLAMA_REEX_SAGE_GROUP` 在运行时关/改组。该路径包括 fused decode/prefill、非 FA mul_mat 和可选 Q8 KV cache。
+- 视觉路径由独立编译期开关 `REEX_SAGE_VISION` 控制，默认 OFF；运行时必须显式设置 `LLAMA_REEX_SAGE_VISION=1`。它只接 Qwen3VL 视觉塔标记的 `FLASH_ATTN_EXT` 节点，不要求编译或启用文本 `REEX_SAGE_A8W8`。
+
+当前视觉门禁是 `Q=F32`、`K/V=F16`、`D=72`、MHA、batch=1、无 mask/sinks，patch 序列上限 16384；不满足条件时自动回退官方 FlashAttention。视觉 kernel 在内部把 Q/K/V 动态量化到 INT8，保持输出 F32。
+
+**自有文件。**
+
+- 公共头：`ggml/include/ggml-reex-sage.h`（1a per-channel V side-store 的 C API）
+- CUDA：`ggml/src/ggml-cuda/reex/reex_sage_*.cu/.cuh`，含 `reex_sage_fused_decode_1a.cu`、`reex_sage_v_pc_*.cu/.cuh/.cpp`
+- llama 上层：`src/reex/reex_sage_attention.cpp/.h`
+
+**官方接缝。**
+
+- `ggml/include/ggml.h`、`ggml/src/ggml.c`：给 `FLASH_ATTN_EXT` op 参数增加视觉 Sage marker 的 set/get。
+- `ggml/src/ggml-cuda/fattn.cu`：文本 fused decode（含 1a per-channel V）/ prefill 与视觉 Sage 各自按编译宏抢官方 FA；视觉路径还提供独立 scratch 大小，include 与 dispatch 均有 `REEX BEGIN/END`。
+- `ggml/src/ggml-cuda/set-rows.cu`：官方 `ggml_cuda_op_set_rows` 末尾调用 `reex_sage_v_pc_on_set_rows`（F32 V 行镜像进 INT8 side-store）。
+- `ggml/src/ggml-cuda/cpy.cu`、`ggml-cuda.cu`：INT8 KV copy 与 full_mm。
+- `src/llama-graph.cpp`：`build_attn_mha` 里 FA 判定、QK/PV mul_mat、softmax scale。
+- `src/llama-context.cpp`：可选把 KV cache 设成 Q8。
+- `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`：只给 Qwen3VL 视觉 attention 节点写 marker；其他模型不命中。视觉宏打开时，`MTMD_DEBUG_EMBEDDINGS_FILE` 可把调试 embedding 写成二进制。
+- `tests/test-backend-ops.cpp`：D=72 的短序列正确性与 P=5776/P=12400 split-K smoke。
+- 根 / `src/` / `ggml/src/ggml-cuda/` 的 `CMakeLists.txt`：文本与视觉开关可独立组合；1a 源文件挂在 `REEX_SAGE_A8W8` 下。
+
+不移植已删除的 QSERVE/QOQ 参考路径。
+
+---
+
+## 硬件导出与离线工具
+
+**做什么。** 三条离线/调试链，都不改官方推理语义（HW dump 除外：打开后会在 MMVQ 热路径插记录）。
+
+1. **Q64 HW dump**（`REEX_Q64_HW_DUMP`，编译期，默认关）：MMVQ 记下权重块、激活、Psum。产品构建不得定义。实现见 Q64 自有文件；接缝在 `mmvq.cu` 和 `common/debug.cpp`（`cb_eval` 边界）。
+2. `tools/reex-hw-convert`（`REEX_HW_CONVERT`）：把 GGUF 里 Legacy Q64 权重从 native 行主序块重排成硬件 tile 序。纯 CPU，不碰计算图。
+3. `tools/reex-gemm-datagen`（`REEX_GEMM_DATAGEN`）：生成 GEMM 对照数据（bin/csv），与 hw-convert 共用排布原语。
+
+**官方接缝。** 根 `CMakeLists.txt` 登记两个工具 target；dump 还改 `common/debug.cpp` / `common/debug.h`。工具源码全在 `tools/reex`*。
+
+---
+
+## 其他上层接缝
+
+`REEX_CUSTOM_UNIFIED_SPLIT`**。** `src/llama-reex-custom.h` 解析环境变量；`src/llama-model.cpp` 在 recurrent/hybrid 多 sequence 时决定是否走自定义 unified split。与 TurboQuant 无关，合官方时跟 `llama-model.cpp` 的 memory 构造一起看。
+
+`GGML_REEX_KV_EXPERIMENTAL`**。** `ggml/CMakeLists.txt` / `src/CMakeLists.txt` 会定义宏，**源码里目前没有引用**。不要当成已接线的 KV 功能。
+
+**MoE / 层 dump。** `common/debug.cpp` 在官方 `cb_eval` 上增加 `REEX_DUMP_DIR`、`REEX_DUMP_LAYER`、`REEX_DUMP_MOE_ONLY`。给黄金对照，不是推理功能。
+
+---
+
+## llm_quant、vision_quant 与 GGUF sidecar
+
+**做什么。** 官方 `convert_hf_to_gguf` 之前的文本塔与视觉塔权重量化预处理：
+
+| 方法        | 产物                            | 之后                                                       |
+| ----------- | ------------------------------- | ---------------------------------------------------------- |
+| GPTQ        | HF staging + packed Q64 sidecar | 转换器**直接写** Q64 GGUF，禁止再 `llama-quantize` |
+| AWQ         | 融了 scale/clip 的浮点 HF       | F16 GGUF →`llama-quantize`                              |
+| SmoothQuant | 平滑后的浮点 HF                 | 同上                                                       |
+| SpinQuant   | R1/R2/R4 旋转（可再接 GPTQ）    | 视是否 GPTQ                                                |
+| Vision PTQ  | 校准视觉权重与 scale 的 sidecar | 转换器覆盖 mmproj 权重后写 Q8_0 / Q8_0_64 GGUF             |
+
+算法细节在 `llm_quant/README.md`、`llm_quant/docs/` 和 `vision_quant/README.md`。
+
+**自有文件。**
+
+- 包：`llm_quant/`（`gptq/`、`awq/`、`smoothquant/`、`spinquant/`、`adapters/`）
+- 视觉包：`vision_quant/`（校准、PTQ4ViT、Q8_0/Q8_0_64、sidecar、GGUF adapter、测试与文档）
+- 根脚本：`export_gptq_hf.py`、`export_awq_hf.py`、`export_nvfp4_hf.py`、`export_spinquant_hf.py`、`export_awq_r1learned_qwen35.py`、`optimize_spinquant_r1.py`、`validate_gptq_gguf.py`
+
+**官方接缝。**
+
+- `conversion/base.py` 的 GPTQ 接缝：
+
+  - 惰性加载 `llm_quant.gptq.gguf_adapter.GPTQGGUFAdapter`
+  - 有 sidecar 时用它的 `file_type`
+  - `prepare_tensors` 优先写出 packed 权重，并要求 sidecar 被完整消费
+- `--reex-outtype-all`（默认关）：打开后转换器不再强制任何张量为 F32（1D、norm、路由器、SSM、bias 都跟 `--outtype`）。关开关时与官方相同。取代已删除的 `--reex-bf16-gate-inp`。
+- 孤立实验「HF 原生 F32 → BF16」：`scripts/reex/gguf_store_native_f32_as_bf16.py` 从已有 BF16 GGUF 只改写 `blk.*.ssm_a` / `blk.*.ssm_norm.weight`。
+- 运行时 C1（只为能跑，**不是** BF16 计算）：`llama-graph.cpp` `build_norm` 以及 `qwen35.cpp` / `qwen35moe.cpp` 的 `ssm_dt`/`ssm_a`/`ssm_conv1d` 使用处，若权重不是 F32 则 `ggml_cast` 到 F32。各接缝有 `TODO(--reex-outtype-all C2)`：应改成 kernel 直接吃 BF16（`F32×BF16→F32` / `SSM_CONV`），不要物化 F32 副本。
+- `conversion/base.py` 的 `REEX_VISION_QUANT` 接缝：
+
+  - 接收并加载 `VisionQuantGGUFAdapter`，校验模型来源和目标 outtype
+  - 在官方 tensor 映射与量化前覆盖校准后的 HF 视觉权重
+  - 增加 `MOSTLY_Q8_0_64` 的 Python 量化分支，并要求 sidecar 被完整消费
+- `convert_hf_to_gguf.py` 的 `REEX_VISION_QUANT` 接缝：
+
+  - 官方 `--outtype` 增加 `q8_0_64`（整段参数包在 `REEX_VISION_QUANT BEGIN/END`）
+  - CLI 增加 `--vision-quant-sidecar`；sidecar 仅允许本地 `--mmproj` 的 Q8_0 / Q8_0_64 导出，并传入 `ModelBase`
+- `gguf-py/gguf/constants.py`：`Q8_0_64` / `MOSTLY_Q8_0_64 = 517`（500–529 私有号段）
+
+AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作流，不修改默认推理或无 sidecar 的转换行为。
+
+实验说明：[Qwen3.5-35B-A3B-HF转BF16_GGUF全量分阶段实验.md](Qwen3.5-35B-A3B-HF转BF16_GGUF全量分阶段实验.md)
+
+---
+
+## llama-perplexity：prefill + decode 评测
+
+**做什么。** 默认 `llama-perplexity` 整段大 batch 前向，计分也走 prefill kernel。`--reex-ppl-prefill-decode`（默认关；属规则 1 的 CLI 例外，不包 CMake 宏）改成每个 chunk：前半用 `-b/-ub` prefill 写 KV，再对官方后半（`n_ctx/2-1`，`-c 4096` 即 2047）做 `n_tokens=1` decode 计 PPL/KL。加速用更少 `--chunks`。关开关等于官方。阶段 A serving 数字见实验文档，不要和 prefill 门禁表混列。
+
+**自有文件。** `tools/perplexity/reex_ppl_prefill_decode.h`、`reex_ppl_prefill_decode.cpp`（`tools/reex/` 被 `REEX_TURBOQUANT` 挡住，不能放那边）。
+
+**官方接缝。**
+
+- `common/common.h`、`common/arg.cpp`：`--reex-ppl-prefill-decode`
+- `tools/perplexity/perplexity.cpp`：include、魔数/`n_scored` 读写、chunk 一次调用 `reex_ppl_eval_chunk`、`n_seq=1`；serving logits 魔数为 `RPDLOG01`，不能和官方 `_logits_` cache 混用
+- `tools/perplexity/CMakeLists.txt`：把上述 cpp 加入 `llama-perplexity-impl`
+
+---
+
+## 测试、脚本、文档
+
+**自有、不合进官方语义。**
+
+- 测试：`tests/reex/`、`tests/test-reex/`、`tests/test-reex-*.cpp`、`tests/oracle/`
+- 脚本：`scripts/reex/`（验证入口 `scripts/reex/reex_validate.sh`、三方快照 `scripts/reex/sync_official_snapshot.py`、LUT 矩阵与数据集辅助脚本、`gguf_store_native_f32_as_bf16.py`）
+- 文档：`docs/reex/`（本目录）
+
+**官方接缝。** `tests/CMakeLists.txt` 按开关加内部测试；各层 CMake 已在对应模块列出。
+
+---
+
+## 构建开关一览
+
+定义在 `ggml/CMakeLists.txt` 和根 `CMakeLists.txt`。
+
+| 开关                                                            | 默认      | 模块                                                    |
+| --------------------------------------------------------------- | --------- | ------------------------------------------------------- |
+| `GGML_USE_REEX_Q64`                                           | ON        | Q64                                                     |
+| `GGML_REEX_BF16_SCALE`                                        | OFF       | Q64 Legacy 权重及 CUDA 激活 `d/s` 用 BF16               |
+| `GGML_USE_REEX`                                               | OFF       | LUT                                                     |
+| `GGML_LUT_NUM_SEGMENTS_REEX`                                  | 16        | LUT 段数                                                |
+| `GGML_REEX_*_NO_LUT`                                          | OFF       | 单算子退回 native                                       |
+| `GGML_REEX_LUT_FP32_OUTPUT` / `GGML_REEX_LUT_QUADRATIC_FIT` | OFF       | LUT 数值形态                                            |
+| `GGML_REEX_LUT_SFU`                                           | OFF       | DSP SFU 定点 LUT；要求`GGML_USE_REEX`                 |
+| `GGML_REEX_GEMM` / `GGML_REEX_GEMM_ACTIVATION`              | OFF / Q16 | GEMM                                                    |
+| `GGML_REEX_BF16_PIPELINE`                                     | OFF       | 层间 BF16 总线                                          |
+| `GGML_REEX_BF16_FMA`                                          | OFF       | BF16`__hfma2`（decode mmvf + 2D/3D SIMT GEMM）     |
+| `GGML_REEX_GDN_STEP_BF16`                                     | OFF       | GDN state BF16；BF16×BF16 走 `reex_gdn_bf16_mm`（HFMA2） |
+| `GGML_REEX_BF16_MMVF`                                         | OFF       | decode mmvf 的 BF16`__hfma2`                          |
+| `GGML_REEX_LINEAR_ATTN_FIXED_SIM`                             | OFF       | Linear Attention INT8/INT16 fake quant；要求 BF16 scale |
+| `REEX_TURBOQUANT`                                             | OFF       | TurboQuant                                              |
+| `REEX_SAGE_A8W8`                                              | OFF       | SageAttention A8W8                                      |
+| `REEX_SAGE_VISION`                                            | OFF       | 视觉 SageAttention                                      |
+| `REEX_HW_CONVERT` / `REEX_GEMM_DATAGEN`                     | OFF       | 离线工具                                                |
+| `REEX_Q64_HW_DUMP`                                            | 关        | 编译期 MMVQ dump                                        |
+| `GGML_REEX_KV_EXPERIMENTAL`                                   | OFF       | 目前无源码引用                                          |
+
+运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`。
+
+---
+
+## 合官方时优先看的接缝文件
+
+实现隔离在 `reex/` 的，整目录拷过去即可。下面这些官方文件每次都要对照移植：
+
+1. `ggml/include/ggml.h`（类型号、`GGML_OP_REEX_WHT`、`GGML_OP_REEX_FIXED_QUANT_ROUNDTRIP`、`GGML_TYPE_COUNT`）、`ggml/include/ggml-reex-sage.h`
+2. `ggml/src/ggml.c`、`ggml-quants.c`
+3. `ggml/src/ggml-cpu/ggml-cpu.c`、`ggml-cpu.cpp`、`ops.cpp`
+4. `ggml/src/ggml-cuda/ggml-cuda.cu`、`mmvq.cu`、`mmvf.cu`、`common.cuh`、`mmq.cu`/`mmq.cuh`、`convert.cu`、`getrows.cu`、`cpy.cu`、`set-rows.cu`、`fattn.cu`、`gated_delta_net.cu`、`ssm-conv.cu`、`unary.cu`/`unary.cuh`、`rope.cu`、`norm.cu`、`softmax.cu`
+5. `src/llama-quant.cpp`、`llama-model-loader.cpp`、`llama-kv-cache.cpp`、`llama-graph.cpp`、`llama-graph.h`、`llama-context.cpp`、`llama-model.cpp`
+6. `src/models/qwen35.cpp`、`qwen35moe.cpp`、`qwen3moe.cpp`、`delta-net-base.cpp`
+7. `common/arg.cpp`、`common/common.cpp`、`common/debug.cpp`、`common/common.h`
+8. `tools/quantize/quantize.cpp`、`tools/perplexity/perplexity.cpp`、`tools/perplexity/CMakeLists.txt`
+9. `conversion/base.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
+10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
+11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
+
+更新日期：2026-08-26。
