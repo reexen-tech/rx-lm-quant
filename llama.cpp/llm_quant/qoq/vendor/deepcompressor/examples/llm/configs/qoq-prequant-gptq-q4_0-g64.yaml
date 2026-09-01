@@ -1,0 +1,64 @@
+quant:
+  calib:
+    num_samples: 128
+    seq_length: 1024
+    min_seq_length: 0
+    max_seq_length: 0
+  wgts:
+    dtype: sint4
+    zero_point: null
+    group_shapes:
+    - - 1
+      - 64
+    scale_dtypes:
+    - torch.float16
+    needs_dequant_saturation: false
+    enable_kernel_gptq: true
+    kernel_gptq:
+      damp_percentage: 0.01
+      block_size: 128
+      num_inv_tries: 250
+      hessian_block_size: 512
+  ipts:
+    dtype: null
+  opts:
+    dtype: null
+  enable_rotation: true
+  enable_reorder: true
+  reorder:
+    strategy: Manual
+    channel_metric: InputsAbsMax
+    channel_index: Sequential
+    skips:
+    - residual
+  enable_smooth: true
+  rotation:
+    transforms:
+    - out_proj
+  smooth:
+    enable_proj: true
+    proj:
+      objective: OutputsError
+      strategy: Manual
+      granularity: Layer
+      degree: 2
+      spans:
+      - - AbsMax
+        - AbsMax
+      alpha: 0.3
+      beta: 0.7
+      num_grids: 20
+      skips:
+      - qkv_proj
+      - up_proj
+      - out_proj
+    enable_attn: true
+    attn:
+      strategy: Manual
+      degree: 2
+      spans:
+      - - AbsMax
+        - AbsMax
+      alpha: 0.5
+      beta: 0
+      num_grids: 20

@@ -1,0 +1,314 @@
+{
+  "abc_lut": {
+    "commit": "f79d30064b3d12266cc3ef2657f5fa96d3575873",
+    "dirty": true
+  },
+  "coefficient_precision": "fp32",
+  "default_segments": 16,
+  "fit_schemes": [
+    "linear",
+    "quadratic"
+  ],
+  "header": {
+    "path": "ggml/include/reex/ggml-reex-lut-data.h",
+    "sha256": "74163a7b024abea932b1ae56fb76e510f19561975ac42030f1d3030224b7add9"
+  },
+  "headers": {
+    "linear": {
+      "path": "ggml/include/reex/ggml-reex-lut-data-linear.h",
+      "sha256": "244adb7f198e96a2c01f2ba848f2f733adda539991c7b96051d5c0101553ad28"
+    },
+    "quadratic": {
+      "path": "ggml/include/reex/ggml-reex-lut-data-quadratic.h",
+      "sha256": "bbecb7551c514d13d09885d44b44a7ffd8c5b3a901e2a421a1b54c9c061634ee"
+    }
+  },
+  "layouts": {
+    "linear": {
+      "16": {
+        "output_dir": "ada300_bxc_16segments",
+        "runner": {
+          "path": "lut_fp/test_ada300_bxc_16seg.py",
+          "sha256": "aef39cd8bece806c7010de8ee622196b6246b25ecc0682d71bfff49082959b7a"
+        },
+        "tables": {
+          "exponential": {
+            "path": "lut_fp/output/ada300_bxc_16segments/exponential_exp2_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[0,1) exp2 core",
+            "sha256": "089c08e1d097e0d639a44c47ccb672b5797965c3df4f30abdb29a3483754a639"
+          },
+          "log": {
+            "path": "lut_fp/output/ada300_bxc_16segments/log_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "5e86bc7d17c68905dad9432e8c07d1521857ba0a31eb78a7564a1da64f7fdc9b"
+          },
+          "reciprocal": {
+            "path": "lut_fp/output/ada300_bxc_16segments/reciprocal_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "32d20246646a989de1337b6f1a3b5136450d60f21150db7035c62ee1b3e75274"
+          },
+          "rsqrt": {
+            "path": "lut_fp/output/ada300_bxc_16segments/rsqrt_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "cb03b82cedc0d7b68cacc49c27dbddd517b82da4ce130d89617decb28cd8b11a"
+          },
+          "sin": {
+            "path": "lut_fp/output/ada300_bxc_16segments/sin_halfpi_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[0,pi/2] shared sin core",
+            "sha256": "1e85933782034444f15a6fb2dcbdb852130555ce81fd74c2605794ddf1afbfa8"
+          },
+          "sqrt": {
+            "path": "lut_fp/output/ada300_bxc_16segments/sqrt_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "777da4ee8a46e34f956b51d718d187094745a058670444bd3f5778f07c0e615d"
+          }
+        }
+      },
+      "31": {
+        "output_dir": "ada300_bxc_31segments",
+        "runner": {
+          "path": "lut_fp/test_ada300_bxc_31seg.py",
+          "sha256": "12cb16e9be0335ebc500fcb54886071ab8812a1d4aa685ba852c4f76a62f8d26"
+        },
+        "tables": {
+          "exponential": {
+            "path": "lut_fp/output/ada300_bxc_31segments/exponential_exp2_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[0,1) exp2 core",
+            "sha256": "c7e5764b16e8afe95e6bbd324fa24f456b203c36266cf198143349acc8f5c3b7"
+          },
+          "log": {
+            "path": "lut_fp/output/ada300_bxc_31segments/log_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "25f43f849cbaec52c379a6c37983d5a4963d12e7b6012f1f3123580de59a39cc"
+          },
+          "reciprocal": {
+            "path": "lut_fp/output/ada300_bxc_31segments/reciprocal_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "c2bb7a6c6cad8550c73a8f3fb10180255c29e7b55f3ad73d87aaf816964e02f0"
+          },
+          "rsqrt": {
+            "path": "lut_fp/output/ada300_bxc_31segments/rsqrt_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "ae82e3b44f35a8dc028fc1d4a8232e0b734592c265f2f9f367a8159a29bc7f6c"
+          },
+          "sin": {
+            "path": "lut_fp/output/ada300_bxc_31segments/sin_halfpi_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[0,pi/2] shared sin core",
+            "sha256": "4f156c083e9351d3366abababaf01cd114741388d087b06e36d16b6778639549"
+          },
+          "sqrt": {
+            "path": "lut_fp/output/ada300_bxc_31segments/sqrt_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "e687ba1b84b99ce029eaaf5da0072f473f3e8e26ab58ec19ac5c08c500ddccb5"
+          }
+        }
+      },
+      "63": {
+        "output_dir": "ada300_bxc_63segments",
+        "runner": {
+          "path": "lut_fp/test_ada300_bxc_63seg.py",
+          "sha256": "9c6a27b8a2fc0d342f17f4c005992c4a16dc8753411d4be7d0633e09ef71ae26"
+        },
+        "tables": {
+          "exponential": {
+            "path": "lut_fp/output/ada300_bxc_63segments/exponential_exp2_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[0,1) exp2 core",
+            "sha256": "c2548bc12d40eefd80941a99142ee762e65ba6ed08e6d14ed3faff58a7a1dc7a"
+          },
+          "log": {
+            "path": "lut_fp/output/ada300_bxc_63segments/log_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "79167e5f82058f3e8cfaf194c88708c3365dc3da86dcea6064f477f9d825d4f3"
+          },
+          "reciprocal": {
+            "path": "lut_fp/output/ada300_bxc_63segments/reciprocal_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "0f4ff31e7c2b214e215092aa0588aa899ff721dc5d45724f4fb93839256c2240"
+          },
+          "rsqrt": {
+            "path": "lut_fp/output/ada300_bxc_63segments/rsqrt_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "f551593b2e4c112388483c5bc515428898241bb53e37c3439eb62d2829247eda"
+          },
+          "sin": {
+            "path": "lut_fp/output/ada300_bxc_63segments/sin_halfpi_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[0,pi/2] shared sin core",
+            "sha256": "02acc1498b3012026355ebe2c8b14ef723378e07bbd6f14c8177c0aefa0adda3"
+          },
+          "sqrt": {
+            "path": "lut_fp/output/ada300_bxc_63segments/sqrt_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "13be06913122fe4b3e25bf5adbc6cdc61a2038847d580eec1fea23a96a1831e6"
+          }
+        }
+      }
+    },
+    "quadratic": {
+      "16": {
+        "output_dir": "ada300_abc_16segments",
+        "runner": {
+          "path": "lut_fp_abc/test_ada300_abc_16seg.py",
+          "sha256": "c8bce76a15c360dda77291912e6f3c89509cfd5c048d84a70145d0a5e19284fb"
+        },
+        "tables": {
+          "exponential": {
+            "path": "lut_fp_abc/output/ada300_abc_16segments/exponential_exp2_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[0,1) exp2 core",
+            "sha256": "82ce8de15ef0041917996772657026679832574bdcc6dfb14c00ecc7c897c956"
+          },
+          "log": {
+            "path": "lut_fp_abc/output/ada300_abc_16segments/log_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "1a56137504168af1b8b50cee17308c351dba69379a2de2d71b1a9952da6c1165"
+          },
+          "reciprocal": {
+            "path": "lut_fp_abc/output/ada300_abc_16segments/reciprocal_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "687d5273e7b44d9c984518f366acd6ee9daa8d1e58333d4e2a0ae9c8e66dfec5"
+          },
+          "rsqrt": {
+            "path": "lut_fp_abc/output/ada300_abc_16segments/rsqrt_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "188d7c39dbb31c0254e9711e1016d678b17ed7cffa9e0c2fed62586feff2cb3d"
+          },
+          "sin": {
+            "path": "lut_fp_abc/output/ada300_abc_16segments/sin_halfpi_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[0,pi/2] shared sin core",
+            "sha256": "aae705211074ef935fbcd34091ca0d030ce83a356e6f631d46bc8c829ea197c8"
+          },
+          "sqrt": {
+            "path": "lut_fp_abc/output/ada300_abc_16segments/sqrt_normalized_fp32_lut.json",
+            "segments": 16,
+            "semantics": "[1,2) normalized core",
+            "sha256": "fd62691f98c6cc87a9070891a7f36faa5fd4ebb733aa07bc8579493ddac6ce62"
+          }
+        }
+      },
+      "31": {
+        "output_dir": "ada300_abc_31segments",
+        "runner": {
+          "path": "lut_fp_abc/test_ada300_abc_31seg.py",
+          "sha256": "51acf66065bd245c412d61090b328af7c16996b6cadb18884d38c9eb58bedda6"
+        },
+        "tables": {
+          "exponential": {
+            "path": "lut_fp_abc/output/ada300_abc_31segments/exponential_exp2_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[0,1) exp2 core",
+            "sha256": "50fee16dca570af269a7701b016f598bc8f7506815c1ba89ac750d4e730cb03f"
+          },
+          "log": {
+            "path": "lut_fp_abc/output/ada300_abc_31segments/log_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "4afb38391bb89a3af0683b6ea1eb92845e2db7b9e042919da5a6c55eb89a6581"
+          },
+          "reciprocal": {
+            "path": "lut_fp_abc/output/ada300_abc_31segments/reciprocal_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "09e34f214ee07793a5c2081b94b3712aa7b805d389baf2cefc89ef20dc908816"
+          },
+          "rsqrt": {
+            "path": "lut_fp_abc/output/ada300_abc_31segments/rsqrt_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "31b1a720d04590fbe8e352df8556b7d03db41f74f4e7f08d4e34e2389eb0288d"
+          },
+          "sin": {
+            "path": "lut_fp_abc/output/ada300_abc_31segments/sin_halfpi_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[0,pi/2] shared sin core",
+            "sha256": "75696072c458f12eeae6545bde1cd3b1bc5a9f798b939a84b9f4db40060346e8"
+          },
+          "sqrt": {
+            "path": "lut_fp_abc/output/ada300_abc_31segments/sqrt_normalized_fp32_lut.json",
+            "segments": 31,
+            "semantics": "[1,2) normalized core",
+            "sha256": "284baa25a1437f715a4ab8a0b16ca12219db28c03f67b1a971617553c1f64efb"
+          }
+        }
+      },
+      "63": {
+        "output_dir": "ada300_abc_63segments",
+        "runner": {
+          "path": "lut_fp_abc/test_ada300_abc_63seg.py",
+          "sha256": "a4ec1119cc14cc4032317a5ef3d74297f01607cb70004178faa692e1ce30df1b"
+        },
+        "tables": {
+          "exponential": {
+            "path": "lut_fp_abc/output/ada300_abc_63segments/exponential_exp2_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[0,1) exp2 core",
+            "sha256": "9a0399b05140242088696d56d56c2357ca9ad2ee5b285f33b03d7bba9fbd8ab9"
+          },
+          "log": {
+            "path": "lut_fp_abc/output/ada300_abc_63segments/log_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "93fe64fbbac006d1729e32e0429fbb3f0197b77890bac31d58787d959cfcdbfa"
+          },
+          "reciprocal": {
+            "path": "lut_fp_abc/output/ada300_abc_63segments/reciprocal_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "c268c7655852b952cb0a72f4762818f779a542739d3d423031ee5b88534adb22"
+          },
+          "rsqrt": {
+            "path": "lut_fp_abc/output/ada300_abc_63segments/rsqrt_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "67928ad371bbfd67a960a07b18fee159317a1eec8a967b6c1b4fa5c33dec18d9"
+          },
+          "sin": {
+            "path": "lut_fp_abc/output/ada300_abc_63segments/sin_halfpi_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[0,pi/2] shared sin core",
+            "sha256": "83b6c997abad603b2c23854bbab6d035daa4e1cd6b6354027f707cf291703b0f"
+          },
+          "sqrt": {
+            "path": "lut_fp_abc/output/ada300_abc_63segments/sqrt_normalized_fp32_lut.json",
+            "segments": 63,
+            "semantics": "[1,2) normalized core",
+            "sha256": "2d6be09dbe24b0dd19ae08daab381f14510dc244350e485e1df72a35cdea7f9d"
+          }
+        }
+      }
+    }
+  },
+  "optimized_output_precision": "fp32",
+  "schema": "ada300-pwnl-lut-data-v1",
+  "segment_compare": "effective FP32 upper bound derived from range_float",
+  "supported_output_precisions": [
+    "mixed_fp16",
+    "fp32"
+  ],
+  "supported_segments": [
+    16,
+    31,
+    63
+  ]
+}

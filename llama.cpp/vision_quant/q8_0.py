@@ -1,0 +1,267 @@
+"""GGUF Q8_0-compatible fake quantization and PTQSL scale search."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+
+Q8_0_BLOCK_SIZE = 32
+Q8_0_QMAX = 127
+
+
+def _require_q8_shape(
+    value: torch.Tensor, block_size: int = Q8_0_BLOCK_SIZE
+) -> None:
+    if value.ndim < 1 or value.shape[-1] % block_size:
+        raise ValueError(
+            f"Q8_0 requires the last dimension to be divisible by {block_size}, "
+            f"got {tuple(value.shape)}"
+        )
+
+
+def _round_away_from_zero(value: torch.Tensor) -> torch.Tensor:
+    """Match C ``roundf`` used by ggml's reference Q8_0 quantizer."""
+
+    return torch.where(value >= 0, torch.floor(value + 0.5), torch.ceil(value - 0.5))
+
+
+def minmax_q8_0_scales(
+    value: torch.Tensor, *, block_size: int = Q8_0_BLOCK_SIZE
+) -> torch.Tensor:
+    """Return one scale for every contiguous Q8 block."""
+
+    _require_q8_shape(value, block_size)
+    blocks = value.float().reshape(*value.shape[:-1], -1, block_size)
+    return blocks.abs().amax(dim=-1) / Q8_0_QMAX
+
+
+def fake_quantize_q8_0(
+    value: torch.Tensor,
+    scales: torch.Tensor | None = None,
+    *,
+    return_codes: bool = False,
+    block_size: int = Q8_0_BLOCK_SIZE,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Quantize and dequantize using Q8 signed codes and FP16 scales."""
+
+    _require_q8_shape(value, block_size)
+    original_shape = value.shape
+    blocks = value.float().reshape(*value.shape[:-1], -1, block_size)
+    raw_scales = (
+        minmax_q8_0_scales(value, block_size=block_size)
+        if scales is None
+        else scales.float()
+    )
+    if raw_scales.shape != blocks.shape[:-1]:
+        raise ValueError(
+            f"Q8 scale shape mismatch: {tuple(raw_scales.shape)} != {tuple(blocks.shape[:-1])}"
+        )
+
+    divisor = raw_scales.unsqueeze(-1)
+    safe_divisor = torch.where(divisor == 0, torch.ones_like(divisor), divisor)
+    codes = _round_away_from_zero(blocks / safe_divisor).clamp(
+        -Q8_0_QMAX, Q8_0_QMAX
+    )
+    codes = torch.where(divisor == 0, torch.zeros_like(codes), codes).to(torch.int8)
+    stored_scales = raw_scales.to(torch.float16)
+    dequantized = (
+        codes.float() * stored_scales.float().unsqueeze(-1)
+    ).reshape(original_shape).to(value.dtype)
+    if return_codes:
+        return dequantized, codes, stored_scales
+    return dequantized
+
+
+def pack_q8_0(value: torch.Tensor, scales: torch.Tensor | None = None) -> torch.Tensor:
+    """Pack a tensor into GGUF Q8_0's ``fp16 scale + 32 int8`` byte layout."""
+
+    _, codes, stored_scales = fake_quantize_q8_0(
+        value, scales, return_codes=True
+    )
+    scale_bytes = stored_scales.contiguous().view(torch.uint8).reshape(
+        *stored_scales.shape, 2
+    )
+    code_bytes = codes.contiguous().view(torch.uint8)
+    packed_blocks = torch.cat((scale_bytes, code_bytes), dim=-1)
+    return packed_blocks.reshape(*value.shape[:-1], -1)
+
+
+@dataclass(frozen=True)
+class Q8SearchResult:
+    weight: torch.Tensor
+    scales: torch.Tensor
+    baseline_error: float
+    optimized_error: float
+
+
+def _weighted_error(
+    reference_blocks: torch.Tensor,
+    quantized_blocks: torch.Tensor,
+    element_weight: torch.Tensor,
+) -> torch.Tensor:
+    error = (quantized_blocks.float() - reference_blocks.float()).square()
+    return (error * element_weight).sum(dim=-1)
+
+
+@torch.no_grad()
+def search_q8_0_scales(
+    weight: torch.Tensor,
+    *,
+    input_second_moment: torch.Tensor | None = None,
+    output_grad_second_moment: torch.Tensor | None = None,
+    weight_hessian: torch.Tensor | None = None,
+    metric: str = "hessian",
+    eq_alpha: float = 0.01,
+    eq_beta: float = 1.2,
+    eq_n: int = 100,
+    candidate_chunk_size: int = 10,
+    row_chunk_size: int = 128,
+    block_size: int = Q8_0_BLOCK_SIZE,
+) -> Q8SearchResult:
+    """Search independent clipping scales for each deployable Q8 block.
+
+    ``hessian`` uses a diagonal Gauss-Newton proxy,
+    ``E[x²] * E[(dL/dy)²] * (w_q - w)²``.  ``mse`` uses uniform weights.
+    """
+
+    if weight.ndim != 2:
+        raise ValueError(f"Q8 linear search expects a matrix, got {tuple(weight.shape)}")
+    _require_q8_shape(weight, block_size)
+    if metric not in {"hessian", "mse"}:
+        raise ValueError(f"unsupported Q8 search metric: {metric}")
+    if eq_alpha <= 0 or eq_beta < eq_alpha or eq_n < 1:
+        raise ValueError("invalid PTQSL candidate range")
+    if block_size < 1:
+        raise ValueError("block_size must be positive")
+
+    rows, columns = weight.shape
+    n_blocks = columns // block_size
+    reference = weight.detach().float().reshape(rows, n_blocks, block_size)
+    baseline_scales = reference.abs().amax(dim=-1) / Q8_0_QMAX
+
+    if metric == "hessian":
+        if input_second_moment is None:
+            raise ValueError("hessian search requires input_second_moment")
+        if input_second_moment.numel() != columns:
+            raise ValueError(
+                f"input moment shape mismatch: {tuple(input_second_moment.shape)} "
+                f"for {columns} input features"
+            )
+        input_weight = input_second_moment.detach().float().reshape(
+            1, n_blocks, block_size
+        )
+    else:
+        input_weight = torch.ones(
+            1, n_blocks, block_size, device=weight.device
+        )
+
+    if output_grad_second_moment is not None:
+        if output_grad_second_moment.numel() != rows:
+            raise ValueError(
+                f"output gradient moment shape mismatch: "
+                f"{tuple(output_grad_second_moment.shape)} for {rows} rows"
+            )
+        output_weight = output_grad_second_moment.detach().float().reshape(rows, 1)
+        output_weight = output_weight.clamp_min(torch.finfo(torch.float32).eps)
+    else:
+        output_weight = torch.ones(rows, 1, device=weight.device)
+
+    input_weight = input_weight.to(weight.device)
+    output_weight = output_weight.to(weight.device)
+    factorized_weight = input_weight * output_weight.unsqueeze(-1)
+    if weight_hessian is not None:
+        if tuple(weight_hessian.shape) != tuple(weight.shape):
+            raise ValueError(
+                f"weight Hessian shape mismatch: {tuple(weight_hessian.shape)} "
+                f"!= {tuple(weight.shape)}"
+            )
+        measured_weight = weight_hessian.detach().float().to(weight.device).reshape(
+            rows, n_blocks, block_size
+        )
+        measured_weight = measured_weight.clamp_min(0)
+        nonzero_blocks = measured_weight.sum(dim=-1, keepdim=True) > 0
+        element_weight = torch.where(
+            nonzero_blocks, measured_weight, factorized_weight
+        )
+    else:
+        element_weight = factorized_weight
+    multipliers = torch.unique(
+        torch.cat(
+            (
+                torch.linspace(
+                    eq_alpha,
+                    eq_beta,
+                    eq_n + 1,
+                    device=weight.device,
+                    dtype=torch.float32,
+                ),
+                torch.ones(1, device=weight.device, dtype=torch.float32),
+            )
+        ),
+        sorted=True,
+    )
+    best_scales = baseline_scales.clone()
+    best_scores = torch.full_like(baseline_scales, torch.inf)
+
+    for row_start in range(0, rows, row_chunk_size):
+        row_stop = min(rows, row_start + row_chunk_size)
+        reference_chunk = reference[row_start:row_stop]
+        weight_chunk = element_weight[row_start:row_stop]
+        base_chunk = baseline_scales[row_start:row_stop]
+        score_chunk = best_scores[row_start:row_stop]
+        scale_chunk = best_scales[row_start:row_stop]
+
+        for candidate_start in range(0, multipliers.numel(), candidate_chunk_size):
+            candidate_stop = min(
+                multipliers.numel(), candidate_start + candidate_chunk_size
+            )
+            candidate_scales = (
+                multipliers[candidate_start:candidate_stop, None, None] * base_chunk
+            )
+            divisor = candidate_scales[..., None]
+            safe_divisor = torch.where(
+                divisor == 0, torch.ones_like(divisor), divisor
+            )
+            codes = _round_away_from_zero(
+                reference_chunk.unsqueeze(0) / safe_divisor
+            ).clamp(-Q8_0_QMAX, Q8_0_QMAX)
+            codes = torch.where(divisor == 0, torch.zeros_like(codes), codes)
+            dequantized = codes * candidate_scales.to(torch.float16).float()[..., None]
+            scores = _weighted_error(
+                reference_chunk.unsqueeze(0),
+                dequantized,
+                weight_chunk.unsqueeze(0),
+            )
+            local_scores, local_indices = scores.min(dim=0)
+            improved = local_scores < score_chunk
+            selected = torch.gather(
+                candidate_scales,
+                0,
+                local_indices.unsqueeze(0),
+            ).squeeze(0)
+            score_chunk = torch.where(improved, local_scores, score_chunk)
+            scale_chunk = torch.where(improved, selected, scale_chunk)
+
+        best_scores[row_start:row_stop] = score_chunk
+        best_scales[row_start:row_stop] = scale_chunk
+
+    baseline_weight = fake_quantize_q8_0(
+        weight.float(), baseline_scales, block_size=block_size
+    ).reshape_as(reference)
+    optimized_weight = fake_quantize_q8_0(
+        weight.float(), best_scales, block_size=block_size
+    )
+    optimized_blocks = optimized_weight.float().reshape_as(reference)
+    baseline_error = _weighted_error(
+        reference, baseline_weight, element_weight
+    ).sum()
+    optimized_error = _weighted_error(
+        reference, optimized_blocks, element_weight
+    ).sum()
+    return Q8SearchResult(
+        weight=optimized_weight,
+        scales=best_scales.to(torch.float16),
+        baseline_error=float(baseline_error),
+        optimized_error=float(optimized_error),
+    )

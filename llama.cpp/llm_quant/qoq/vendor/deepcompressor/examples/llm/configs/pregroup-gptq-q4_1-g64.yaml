@@ -1,0 +1,28 @@
+quant:
+  calib:
+    num_samples: 128
+    seq_length: 1024
+    min_seq_length: 0
+    max_seq_length: 0
+  wgts:
+    dtype: uint4
+    zero_point: PostScale
+    group_shapes:
+    - - 1
+      - 64
+    scale_dtypes:
+    - torch.float16
+    needs_dequant_saturation: false
+    enable_kernel_gptq: true
+    kernel_gptq:
+      damp_percentage: 0.01
+      block_size: 128
+      num_inv_tries: 250
+      hessian_block_size: 512
+  ipts:
+    dtype: null
+  opts:
+    dtype: null
+  enable_rotation: false
+  enable_reorder: false
+  enable_smooth: false

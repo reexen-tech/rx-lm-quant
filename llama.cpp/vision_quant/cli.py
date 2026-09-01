@@ -1,0 +1,284 @@
+"""Command-line entry points for Qwen3.5 vision calibration."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+
+from llm_quant.artifacts import build_source_signature
+
+from .benchmark import compare_weight_sets
+from .rtn_block_compare import compare_rtn_q8_blocks
+from .calibration import (
+    DecoderCalibrationRunner,
+    FeatureCalibrationRunner,
+    load_calibration_manifest,
+)
+from .config import CalibrationConfig, PTQ4ViTWeightConfig
+from .methods.ptq4vit import PTQ4ViTWeightMethod
+from .qwen3vl import (
+    DEFAULT_DECODER_PROMPT,
+    FrozenQwen35Decoder,
+    attach_decoder_inputs,
+    load_qwen35_vision_model,
+    prepare_calibration_batches,
+)
+from .sidecar import load_vision_sidecar, sidecar_format, write_vision_sidecar
+
+
+def _dtype(value: str) -> torch.dtype:
+    mapping = {
+        "f16": torch.float16,
+        "bf16": torch.bfloat16,
+        "f32": torch.float32,
+    }
+    try:
+        return mapping[value]
+    except KeyError as error:
+        raise argparse.ArgumentTypeError(f"unsupported dtype: {value}") from error
+
+
+def _calibrate(args: argparse.Namespace) -> None:
+    calibration_config = CalibrationConfig(
+        max_samples=args.max_samples,
+        max_tokens_per_module=args.max_tokens,
+        cosine_weight=args.cosine_weight,
+        relative_mse_weight=args.relative_mse_weight,
+        seed=args.seed,
+    )
+    method_config = PTQ4ViTWeightConfig(
+        metric=args.metric,
+        eq_alpha=args.eq_alpha,
+        eq_beta=args.eq_beta,
+        eq_n=args.eq_n,
+        candidate_chunk_size=args.candidate_chunk_size,
+        row_chunk_size=args.row_chunk_size,
+        block_size=args.block_size,
+    )
+    records = load_calibration_manifest(
+        args.manifest, max_samples=calibration_config.max_samples
+    )
+    batches, sample_metadata = prepare_calibration_batches(args.model, records)
+    vision_device = "cuda:2" if args.objective == "decoder" else args.device
+    model = load_qwen35_vision_model(
+        args.model, device=vision_device, dtype=args.dtype
+    )
+    method = PTQ4ViTWeightMethod(method_config)
+    if args.objective == "decoder":
+        decoder = FrozenQwen35Decoder(
+            args.model,
+            device=args.device,
+            dtype=args.dtype,
+            device_map="auto",
+            max_memory={0: "80GiB", 1: "80GiB"},
+        )
+        batches, sample_metadata = attach_decoder_inputs(
+            decoder, records, batches, sample_metadata, args.prompt
+        )
+        runner = DecoderCalibrationRunner(
+            model,
+            method,
+            calibration_config,
+            decoder_forward=decoder,
+            temperature=args.temperature,
+        )
+    else:
+        runner = FeatureCalibrationRunner(model, method, calibration_config)
+    result = runner.calibrate(batches)
+    metrics = asdict(result.objective_metrics)
+    manifest_path = write_vision_sidecar(
+        args.output,
+        weights=result.weights,
+        scales=result.scales,
+        source_signature=build_source_signature(args.model),
+        quantization_config={
+            "method": {
+                **method_config.to_dict(),
+                "hessian_mode": "per_weight_diagonal",
+            },
+            "calibration": calibration_config.to_dict(),
+            "objective": args.objective,
+            "deployment": {
+                "format": "Q8_0_64" if method_config.block_size == 64 else "Q8_0",
+                "activation_dtype": "floating-point",
+                "block_size": method_config.block_size,
+            },
+        },
+        calibration_samples=sample_metadata,
+        tensor_stats=result.tensor_stats,
+        skipped_tensors=result.skipped_tensors,
+        feature_metrics=metrics,
+        format=sidecar_format(method_config.block_size),
+    )
+    print(json.dumps({"sidecar": str(manifest_path), "metrics": metrics}, indent=2))
+
+
+def _inspect(args: argparse.Namespace) -> None:
+    sidecar = load_vision_sidecar(args.sidecar)
+    summary = {
+        "path": str(sidecar.path),
+        "method": sidecar.manifest["method"],
+        "tensor_count": len(sidecar.weights),
+        "feature_metrics": sidecar.manifest["feature_metrics"],
+        "source_digest": sidecar.manifest["source_digest"],
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True))
+
+
+def _compare(args: argparse.Namespace) -> None:
+    records = load_calibration_manifest(
+        args.manifest, max_samples=args.max_samples
+    )
+    batches, _ = prepare_calibration_batches(args.model, records)
+    model = load_qwen35_vision_model(
+        args.model, device=args.device, dtype=args.dtype
+    )
+    sidecar = load_vision_sidecar(args.sidecar)
+    results = compare_weight_sets(
+        model,
+        PTQ4ViTWeightMethod(PTQ4ViTWeightConfig(metric="mse")),
+        batches,
+        sidecar.weights,
+        latency_repeats=args.latency_repeats,
+    )
+    encoded = json.dumps(results, indent=2, sort_keys=True) + "\n"
+    if args.output is not None:
+        output = args.output.expanduser().resolve()
+        if output.exists():
+            raise FileExistsError(f"refusing to overwrite benchmark: {output}")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(encoded, encoding="utf-8")
+    print(encoded, end="")
+
+
+def _compare_rtn_blocks(args: argparse.Namespace) -> None:
+    records = load_calibration_manifest(
+        args.manifest, max_samples=args.max_samples
+    )
+    batches, _ = prepare_calibration_batches(args.model, records)
+    model = load_qwen35_vision_model(
+        args.model, device=args.device, dtype=args.dtype
+    )
+    results = compare_rtn_q8_blocks(
+        model,
+        PTQ4ViTWeightMethod(PTQ4ViTWeightConfig(metric="mse")),
+        batches,
+        latency_repeats=args.latency_repeats,
+    )
+    encoded = json.dumps(results, indent=2, sort_keys=True) + "\n"
+    if args.output is not None:
+        output = args.output.expanduser().resolve()
+        if output.exists():
+            raise FileExistsError(f"refusing to overwrite benchmark: {output}")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(encoded, encoding="utf-8")
+    print(encoded, end="")
+
+
+def _make_manifest(args: argparse.Namespace) -> None:
+    output = Path(args.output).expanduser().resolve()
+    if output.exists():
+        raise FileExistsError(f"refusing to overwrite calibration manifest: {output}")
+    images = [Path(value).expanduser().resolve() for value in args.images]
+    missing = [path for path in images if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"calibration image does not exist: {missing[0]}")
+    import hashlib
+
+    rows = []
+    for index, image in enumerate(images):
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        rows.append(
+            json.dumps(
+                {"id": f"image-{index:04d}", "image": str(image), "sha256": digest},
+                sort_keys=True,
+            )
+        )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    print(output)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    calibrate = subparsers.add_parser(
+        "calibrate", help="calibrate Qwen3.5 visual weights"
+    )
+    calibrate.add_argument("--model", type=Path, required=True)
+    calibrate.add_argument("--manifest", type=Path, required=True)
+    calibrate.add_argument("--output", type=Path, required=True)
+    calibrate.add_argument("--device", default="cuda")
+    calibrate.add_argument("--dtype", type=_dtype, default=torch.bfloat16)
+    calibrate.add_argument("--max-samples", type=int, default=32)
+    calibrate.add_argument("--max-tokens", type=int, default=131_072)
+    calibrate.add_argument("--metric", choices=["hessian", "mse"], default="hessian")
+    calibrate.add_argument("--eq-alpha", type=float, default=0.01)
+    calibrate.add_argument("--eq-beta", type=float, default=1.2)
+    calibrate.add_argument("--eq-n", type=int, default=100)
+    calibrate.add_argument("--candidate-chunk-size", type=int, default=10)
+    calibrate.add_argument("--row-chunk-size", type=int, default=128)
+    calibrate.add_argument(
+        "--block-size", type=int, choices=[32, 64], default=32
+    )
+    calibrate.add_argument("--cosine-weight", type=float, default=1.0)
+    calibrate.add_argument("--relative-mse-weight", type=float, default=1.0)
+    calibrate.add_argument("--seed", type=int, default=0)
+    calibrate.add_argument(
+        "--objective", choices=["feature", "decoder"], default="feature"
+    )
+    calibrate.add_argument("--prompt", default=DEFAULT_DECODER_PROMPT)
+    calibrate.add_argument("--temperature", type=float, default=1.0)
+    calibrate.set_defaults(handler=_calibrate)
+
+    inspect = subparsers.add_parser("inspect", help="validate and summarize a sidecar")
+    inspect.add_argument("sidecar", type=Path)
+    inspect.set_defaults(handler=_inspect)
+
+    compare = subparsers.add_parser(
+        "compare", help="compare FP, RTN and calibrated Q8 features"
+    )
+    compare.add_argument("--model", type=Path, required=True)
+    compare.add_argument("--manifest", type=Path, required=True)
+    compare.add_argument("--sidecar", type=Path, required=True)
+    compare.add_argument("--output", type=Path)
+    compare.add_argument("--device", default="cuda")
+    compare.add_argument("--dtype", type=_dtype, default=torch.bfloat16)
+    compare.add_argument("--max-samples", type=int, default=32)
+    compare.add_argument("--latency-repeats", type=int, default=3)
+    compare.set_defaults(handler=_compare)
+
+    compare_blocks = subparsers.add_parser(
+        "compare-rtn-blocks",
+        help="compare FP, RTN Q8_0 and RTN Q8_0_64 features without a sidecar",
+    )
+    compare_blocks.add_argument("--model", type=Path, required=True)
+    compare_blocks.add_argument("--manifest", type=Path, required=True)
+    compare_blocks.add_argument("--output", type=Path)
+    compare_blocks.add_argument("--device", default="cuda")
+    compare_blocks.add_argument("--dtype", type=_dtype, default=torch.bfloat16)
+    compare_blocks.add_argument("--max-samples", type=int, default=32)
+    compare_blocks.add_argument("--latency-repeats", type=int, default=1)
+    compare_blocks.set_defaults(handler=_compare_rtn_blocks)
+
+    make_manifest = subparsers.add_parser(
+        "make-manifest", help="create a hashed JSONL calibration manifest"
+    )
+    make_manifest.add_argument("--output", type=Path, required=True)
+    make_manifest.add_argument("images", nargs="+")
+    make_manifest.set_defaults(handler=_make_manifest)
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    args.handler(args)
+
+
+if __name__ == "__main__":
+    main()

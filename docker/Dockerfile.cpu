@@ -1,0 +1,107 @@
+# syntax=docker/dockerfile:1.7
+
+ARG UBUNTU_VERSION=22.04
+
+# ---------------------------------------------------------------------------
+# Builder: CPU-only toolchain. No CUDA Toolkit.
+# ---------------------------------------------------------------------------
+FROM ubuntu:${UBUNTU_VERSION} AS builder
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG RX_LM_QUANT_VERSION
+
+RUN test -n "${RX_LM_QUANT_VERSION}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && sed -i \
+        -e 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g' \
+        -e 's|http://security.ubuntu.com|https://security.ubuntu.com|g' \
+        /etc/apt/sources.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        cmake \
+        ninja-build \
+        python3 \
+        python3-dev \
+        python3-pip \
+        libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=cache,id=rx-lm-quant-pip-cpu,target=/root/.cache/pip,sharing=locked \
+    python3 -m pip install \
+        pip==25.2 \
+        setuptools==70.2.0 \
+        wheel==0.45.1
+
+WORKDIR /src
+COPY . .
+
+ENV RX_LM_QUANT_VERSION=${RX_LM_QUANT_VERSION}
+ENV RX_LM_QUANT_ENABLE_CUDA=0
+ENV RX_LM_QUANT_NATIVE_OUT=/artifacts/native
+ENV RX_LM_QUANT_WHEEL_OUT=/artifacts/wheels
+ENV RX_LM_QUANT_LLAMA_BUILD_DIR=/build/llama
+ENV RX_LM_QUANT_PYTHON=python3
+RUN printf '%s\n' "${RX_LM_QUANT_VERSION}" > /src/VERSION
+
+RUN --mount=type=cache,id=rx-lm-quant-pip-cpu,target=/root/.cache/pip,sharing=locked \
+    ./scripts/package_native.sh
+RUN --mount=type=cache,id=rx-lm-quant-pip-cpu,target=/root/.cache/pip,sharing=locked \
+    ./scripts/build_wheel.sh
+
+# ---------------------------------------------------------------------------
+# Runtime: CPU PyTorch + rx_lm_quant wheel + llama.cpp CPU natives.
+# ---------------------------------------------------------------------------
+FROM ubuntu:${UBUNTU_VERSION} AS runtime
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG RX_LM_QUANT_VERSION
+ARG RX_LM_QUANT_DATE_TAG=""
+ARG RX_LM_QUANT_REVISION=unknown
+
+RUN test -n "${RX_LM_QUANT_VERSION}"
+
+LABEL org.opencontainers.image.title="rx-lm-quant" \
+      org.opencontainers.image.version="${RX_LM_QUANT_DATE_TAG:-${RX_LM_QUANT_VERSION}}-cpu" \
+      org.opencontainers.image.revision="${RX_LM_QUANT_REVISION}" \
+      org.opencontainers.image.variant="cpu"
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && sed -i \
+        -e 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g' \
+        -e 's|http://security.ubuntu.com|https://security.ubuntu.com|g' \
+        /etc/apt/sources.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        python3 \
+        python3-pip \
+        libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=cache,id=rx-lm-quant-pip-cpu,target=/root/.cache/pip,sharing=locked \
+    python3 -m pip install \
+        torch==2.9.1 \
+        --index-url https://download.pytorch.org/whl/cpu
+
+COPY requirements-release.txt /tmp/requirements-release.txt
+COPY --from=builder /artifacts/wheels/ /tmp/wheels/
+RUN --mount=type=cache,id=rx-lm-quant-pip-cpu,target=/root/.cache/pip,sharing=locked \
+    python3 -m pip install -r /tmp/requirements-release.txt \
+    && python3 -m pip install /tmp/wheels/*.whl \
+    && rm -rf /tmp/wheels /tmp/requirements-release.txt
+
+COPY --from=builder /artifacts/native/rx-lm-quant-native-*-cpu-*.tar.gz /tmp/
+RUN mkdir -p /opt/rx-lm-quant \
+    && tar xf /tmp/rx-lm-quant-native-*.tar.gz -C /opt/rx-lm-quant \
+    && rm /tmp/rx-lm-quant-native-*.tar.gz
+
+ENV RX_LM_QUANT_HOME=/opt/rx-lm-quant
+ENV PATH="${RX_LM_QUANT_HOME}/bin:${PATH}"
+ENV LD_LIBRARY_PATH="${RX_LM_QUANT_HOME}/lib:${LD_LIBRARY_PATH}"
+
+RUN groupadd --gid 10001 rxlm \
+    && useradd --uid 10001 --gid rxlm --create-home rxlm \
+    && mkdir -p /work \
+    && chown rxlm:rxlm /work
+
+USER 10001:10001
+WORKDIR /work
