@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 验证多种 CMake 组合能完整编译，并对二进制做最小运行时自检（--help / --list-ops）。
-# 与「官网基线 + 自研矩阵」的完整规范：tests/test-reex/REEX_FULL_VALIDATION.md
+# 与「官网基线 + 自研矩阵」的完整规范：tests/reex/docs/REEX_FULL_VALIDATION.md
 # 推荐总入口：scripts/reex/run_reex_full_validation.sh（先 Tier0 无 REEX 全量 test-backend-ops，再本脚本）
 #
 # 用法（在 llama.cpp 根目录）:

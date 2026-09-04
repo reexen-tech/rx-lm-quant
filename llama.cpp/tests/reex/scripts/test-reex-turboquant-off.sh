@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tests/test-reex-turboquant-off.sh
+# tests/reex/scripts/test-reex-turboquant-off.sh
 #
 # REEX_TURBOQUANT=OFF 兼容回归脚本。
 #
@@ -21,10 +21,10 @@
 # 上游 main 之后，必须保证 OFF 档没有任何 TurboQuant 痕迹。
 #
 # 用法：
-#   tests/test-reex-turboquant-off.sh            # 默认在 build-tq-off/ 里 configure + 全测
-#   BUILD_DIR=build-foo tests/test-reex-turboquant-off.sh
-#   tests/test-reex-turboquant-off.sh --configure-only   # 只 cmake configure
-#   tests/test-reex-turboquant-off.sh --build-only       # 跳过 ctest
+#   tests/reex/scripts/test-reex-turboquant-off.sh            # 默认在 build-tq-off/ 里 configure + 全测
+#   BUILD_DIR=build-foo tests/reex/scripts/test-reex-turboquant-off.sh
+#   tests/reex/scripts/test-reex-turboquant-off.sh --configure-only   # 只 cmake configure
+#   tests/reex/scripts/test-reex-turboquant-off.sh --build-only       # 跳过 ctest
 #
 # 退出码：
 #   0 = 全部通过
@@ -33,7 +33,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
 
 BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build-tq-off}"
 JOBS="${JOBS:-2}"

@@ -30,7 +30,7 @@
 | `ggml/src/ggml-cuda/reex/reex_q64_kquant_mmq.cuh` | CUDA K-quant MMQ load_tiles(prefill) |
 | `ggml/src/ggml-cuda/reex/reex_q64_kquant_getrows.cuh` | CUDA K-quant get_rows(gather+反量化) |
 | `ggml/src/ggml-cuda/template-instances/mmq-instance-q*_64.cu` | 11 种类型的 MMQ kernel 显式模板实例 |
-| `tests/test-reex-q64-activation-scale.cpp` | Q4/Q8 Legacy CUDA decode / prefill 激活 scale 与 CPU 对齐回归 |
+| `tests/reex/src/test-reex-q64-activation-scale.cpp` | Q4/Q8 Legacy CUDA decode / prefill 激活 scale 与 CPU 对齐回归 |
 
 ---
 
@@ -50,7 +50,7 @@
 | `ggml/src/ggml-cuda/mmq.cu` | MMQ 分发 + `should_use_mmq` |
 | `ggml/src/ggml-cuda/mmq.cuh` | MMQ tile 尺寸 / `mmq_type_traits` / ds_layout |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | `supports_op`(含 `MUL_MAT_ID`)、`mul_mat` 路径分发、`mul_mat_id` 分块 MMVQ(MoE)、`get_rows` 类型白名单、fusion 门控、`ggml_reex_is_q64_type` 谓词 |
-| `tests/CMakeLists.txt` | 在 `GGML_USE_REEX_Q64` + CUDA 下登记激活 scale 回归测试 |
+| `tests/reex/CMakeLists.txt` | 在 `GGML_USE_REEX_Q64` + CUDA 下登记激活 scale 回归测试 |
 | `include/llama.h` | `llama_ftype` 新增 11 项 |
 | `src/llama-quant.cpp` | ftype→ggml_type 映射 + tensor 回退逻辑 |
 | `src/llama-model-loader.cpp` | ftype 字符串/类型映射 |
@@ -144,6 +144,6 @@
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | `ggml_cuda_mul_mat`:block-64 类型(非 split、F32)强制 `use_mul_mat_vec_q=true`、`use_mul_mat_q=false` |
 | `ggml/src/ggml-cuda/reex/reex_q64_vecdotq.cuh` | legacy 6 个 vec_dot 改写为标量逐元素、合并 64 元素 Psum;`vdr=qi`(每块 1 线程) |
 | `ggml/src/ggml-cuda/reex/reex_q64_kquant_vecdotq.cuh` | K-quant 5 个 vec_dot 合并 `sumi0+sumi1` 为 64 元素 Psum |
-| `tests/test-reex-q64-activation-scale.cpp` | `Q4_0_64`/`Q8_0_64` 的单 token 与 129-token `ggml_mul_mat` CPU/CUDA 对照 |
+| `tests/reex/src/test-reex-q64-activation-scale.cpp` | `Q4_0_64`/`Q8_0_64` 的单 token 与 129-token `ggml_mul_mat` CPU/CUDA 对照 |
 
 代价:legacy MMVQ `vdr` 由 2 改为 `qi`(每块 1 线程而非 4/8),且 prefill 放弃 MMQ tiling 改用分块 MMVQ,GPU 吞吐下降——换取与 CPU 逐算子的数值一致性(REEX 路径以硬件保真为目标)。

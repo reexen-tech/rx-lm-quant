@@ -2,7 +2,7 @@
 # 自研 REEX 验证总入口：先「官网基线」再「自研多变体矩阵」。
 # 日常更推荐从 ./scripts/reex/reex_validate.sh 进入。
 # 完整说明见:
-#   - tests/test-reex/REEX_FULL_VALIDATION.md
+#   - tests/reex/docs/REEX_FULL_VALIDATION.md
 #   - docs/reex/REEX_VALIDATION_GUIDE.md
 #
 # 用法（在 llama.cpp 根目录）:
@@ -226,7 +226,7 @@ echo "  REEX_RESUME=$REEX_RESUME  VERIFY_CLEAN_BUILDS=$VERIFY_CLEAN_BUILDS"
 echo "  VERIFY_CMAKE_GENERATOR=${VERIFY_CMAKE_GENERATOR:-<cmake-default>}"
 echo "  VERIFY_TIER0_CUDA_OPS=${VERIFY_TIER0_CUDA_OPS:-<full-all-ops>}"
 echo "  VALIDATION_STATE_DIR=$VALIDATION_STATE_DIR"
-echo "  规范文档: tests/test-reex/REEX_FULL_VALIDATION.md"
+echo "  规范文档: tests/reex/docs/REEX_FULL_VALIDATION.md"
 echo ""
 
 if [[ "${SKIP_TIER0:-0}" != "1" ]]; then
@@ -249,5 +249,5 @@ fi
 echo ""
 echo "=== 全部完成：Tier0（上游）+ Tier1（自研矩阵）已通过 ==="
 echo "  若修改 FP16/KV/算子，请再跑 Tier2:"
-echo "    ./tests/test-reex/run_fp16_pipeline_precision_test.sh build_fp16 [model.gguf] [wiki.txt]"
+echo "    ./tests/reex/scripts/run_fp16_pipeline_precision_test.sh build_fp16 [model.gguf] [wiki.txt]"
 exit 0

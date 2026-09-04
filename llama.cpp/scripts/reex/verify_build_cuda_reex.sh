@@ -277,7 +277,7 @@ if [[ "$REEX_GATE_PROFILE" == "full" ]]; then
     # eval 常在 <build>/bin/eval_single_token，BUILD_DIR 应为该 build 根目录
     export BUILD_DIR="$(cd "$(dirname "$EVAL")/.." && pwd)"
     export MODEL="$MODEL"
-    bash "$LLAMA_ROOT/tests/test-reex/run_reex_cuda_trace_sweep.sh"
+    bash "$LLAMA_ROOT/tests/reex/scripts/run_reex_cuda_trace_sweep.sh"
     echo "  [run_reex_cuda_trace_sweep] 耗时: $(format_duration $(( $(date +%s) - start_epoch )))"
   else
     echo "未找到 eval_single_token，可在 REEX CUDA 构建目录执行:"

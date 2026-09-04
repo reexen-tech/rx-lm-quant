@@ -239,7 +239,7 @@ DSV4 hyper-connection normalization
 测试程序：
 
 ```text
-tests/test-reex-div-precision.cpp
+tests/reex/src/test-reex-div-precision.cpp
 ```
 
 指标：Cosine、MSE、MAE、Mean/Percentile/Max ULP、bit exact 和 semantic exact。输入 suite 包括：

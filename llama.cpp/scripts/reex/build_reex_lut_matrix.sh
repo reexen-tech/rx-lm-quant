@@ -227,7 +227,7 @@ configure_lut_variant() {
       --cuda-output "$output_dir/cuda.tsv" \
       --precision fp32 \
       >>"$build_dir/runtime.log" 2>&1
-    python3 "$REPO_ROOT/tests/test-reex/compare_ada300_lut_tsv.py" \
+    python3 "$REPO_ROOT/tests/reex/scripts/compare_ada300_lut_tsv.py" \
       --golden "$golden" \
       --cpu "$output_dir/cpu.tsv" \
       --cuda "$output_dir/cuda.tsv" \
@@ -286,7 +286,7 @@ prepare_goldens() {
       continue
     fi
     echo "[GOLDEN] generate $FIT_SCHEME segments=$segments"
-    python3 "$REPO_ROOT/tests/test-reex/generate_ada300_lut_golden.py" \
+    python3 "$REPO_ROOT/tests/reex/scripts/generate_ada300_lut_golden.py" \
       --abc-lut-root "$ABC_LUT_ROOT" \
       --output "$golden" --manifest "$manifest" \
       --segments "$segments" --precision fp32 --fit-scheme "$FIT_SCHEME"
