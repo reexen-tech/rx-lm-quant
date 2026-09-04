@@ -10,7 +10,7 @@
 
 | 期次 | 目标官方 | 内部基线 | 旧官方参照 | 状态 |
 |------|----------|----------|------------|------|
-| [20260816-ece963f](20260816-ece963f.md) | `ece963f` | `rx-lm-quant@1b1ed20` (`tmp-merge`) | `e583f3b` | 已覆盖到 `tmp-merge` 的 `llama.cpp`；尚未提交 |
+| [20260816-ece963f](20260816-ece963f.md) | `ece963f` | `aimet_rx@1b1ed20` (`tmp-merge`) | `e583f3b` | 已覆盖到 `tmp-merge` 的 `llama.cpp`；尚未提交 |
 
 同一期的精度表：[20260816-ece963f-quality-compare.md](20260816-ece963f-quality-compare.md)。
 

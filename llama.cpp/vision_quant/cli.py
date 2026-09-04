@@ -19,6 +19,7 @@ from .calibration import (
     load_calibration_manifest,
 )
 from .config import CalibrationConfig, PTQ4ViTWeightConfig
+from .gptq import VisionGPTQConfig, VisionGPTQRunner
 from .methods.ptq4vit import PTQ4ViTWeightMethod
 from .qwen3vl import (
     DEFAULT_DECODER_PROMPT,
@@ -27,7 +28,13 @@ from .qwen3vl import (
     load_qwen35_vision_model,
     prepare_calibration_batches,
 )
-from .sidecar import load_vision_sidecar, sidecar_format, write_vision_sidecar
+from .sidecar import (
+    FORMAT_GPTQ_Q4_0_64_BF16,
+    FORMAT_GPTQ_Q8_0_64_BF16,
+    load_vision_sidecar,
+    sidecar_format,
+    write_vision_sidecar,
+)
 
 
 def _dtype(value: str) -> torch.dtype:
@@ -58,6 +65,7 @@ def _calibrate(args: argparse.Namespace) -> None:
         candidate_chunk_size=args.candidate_chunk_size,
         row_chunk_size=args.row_chunk_size,
         block_size=args.block_size,
+        scale_dtype=args.scale_dtype,
     )
     records = load_calibration_manifest(
         args.manifest, max_samples=calibration_config.max_samples
@@ -106,13 +114,78 @@ def _calibrate(args: argparse.Namespace) -> None:
                 "format": "Q8_0_64" if method_config.block_size == 64 else "Q8_0",
                 "activation_dtype": "floating-point",
                 "block_size": method_config.block_size,
+                "weight_scale_dtype": method_config.scale_dtype,
             },
         },
         calibration_samples=sample_metadata,
         tensor_stats=result.tensor_stats,
         skipped_tensors=result.skipped_tensors,
         feature_metrics=metrics,
-        format=sidecar_format(method_config.block_size),
+        format=sidecar_format(
+            method_config.block_size, method_config.scale_dtype
+        ),
+    )
+    print(json.dumps({"sidecar": str(manifest_path), "metrics": metrics}, indent=2))
+
+
+def _gptq_calibrate(args: argparse.Namespace) -> None:
+    records = load_calibration_manifest(
+        args.manifest, max_samples=args.max_samples
+    )
+    batches, sample_metadata = prepare_calibration_batches(args.model, records)
+    model = load_qwen35_vision_model(
+        args.model, device=args.device, dtype=args.dtype
+    )
+    config = VisionGPTQConfig(
+        format_name=args.format,
+        lazy_block_size=args.lazy_block_size,
+        damp_percent=args.damp_percent,
+        max_tokens_per_image=args.max_tokens_per_image,
+        hessian_input=args.hessian_input,
+        normalize_per_image=not args.no_normalize_per_image,
+    )
+    result = VisionGPTQRunner(model, config).calibrate(batches)
+    metrics = asdict(result.objective_metrics)
+    sidecar_output_format = (
+        FORMAT_GPTQ_Q4_0_64_BF16
+        if config.format_name == "Q4_0_64"
+        else FORMAT_GPTQ_Q8_0_64_BF16
+    )
+    manifest_path = write_vision_sidecar(
+        args.output,
+        weights=result.weights,
+        scales=result.scales,
+        source_signature=build_source_signature(args.model),
+        quantization_config={
+            "method": {
+                "algorithm": "gptq",
+                "format": config.format_name,
+                "group_size": 64,
+                "scale_dtype": "bf16",
+                **config.to_dict(),
+            },
+            "calibration": {
+                "max_samples": args.max_samples,
+                "sample_weighting": (
+                    "equal_image" if config.normalize_per_image else "token"
+                ),
+            },
+            "objective": "feature",
+            "deployment": {
+                "weight_quantization": "gptq",
+                "weight_format": config.format_name,
+                "weight_group_size": 64,
+                "weight_scale_dtype": "bf16",
+                "activation_quantization": "dynamic_symmetric_int8",
+                "activation_group_size": 64,
+                "activation_scale_dtype": "bf16",
+            },
+        },
+        calibration_samples=sample_metadata,
+        tensor_stats=result.tensor_stats,
+        skipped_tensors=result.skipped_tensors,
+        feature_metrics=metrics,
+        format=sidecar_output_format,
     )
     print(json.dumps({"sidecar": str(manifest_path), "metrics": metrics}, indent=2))
 
@@ -138,12 +211,29 @@ def _compare(args: argparse.Namespace) -> None:
         args.model, device=args.device, dtype=args.dtype
     )
     sidecar = load_vision_sidecar(args.sidecar)
+    method_config = sidecar.manifest.get("quantization_config", {}).get("method", {})
+    calibrated_label = (
+        "gptq"
+        if sidecar.manifest.get("method", "").startswith("gptq-")
+        else "ptq"
+    )
     results = compare_weight_sets(
         model,
-        PTQ4ViTWeightMethod(PTQ4ViTWeightConfig(metric="mse")),
+        PTQ4ViTWeightMethod(
+            PTQ4ViTWeightConfig(
+                metric="mse",
+                block_size=int(
+                    method_config.get(
+                        "block_size", method_config.get("group_size", 32)
+                    )
+                ),
+                scale_dtype=str(method_config.get("scale_dtype", "fp16")),
+            )
+        ),
         batches,
         sidecar.weights,
         latency_repeats=args.latency_repeats,
+        calibrated_label=calibrated_label,
     )
     encoded = json.dumps(results, indent=2, sort_keys=True) + "\n"
     if args.output is not None:
@@ -226,6 +316,9 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate.add_argument(
         "--block-size", type=int, choices=[32, 64], default=32
     )
+    calibrate.add_argument(
+        "--scale-dtype", choices=["fp16", "bf16"], default="fp16"
+    )
     calibrate.add_argument("--cosine-weight", type=float, default=1.0)
     calibrate.add_argument("--relative-mse-weight", type=float, default=1.0)
     calibrate.add_argument("--seed", type=int, default=0)
@@ -235,6 +328,28 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--prompt", default=DEFAULT_DECODER_PROMPT)
     calibrate.add_argument("--temperature", type=float, default=1.0)
     calibrate.set_defaults(handler=_calibrate)
+
+    gptq = subparsers.add_parser(
+        "gptq-calibrate",
+        help="run layer-sequential GPTQ for strict Q8_0_64/BF16 Vision weights",
+    )
+    gptq.add_argument("--model", type=Path, required=True)
+    gptq.add_argument("--manifest", type=Path, required=True)
+    gptq.add_argument("--output", type=Path, required=True)
+    gptq.add_argument("--device", default="cuda")
+    gptq.add_argument("--dtype", type=_dtype, default=torch.bfloat16)
+    gptq.add_argument("--max-samples", type=int, default=32)
+    gptq.add_argument(
+        "--format", choices=["Q4_0_64", "Q8_0_64"], default="Q8_0_64"
+    )
+    gptq.add_argument("--max-tokens-per-image", type=int, default=4096)
+    gptq.add_argument("--lazy-block-size", type=int, default=128)
+    gptq.add_argument("--damp-percent", type=float, default=0.01)
+    gptq.add_argument(
+        "--hessian-input", choices=["bf16", "a8"], default="a8"
+    )
+    gptq.add_argument("--no-normalize-per-image", action="store_true")
+    gptq.set_defaults(handler=_gptq_calibrate)
 
     inspect = subparsers.add_parser("inspect", help="validate and summarize a sidecar")
     inspect.add_argument("sidecar", type=Path)

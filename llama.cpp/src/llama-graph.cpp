@@ -1582,6 +1582,62 @@ ggml_tensor * llm_graph_context::reex_gdn_mul_mat_w8bf16(ggml_tensor * w, ggml_t
 #endif
 }
 
+ggml_tensor * llm_graph_context::reex_gdn_mul_mat_fixed(
+        ggml_tensor * a,
+        ggml_tensor * b,
+        int           a_bits,
+        int           b_bits,
+        bool          w8_side) const {
+#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
+    GGML_UNUSED(w8_side);
+    auto as_f32 = [this](ggml_tensor * t) {
+        if (!ggml_is_contiguous(t)) {
+            t = ggml_cont(ctx0, t);
+        }
+        if (t->type != GGML_TYPE_F32) {
+            t = ggml_cast(ctx0, t, GGML_TYPE_F32);
+        }
+        return t;
+    };
+    a = as_f32(a);
+    b = as_f32(b);
+    ggml_tensor * mm = ggml_mul_mat(ctx0, a, b);
+    ggml_reex_mark_linear_attn_fixed_mm(mm, a_bits, b_bits);
+    return mm;
+#else
+    GGML_UNUSED(a_bits);
+    GGML_UNUSED(b_bits);
+    return w8_side ? reex_gdn_mul_mat_w8bf16(a, b) : reex_gdn_mul_mat(a, b);
+#endif
+}
+
+ggml_tensor * llm_graph_context::reex_gdn_mul_fixed(
+        ggml_tensor * a,
+        ggml_tensor * b,
+        int           a_bits,
+        int           b_bits) const {
+#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
+    auto as_f32 = [this](ggml_tensor * t) {
+        if (!ggml_is_contiguous(t)) {
+            t = ggml_cont(ctx0, t);
+        }
+        if (t->type != GGML_TYPE_F32) {
+            t = ggml_cast(ctx0, t, GGML_TYPE_F32);
+        }
+        return t;
+    };
+    a = as_f32(a);
+    b = as_f32(b);
+    ggml_tensor * m = ggml_mul(ctx0, a, b);
+    ggml_reex_mark_linear_attn_fixed_mm(m, a_bits, b_bits);
+    return m;
+#else
+    GGML_UNUSED(a_bits);
+    GGML_UNUSED(b_bits);
+    return ggml_mul(ctx0, a, b);
+#endif
+}
+
 bool llm_graph_context::reex_has_pipeline_store() const {
     return reex_bf16_pipeline;
 }

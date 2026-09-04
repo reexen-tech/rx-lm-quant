@@ -260,6 +260,9 @@ static __device__ __forceinline__ float ggml_cuda_reciprocal_lut_mixed_fp16_reex
 #endif
 }
 
+// 上面的 fast 倒数实现是统一除法接口在关闭高精度补偿时使用的后端。
+#include "reex_div.cuh"
+
 static __device__ __forceinline__ float ggml_cuda_rsqrt_lut_mixed_fp16_reex(float x) {
 #ifdef GGML_REEX_RSQRT_NO_LUT
     return rsqrtf(x);
@@ -364,7 +367,7 @@ static __device__ __forceinline__ float ggml_cuda_log_lut_mixed_fp16_reex(float 
 static __device__ __forceinline__ float ggml_cuda_sigmoid_lut_mixed_fp16_reex(float x) {
     const float exp_neg = ggml_cuda_exp_lut_mixed_fp16_reex(-x);
     const float denominator = ggml_cuda_fadd_rn_ieee_reex(1.0f, exp_neg);
-    return ggml_cuda_reciprocal_lut_mixed_fp16_reex(denominator);
+    return ggml_cuda_div_reex(1.0f, denominator);
 }
 
 static __device__ __forceinline__ float ggml_cuda_silu_lut_mixed_fp16_reex(float x) {

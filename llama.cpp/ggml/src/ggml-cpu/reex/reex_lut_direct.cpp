@@ -2,6 +2,7 @@
 
 #include "reex_lut_direct.h"
 #include "reex_lut_core.h"
+#include "reex_div.h"
 #include "reex_lut_normalized.h"
 #ifndef GGML_REEX_LUT_SFU
 #include "reex/ggml-reex-lut-data.h"
@@ -62,7 +63,7 @@ float ggml_exp_lut_mixed_fp16_f32_REEX(float x) {
 float ggml_sigmoid_lut_mixed_fp16_f32_REEX(float x) {
     const float exp_neg = ggml_exp_lut_mixed_fp16_f32_REEX(-x);
     const float denominator = 1.0f + exp_neg;
-    return ggml_reciprocal_lut_mixed_fp16_f32_REEX(denominator);
+    return ggml_div_lut_f32_REEX(1.0f, denominator);
 }
 
 float ggml_silu_lut_mixed_fp16_f32_REEX(float x) {

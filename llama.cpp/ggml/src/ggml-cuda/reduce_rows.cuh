@@ -1,5 +1,11 @@
 #include "common.cuh"
 
+// === REEX BEGIN: 浮点行均值接入 CUDA 统一除法接口 ===
+#ifdef GGML_USE_REEX
+#include "reex/reex_lut.cuh"
+#endif
+// === REEX END ===
+
 // Row reduction kernel template - compute sum (norm=false) or mean (norm=true)
 template <bool norm>
 static __global__ void reduce_rows_f32(const float * x_ptr, float * dst_ptr, const int ncols) {
@@ -39,5 +45,15 @@ static __global__ void reduce_rows_f32(const float * x_ptr, float * dst_ptr, con
         return;
     }
 
-    dst[row] = norm ? sum / ncols : sum;
+    if constexpr (norm) {
+// === REEX BEGIN: 行均值的求平均步骤走所选除法实现 ===
+#ifdef GGML_USE_REEX
+        dst[row] = ggml_cuda_div_reex(sum, (float) ncols);
+#else
+        dst[row] = sum / ncols;
+#endif
+// === REEX END ===
+    } else {
+        dst[row] = sum;
+    }
 }

@@ -52,7 +52,6 @@
 static __device__ __forceinline__ float reex_q64_h2f(const ggml_q64_scale_t h) {
     return q64_scale_to_fp32(h);
 }
-
 // 8-byte little-endian load of a (possibly unaligned) qh field into uint64_t.
 static __device__ __forceinline__ uint64_t reex_q64_load_qh64(const uint8_t * qh) {
     uint64_t v = 0;

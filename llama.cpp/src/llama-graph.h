@@ -1028,6 +1028,23 @@ struct llm_graph_context {
     // The Q8 tile is dequantized to BF16; GEMM is BF16×BF16 (reex_gdn_bf16_mm).
     ggml_tensor * reex_gdn_mul_mat_w8bf16(ggml_tensor * w, ggml_tensor * qp) const;
 
+    // [REEX] GDN tensor×tensor MAC. With GGML_REEX_LINEAR_ATTN_FIXED_SIM: F32 MUL_MAT
+    // tagged for INT16/INT8 fake-quant kernel (reex_gdn_fixed_mm). Otherwise w8_side
+    // selects reex_gdn_mul_mat_w8bf16 vs reex_gdn_mul_mat.
+    ggml_tensor * reex_gdn_mul_mat_fixed(
+            ggml_tensor * a,
+            ggml_tensor * b,
+            int           a_bits,
+            int           b_bits,
+            bool          w8_side = false) const;
+
+    // [REEX] AR kδᵀ outer product. With FIXED_SIM: tagged GGML_OP_MUL.
+    ggml_tensor * reex_gdn_mul_fixed(
+            ggml_tensor * a,
+            ggml_tensor * b,
+            int           a_bits,
+            int           b_bits) const;
+
     // [REEX] Same per-step BF16 truncate as reex_cast_bf16.
     ggml_tensor * reex_cast_pipeline_store(ggml_tensor * t) const;
 

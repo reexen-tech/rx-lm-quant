@@ -8,11 +8,14 @@
 #include "unary-ops.h"
 #include "vec.h"
 
+// === REEX BEGIN: 为 CPU 模型算子引入 REEX 数学接口 ===
 #ifdef GGML_USE_REEX
+#include "reex/reex_div.h"
 #include "reex/reex_lut.h"
 #include "reex/reex_lut_normalized.h"
 #include "reex/reex_lut_direct.h"
 #endif
+// === REEX END ===
 
 #include <algorithm>
 #include <cfloat>
@@ -1547,7 +1550,14 @@ static void ggml_compute_forward_mean_f32(
                         (float *) ((char *)  dst->data + i01*nb1  + i02*nb2  + i03*nb3),
                         (float *) ((char *) src0->data + i01*nb01 + i02*nb02 + i03*nb03));
 
-                *(float *) ((char *) dst->data + i01*nb1 + i02*nb2 + i03*nb3) /= (float) ne00;
+                float * value = (float *) ((char *) dst->data + i01*nb1 + i02*nb2 + i03*nb3);
+// === REEX BEGIN: MEAN 的求平均步骤走统一除法接口 ===
+#ifdef GGML_USE_REEX
+                *value = ggml_div_lut_f32_REEX(*value, (float) ne00);
+#else
+                *value /= (float) ne00;
+#endif
+// === REEX END ===
             }
         }
     }
@@ -3380,11 +3390,14 @@ static void ggml_compute_forward_swiglu_oai_f32(
         for (int k = 0; k < nc; k++) {
             const float x = std::min(src0_p[k], limit);
             const float y = std::clamp(src1_p[k], -limit, limit);
+// === REEX BEGIN: SwiGLU-OAI 内部商走统一除法接口 ===
 #ifdef GGML_USE_REEX
-            const float out_glu = x * ggml_reciprocal_lut_mixed_fp16_f32_REEX(1.f + ggml_exp_lut_mixed_fp16_f32_REEX(alpha * (-x)));
+            const float out_glu = ggml_div_lut_f32_REEX(
+                x, 1.f + ggml_exp_lut_mixed_fp16_f32_REEX(alpha * (-x)));
 #else
             const float out_glu = x / (1.f + expf(alpha * (-x)));
 #endif
+// === REEX END ===
             dst_p[k] = out_glu * (y + 1.f);
         }
 
@@ -3734,7 +3747,13 @@ static void ggml_compute_forward_norm_f32(
 
                     float sum = 0.0;
                     ggml_vec_sum_f32(ne00, &sum, xf);
+// === REEX BEGIN: Norm 均值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+                    float mean = ggml_div_lut_f32_REEX(sum, (float) ne00);
+#else
                     float mean = sum/ne00;
+#endif
+// === REEX END ===
 
                     float * yf = (float *) y;
                     float variance = 0;
@@ -3758,7 +3777,13 @@ static void ggml_compute_forward_norm_f32(
                     for (int64_t i00 = 0; i00 < ne00; i00++) {
                         sum += *(const float *) (x + i00*nb00);
                     }
+// === REEX BEGIN: 非连续 Norm 均值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+                    const float mean = ggml_div_lut_f32_REEX(sum, (float) ne00);
+#else
                     const float mean = sum/ne00;
+#endif
+// === REEX END ===
 
                     float variance = 0.0f;
                     for (int64_t i00 = 0; i00 < ne00; i00++) {
@@ -3766,7 +3791,13 @@ static void ggml_compute_forward_norm_f32(
                         *(float *) (y + i00*nb0) = v;
                         variance += v * v;
                     }
+// === REEX BEGIN: Norm 方差走统一除法接口 ===
+#ifdef GGML_USE_REEX
+                    variance = ggml_div_lut_f32_REEX(variance, (float) ne00);
+#else
                     variance /= ne00;
+#endif
+// === REEX END ===
 
 #ifdef GGML_USE_REEX
                     const float scale = ggml_rsqrt_lut_mixed_fp16_f32_REEX(variance + eps);
@@ -3849,7 +3880,13 @@ static void ggml_compute_forward_rms_norm_f32(
                     sum += (ggml_float)(x[i00] * x[i00]);
                 }
 
-                const float mean  = sum/ne00;
+// === REEX BEGIN: RMSNorm 均方值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+                const float mean = ggml_div_lut_f32_REEX((float) sum, (float) ne00);
+#else
+                const float mean = sum/ne00;
+#endif
+// === REEX END ===
 #ifdef GGML_USE_REEX
                 const float scale = ggml_rsqrt_lut_mixed_fp16_f32_REEX(mean + eps);
 #else
@@ -3962,7 +3999,14 @@ static void ggml_compute_forward_rms_norm_back_f32(
                 }
 
                 //const float mean     = (float)(sum_xx)/ne00;
+// === REEX BEGIN: RMSNorm backward 均方值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+                const float mean_eps =
+                    ggml_div_lut_f32_REEX((float) sum_xx, (float) ne00) + eps;
+#else
                 const float mean_eps = (float)(sum_xx)/ne00 + eps;
+#endif
+// === REEX END ===
                 const float sum_eps  = (float)(sum_xx) + eps*ne00;
                 //const float mean_xdz = (float)(sum_xdz)/ne00;
                 // we could cache rms from forward pass to improve performance.
@@ -4073,7 +4117,14 @@ static void ggml_compute_forward_rms_norm_back_f32(
 
                 // dx[i00] = (dz + x*(-sum_xdz/sum_eps)) * rrms
                 // note: https://github.com/ggml-org/ggml/issues/1491
+// === REEX BEGIN: RMSNorm backward 缩放商走统一除法接口 ===
+#ifdef GGML_USE_REEX
+                const float scale_x =
+                    ggml_div_lut_f32_REEX((float) -sum_xdz, sum_eps);
+#else
                 const float scale_x = (float) (-sum_xdz) / sum_eps;
+#endif
+// === REEX END ===
                 for (int64_t i00 = 0; i00 < ne00; i00++) {
                     dx[i00] = (dz[i00] + x[i00] * scale_x) * rrms;
                 }
@@ -4146,7 +4197,14 @@ static void ggml_compute_forward_group_norm_f32(
                     sum += sumr;
                 }
             }
+// === REEX BEGIN: GroupNorm 均值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+            const float mean = ggml_div_lut_f32_REEX(
+                (float) sum, (float) (ne00 * ne01 * step));
+#else
             const float mean = sum / (ne00 * ne01 * step);
+#endif
+// === REEX END ===
 
             ggml_float sum2 = 0.0;
             for (int64_t i02 = start; i02 < end; i02++) {
@@ -4164,7 +4222,14 @@ static void ggml_compute_forward_group_norm_f32(
                     sum2 += sumr;
                 }
             }
+// === REEX BEGIN: GroupNorm 方差走统一除法接口 ===
+#ifdef GGML_USE_REEX
+            const float variance = ggml_div_lut_f32_REEX(
+                (float) sum2, (float) (ne00 * ne01 * step));
+#else
             const float variance = sum2 / (ne00 * ne01 * step);
+#endif
+// === REEX END ===
 #ifdef GGML_USE_REEX
             const float scale = ggml_rsqrt_lut_mixed_fp16_f32_REEX(variance + eps);
 #else
@@ -5616,12 +5681,21 @@ static void ggml_compute_forward_soft_max_f32(
 #endif
                 }
 
+// === REEX BEGIN: softmax 归一化走统一除法接口 ===
 #ifdef GGML_USE_REEX
+#ifdef GGML_REEX_DIV_HIGH_PRECISION
+                for (int64_t i00 = 0; i00 < ne00; ++i00) {
+                    dp[i00] = ggml_div_lut_f32_REEX(dp[i00], (float) sum);
+                }
+#else
                 sum = (ggml_float) ggml_reciprocal_lut_mixed_fp16_f32_REEX((float) sum);
+                ggml_vec_scale_f32(ne00, dp, sum);
+#endif
 #else
                 sum = 1.0/sum;
-#endif
                 ggml_vec_scale_f32(ne00, dp, sum);
+#endif
+// === REEX END ===
 
 #ifndef NDEBUG
                 for (int i = 0; i < ne00; ++i) {
@@ -5911,7 +5985,14 @@ void ggml_compute_forward_clamp(
 // ggml_compute_forward_rope
 
 static float rope_yarn_ramp(const float low, const float high, const int i0) {
+// === REEX BEGIN: YaRN ramp 的可选商走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float y = ggml_div_lut_f32_REEX(
+        i0 / 2 - low, MAX(0.001f, high - low));
+#else
     const float y = (i0 / 2 - low) / MAX(0.001f, high - low);
+#endif
+// === REEX END ===
     return 1 - MIN(1, MAX(0, y));
 }
 
@@ -5928,11 +6009,14 @@ static void rope_yarn(
         theta = theta_interp * (1 - ramp_mix) + theta_extrap * ramp_mix;
 
         // Get n-d magnitude scaling corrected for interpolation
+// === REEX BEGIN: RoPE YaRN 倒数走统一除法接口 ===
 #ifdef GGML_USE_REEX
-        mscale *= 1.0f + 0.1f * ggml_log_lut_mixed_fp16_f32_REEX(ggml_reciprocal_lut_mixed_fp16_f32_REEX(freq_scale));
+        mscale *= 1.0f + 0.1f * ggml_log_lut_mixed_fp16_f32_REEX(
+            ggml_div_lut_f32_REEX(1.0f, freq_scale));
 #else
         mscale *= 1.0f + 0.1f * logf(1.0f / freq_scale);
 #endif
+// === REEX END ===
     }
 #ifdef GGML_USE_REEX
     *cos_theta = ggml_cos_lut_mixed_fp16_f32_REEX(theta) * mscale;
@@ -5950,8 +6034,15 @@ static void ggml_rope_cache_init(
     float theta = theta_base;
     for (int64_t i0 = 0; i0 < ne0; i0 += 2) {
         const float ff = freq_factors ? freq_factors[i0/2] : 1.0f;
+// === REEX BEGIN: RoPE 可选频率因子除法走统一接口 ===
+#ifdef GGML_USE_REEX
+        const float theta_extrap = freq_factors ? ggml_div_lut_f32_REEX(theta, ff) : theta;
+#else
+        const float theta_extrap = theta/ff;
+#endif
+// === REEX END ===
         rope_yarn(
-            theta/ff, freq_scale, corr_dims, i0, ext_factor, mscale, &cache[i0 + 0], &cache[i0 + 1]
+            theta_extrap, freq_scale, corr_dims, i0, ext_factor, mscale, &cache[i0 + 0], &cache[i0 + 1]
         );
         cache[i0 + 1] *= sin_sign;
 
@@ -6017,9 +6108,15 @@ static void ggml_mrope_cache_init(
             }
         }
 
-        rope_yarn(
-            theta/ff, freq_scale, corr_dims, i0, ext_factor, mscale, &cache[i0 + 0], &cache[i0 + 1]
-        );
+// === REEX BEGIN: MRoPE 可选频率因子除法走统一接口 ===
+#ifdef GGML_USE_REEX
+        const float theta_extrap = freq_factors ? ggml_div_lut_f32_REEX(theta, ff) : theta;
+#else
+        const float theta_extrap = theta/ff;
+#endif
+// === REEX END ===
+        rope_yarn(theta_extrap, freq_scale, corr_dims, i0, ext_factor, mscale,
+            &cache[i0 + 0], &cache[i0 + 1]);
         cache[i0 + 1] *= sin_sign;
 
         theta_t *= theta_scale;
@@ -8830,12 +8927,22 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
             memcpy(partial + 2, VKQ32, DV * sizeof(float));
         } else {
             // V /= S
+// === REEX BEGIN: CPU FlashAttention 归一化走统一除法接口 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+            if (S != 0.0f) {
+                for (int64_t d = 0; d < DV; ++d) {
+                    VKQ32[d] = ggml_div_lut_f32_REEX(VKQ32[d], S);
+                }
+            }
+#else
 #ifdef GGML_USE_REEX
             const float S_inv = S == 0.0f ? 0.0f : ggml_reciprocal_lut_mixed_fp16_f32_REEX(S);
 #else
             const float S_inv = S == 0.0f ? 0.0f : 1.0f/S;
 #endif
             ggml_vec_scale_f32(DV, VKQ32, S_inv);
+#endif
+// === REEX END ===
 
             // dst indices
             const int i1 = iq1;
@@ -9132,12 +9239,23 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
 
         for (int tq = 0; tq < tile_rows; tq++) {
             // V /= S
+// === REEX BEGIN: tiled CPU FlashAttention 归一化走统一除法接口 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+            if (S[tq] != 0.0f) {
+                for (int64_t d = 0; d < DV; ++d) {
+                    VKQ32[tq * DV + d] =
+                        ggml_div_lut_f32_REEX(VKQ32[tq * DV + d], S[tq]);
+                }
+            }
+#else
 #ifdef GGML_USE_REEX
             const float S_inv = S[tq] == 0.0f ? 0.0f : ggml_reciprocal_lut_mixed_fp16_f32_REEX(S[tq]);
 #else
             const float S_inv = S[tq] == 0.0f ? 0.0f : 1.0f / S[tq];
 #endif
             ggml_vec_scale_f32(DV, VKQ32 + tq * DV, S_inv);
+#endif
+// === REEX END ===
 
             // dst indices
             const int i1 = iq1 + tq;
@@ -9221,12 +9339,20 @@ static void ggml_flash_attn_ext_reduce_partials(
 
         // Normalize and write to output
         if (S_final != 0.0f) {
+// === REEX BEGIN: partial FlashAttention 归一化走统一除法接口 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+            for (int64_t d = 0; d < DV; ++d) {
+                VKQ_final[d] = ggml_div_lut_f32_REEX(VKQ_final[d], S_final);
+            }
+#else
 #ifdef GGML_USE_REEX
             const float S_inv = ggml_reciprocal_lut_mixed_fp16_f32_REEX(S_final);
 #else
             const float S_inv = 1.0f / S_final;
 #endif
             ggml_vec_scale_f32(DV, VKQ_final, S_inv);
+#endif
+// === REEX END ===
         }
         // iq1=0, iq3=0 for decode
         memcpy((char *) dst->data + (0*ne2*ne1 + q_head + 0*ne1)*nb1, VKQ_final, nb1);
@@ -11162,6 +11288,13 @@ static void ggml_dsv4_hc_comb_norm_cols(float * comb, float eps) {
             sum += comb[idst + hc*isrc];
         }
 
+// === REEX BEGIN: DSV4 列归一化走统一除法接口 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+        for (int64_t isrc = 0; isrc < hc; ++isrc) {
+            const int64_t idx = idst + hc*isrc;
+            comb[idx] = ggml_div_lut_f32_REEX(comb[idx], sum);
+        }
+#else
 #ifdef GGML_USE_REEX
         const float inv_sum = ggml_reciprocal_lut_mixed_fp16_f32_REEX(sum);
 #else
@@ -11170,6 +11303,8 @@ static void ggml_dsv4_hc_comb_norm_cols(float * comb, float eps) {
         for (int64_t isrc = 0; isrc < hc; ++isrc) {
             comb[idst + hc*isrc] *= inv_sum;
         }
+#endif
+// === REEX END ===
     }
 }
 
@@ -11182,6 +11317,13 @@ static void ggml_dsv4_hc_comb_norm_rows(float * comb, float eps) {
             sum += comb[idst + hc*isrc];
         }
 
+// === REEX BEGIN: DSV4 行归一化走统一除法接口 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+        for (int64_t idst = 0; idst < hc; ++idst) {
+            const int64_t idx = idst + hc*isrc;
+            comb[idx] = ggml_div_lut_f32_REEX(comb[idx], sum);
+        }
+#else
 #ifdef GGML_USE_REEX
         const float inv_sum = ggml_reciprocal_lut_mixed_fp16_f32_REEX(sum);
 #else
@@ -11190,6 +11332,8 @@ static void ggml_dsv4_hc_comb_norm_rows(float * comb, float eps) {
         for (int64_t idst = 0; idst < hc; ++idst) {
             comb[idst + hc*isrc] *= inv_sum;
         }
+#endif
+// === REEX END ===
     }
 }
 
@@ -11262,6 +11406,13 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
                 sum += v;
             }
 
+// === REEX BEGIN: DSV4 组合归一化走统一除法接口 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+            for (int64_t idst = 0; idst < hc; ++idst) {
+                const int64_t idx = idst + hc*isrc;
+                comb[idx] = ggml_div_lut_f32_REEX(comb[idx], sum) + eps;
+            }
+#else
 #ifdef GGML_USE_REEX
             const float inv_sum = ggml_reciprocal_lut_mixed_fp16_f32_REEX(sum);
 #else
@@ -11271,6 +11422,8 @@ static void ggml_compute_forward_dsv4_hc_comb_f32(
                 const int64_t idx = idst + hc*isrc;
                 comb[idx] = comb[idx] * inv_sum + eps;
             }
+#endif
+// === REEX END ===
         }
 
         ggml_dsv4_hc_comb_norm_cols(comb, eps);

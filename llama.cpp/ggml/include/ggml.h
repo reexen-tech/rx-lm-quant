@@ -2517,6 +2517,12 @@ extern "C" {
     GGML_API void ggml_reex_mark_linear_attn_fixed_sim(
             struct ggml_tensor * node,
             int                  weight_bits);
+    // Tag a GDN tensor×tensor MAC (MUL_MAT) or AR kδᵀ (MUL) for fixed-point sim.
+    // src0_bits / src1_bits must be 8 or 16.
+    GGML_API void ggml_reex_mark_linear_attn_fixed_mm(
+            struct ggml_tensor * node,
+            int                  src0_bits,
+            int                  src1_bits);
     // === REEX END ===
 #endif
 

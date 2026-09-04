@@ -94,9 +94,9 @@ GPTQ 是逐层、逐 Linear 的 Hessian 感知权重量化。当前固定策略�
 
 ```bash
 PROJECT=/path/to/llama.cpp
-MODEL=/path/to/Qwen3.5-9B
-OUT=/path/to/results/qwen35-9b-gptq-q4-0-64/hf
-GGUF=/path/to/results/qwen35-9b-gptq-q4-0-64/model-gptq-Q4_0_64.gguf
+MODEL=/path/to/Qwen3.5-35B-A3B
+OUT=/path/to/results/qwen35-35b-gptq-q8-0-64/hf
+GGUF=/path/to/results/qwen35-35b-gptq-q8-0-64/model-gptq-Q8_0_64-bf16.gguf
 
 cd "$PROJECT"
 
@@ -104,8 +104,9 @@ CUDA_VISIBLE_DEVICES=0 python export_gptq_hf.py \
     --model_path "$MODEL" \
     --output_dir "$OUT" \
     --device cuda \
-    --bits 4 \
-    --format Q4_0_64 \
+    --bits 8 \
+    --format Q8_0_64 \
+    --scale-dtype bf16 \
     --expert-hessian-weighting route_squared
 ```
 
@@ -119,8 +120,8 @@ CUDA_VISIBLE_DEVICES=0 python export_gptq_hf.py \
 hf/
 ├── model.safetensors                 # dequantized staging，仅作桥接/检查
 ├── config.json、tokenizer.*           # 配置和 tokenizer
-├── gptq_q4_0_64.pt                    # sidecar v3 manifest
-├── gptq_q4_0_64.layerNNN.pt           # 按层 packed shard（由 manifest 引用）
+├── gptq_q8_0_64.pt                    # sidecar v3 manifest
+├── gptq_q8_0_64.layerNNN.pt           # 按层 packed shard（由 manifest 引用）
 └── gptq_export_meta.json              # 配置、层统计、fixed-point 统计
 ```
 
@@ -128,17 +129,46 @@ hf/
 
 ```bash
 python convert_hf_to_gguf.py "$OUT" \
-  --outtype f16 \
+  --outtype bf16 \
+  --reex-outtype-all \
+  --no-mtp \
   --outfile "$GGUF"
 
 python validate_gptq_gguf.py \
-  --sidecar "$OUT/gptq_q4_0_64.pt" \
+  --sidecar "$OUT/gptq_q8_0_64.pt" \
   --gguf "$GGUF"
 ```
 
+这是 Qwen3.5-35B-A3B 当前推荐的 `Q8_0_64 + BF16` 组合：sidecar 命中的
+GPTQ tensor 保持逐字节一致的 `Q8_0_64` packed blocks；embedding、lm_head、norm、
+router、SSM、bias 等所有未由 sidecar 量化的 tensor 写为 BF16；GGUF file type
+metadata 仍为 `MOSTLY_Q8_0_64`。
+
+`--scale-dtype bf16` 和 `--outtype bf16` 控制不同对象：前者控制 Q64 block 内的
+16 位 scale，后者控制 sidecar 未命中 tensor 的 fallback dtype。仅指定
+`--outtype bf16` 不会跳过 converter 的强制 F32 规则；要让所有非 GPTQ tensor
+都成为 BF16，必须同时指定 `--reex-outtype-all`。`--outtype auto` 暂时保留
+GPTQ legacy F16 fallback，避免默认行为变化。
+
+`--reex-outtype-all` 表示所有非 GPTQ tensor 都服从 `--outtype`，不是保留源
+checkpoint dtype；因此源模型中原本为 F32 的 SSM 参数也会转换为 BF16。
+
+`--no-mtp` 只控制是否包含辅助的 MTP/NextN speculative draft，不控制量化类型。
+Qwen3.5-35B-A3B checkpoint 含 1 个 MTP 层，而当前 GPTQ sidecar 只覆盖 40 层
+主模型；省略该参数会把额外 MTP tensor 一并写入 GGUF，并在上述组合中保存为
+BF16。普通推理和 PPL 评测推荐使用 `--no-mtp`，需要 speculative decoding 时再用
+`--mtp` 单独导出 draft GGUF。
+
+当前工作区使用支持 BF16 Q64 scale 的
+`build_cuda_scale_bf16/bin/llama-perplexity` 加载和评测该组合。leftover BF16 的
+C1 runtime（norm/SSM `ggml_cast` 到 F32 再算）与 cmake 选项见
+[GPTQ 算法与实现说明 §8.3](docs/GPTQ算法与实现说明.md#83-编译与-leftover-c1)
+和 [REEX_Q64_USAGE.md](../docs/reex/REEX_Q64_USAGE.md)；不要把
+`GGML_REEX_BF16_PIPELINE` 当成 leftover `--outtype bf16` 的编译条件。
+
 当前 converter 版本不接受 `--sidecar` 参数；只要 HF 输出目录中存在唯一 sidecar
 manifest 即可自动接入。`validate_gptq_gguf.py` 的 `--sidecar` 应指向 manifest
-（例如 `gptq_q4_0_64.pt`），不要指向某个 `*.layerNNN.pt` 分片。同目录同时存在
+（例如 `gptq_q8_0_64.pt`），不要指向某个 `*.layerNNN.pt` 分片。同目录同时存在
 Q4 和 Q8 manifest 会报错，两个格式必须使用独立的 HF 输出目录。
 
 ### 4.4 HF staging 的定位

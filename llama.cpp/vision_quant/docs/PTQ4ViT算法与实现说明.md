@@ -19,7 +19,7 @@
 - `blocks.*.mlp.linear_fc1`
 - `merger.linear_fc1` / `merger.linear_fc2`
 
-`mlp.linear_fc2` 的输入宽度为 4304，不能被 32 或 64 整除，因此保持 F16。Patch embedding、position embedding、norm 和 bias 延续 converter 的 F32 策略。Q8_0 → Q8_0_64 的对照见 `docs/rx-lm-quant/technical/designs/ptq4vit-q8-0-64-migration.md`。
+`mlp.linear_fc2` 的输入宽度为 4304，不能被 32 或 64 整除，因此保持 F16。Patch embedding、position embedding、norm 和 bias 延续 converter 的 F32 策略。Q8_0 → Q8_0_64 的对照见 `docs/aimet_rx/technical/designs/ptq4vit-q8-0-64-migration.md`。leftover 改 BF16、Q8_0_64 scale 改 BF16 的目标口径见 `docs/aimet_rx/technical/designs/qwen35-vision-mmproj-bf16-leftover.md`。
 
 ## 2. 原论文原理
 

@@ -176,6 +176,18 @@ option(GGML_REEX_LUT_SFU "ggml: use Program/sfu fixed-point quadratic LUT (exp2/
 if (GGML_REEX_LUT_SFU AND NOT GGML_USE_REEX)
     message(FATAL_ERROR "GGML_REEX_LUT_SFU requires GGML_USE_REEX=ON")
 endif()
+# === REEX BEGIN: 配置 DSP SFU 高精度除法 ===
+option(GGML_REEX_DIV_HIGH_PRECISION "ggml: correctly-rounded FP32 division from DSP SFU reciprocal + NR1 + exact neighbor select" OFF)
+if (GGML_REEX_DIV_HIGH_PRECISION AND NOT GGML_USE_REEX)
+    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION requires GGML_USE_REEX=ON")
+endif()
+if (GGML_REEX_DIV_HIGH_PRECISION AND NOT GGML_REEX_LUT_SFU)
+    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION requires GGML_REEX_LUT_SFU=ON")
+endif()
+if (GGML_REEX_DIV_HIGH_PRECISION AND GGML_REEX_RECIPROCAL_NO_LUT)
+    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION is incompatible with GGML_REEX_RECIPROCAL_NO_LUT")
+endif()
+# === REEX END ===
 option(GGML_USE_REEX_Q64     "ggml: Reex block=64 quantization types" ON)
 option(GGML_REEX_BF16_SCALE  "ggml: use BF16 for Legacy REEX Q64 weight and CUDA activation scales" OFF)
 option(GGML_REEX_LINEAR_ATTN_FIXED_SIM "ggml: Reex Linear Attention INT8/INT16 fixed-point simulation" OFF)

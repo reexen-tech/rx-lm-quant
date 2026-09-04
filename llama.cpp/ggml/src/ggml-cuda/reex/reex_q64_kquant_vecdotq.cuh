@@ -83,8 +83,8 @@ static __device__ __forceinline__ float vec_dot_q4_K_64_q8_1(
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d    = q64_h2f(bq->d);
     const float  dmin = q64_h2f(bq->dmin);
-    const float2 ds0  = __half22float2(b0->ds);
-    const float2 ds1  = __half22float2(b1->ds);
+    const float2 ds0  = reex_q64_act_load_ds(b0);
+    const float2 ds1  = reex_q64_act_load_ds(b1);
     return d*sc*ds0.x*sumi - dmin*m*(ds0.y + ds1.y);
 }
 
@@ -113,8 +113,8 @@ static __device__ __forceinline__ float vec_dot_q2_K_64_q8_1(
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d    = q64_h2f(bq->d);
     const float  dmin = q64_h2f(bq->dmin);
-    const float2 ds0  = __half22float2(b0->ds);
-    const float2 ds1  = __half22float2(b1->ds);
+    const float2 ds0  = reex_q64_act_load_ds(b0);
+    const float2 ds1  = reex_q64_act_load_ds(b1);
     return d*sc*ds0.x*sumi - dmin*m*(ds0.y + ds1.y);
 }
 
@@ -141,8 +141,8 @@ static __device__ __forceinline__ float vec_dot_q3_K_64_q8_1(
     }
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d   = q64_h2f((ggml_fp16_t) q64_get_bits(qs, 0, 16));
-    const float2 ds0 = __half22float2(b0->ds);
-    const float2 ds1 = __half22float2(b1->ds);
+    const float2 ds0 = reex_q64_act_load_ds(b0);
+    const float2 ds1 = reex_q64_act_load_ds(b1);
     GGML_UNUSED(ds1);
     return d*sc*ds0.x*sumi;
 }
@@ -172,8 +172,8 @@ static __device__ __forceinline__ float vec_dot_q5_K_64_q8_1(
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d    = q64_h2f(bq->d);
     const float  dmin = q64_h2f(bq->dmin);
-    const float2 ds0  = __half22float2(b0->ds);
-    const float2 ds1  = __half22float2(b1->ds);
+    const float2 ds0  = reex_q64_act_load_ds(b0);
+    const float2 ds1  = reex_q64_act_load_ds(b1);
     return d*sc*ds0.x*sumi - dmin*m*(ds0.y + ds1.y);
 }
 
@@ -200,8 +200,8 @@ static __device__ __forceinline__ float vec_dot_q6_K_64_q8_1(
     }
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d   = q64_h2f((ggml_fp16_t) q64_get_bits(qs, 0, 16));
-    const float2 ds0 = __half22float2(b0->ds);
-    const float2 ds1 = __half22float2(b1->ds);
+    const float2 ds0 = reex_q64_act_load_ds(b0);
+    const float2 ds1 = reex_q64_act_load_ds(b1);
     GGML_UNUSED(ds1);
     return d*sc*ds0.x*sumi;
 }
@@ -229,8 +229,8 @@ static __device__ __forceinline__ float vec_dot_q5_K_64S_q8_1(
     }
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d   = q64_h2f((ggml_fp16_t) q64_get_bits(qs, 0, 16));
-    const float2 ds0 = __half22float2(b0->ds);
-    const float2 ds1 = __half22float2(b1->ds);
+    const float2 ds0 = reex_q64_act_load_ds(b0);
+    const float2 ds1 = reex_q64_act_load_ds(b1);
     GGML_UNUSED(ds1);
     return d*sc*ds0.x*sumi;
 }
@@ -258,8 +258,8 @@ static __device__ __forceinline__ float vec_dot_q4_K_64S_q8_1(
     }
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d   = q64_h2f((ggml_fp16_t) q64_get_bits(qs, 0, 16));
-    const float2 ds0 = __half22float2(b0->ds);
-    const float2 ds1 = __half22float2(b1->ds);
+    const float2 ds0 = reex_q64_act_load_ds(b0);
+    const float2 ds1 = reex_q64_act_load_ds(b1);
     GGML_UNUSED(ds1);
     return d*sc*ds0.x*sumi;
 }
@@ -287,8 +287,8 @@ static __device__ __forceinline__ float vec_dot_q2_K_64S_q8_1(
     }
     const int sumi = reex_q64_psum_trunc_b(sumi0 + sumi1, reex_q64_psum_bits_dev);
     const float  d   = q64_h2f((ggml_fp16_t) q64_get_bits(qs, 0, 16));
-    const float2 ds0 = __half22float2(b0->ds);
-    const float2 ds1 = __half22float2(b1->ds);
+    const float2 ds0 = reex_q64_act_load_ds(b0);
+    const float2 ds1 = reex_q64_act_load_ds(b1);
     GGML_UNUSED(ds1);
     return d*sc*ds0.x*sumi;
 }

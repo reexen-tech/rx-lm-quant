@@ -298,7 +298,41 @@ clip_graph::clip_graph(const clip_graph & parent) :
 }
 
 ggml_tensor * clip_graph::build_mm(ggml_tensor * w, ggml_tensor * x) const {
-    return ggml_mul_mat(ctx0, w, x);
+    return build_bf16_roundtrip(ggml_mul_mat(ctx0, w, x));
+}
+
+ggml_tensor * clip_graph::build_bf16_roundtrip(ggml_tensor * cur) const {
+    if (!model.vision_bf16_pipeline) {
+        return cur;
+    }
+    if (cur->type == GGML_TYPE_BF16) {
+        return ggml_cast(ctx0, cur, GGML_TYPE_F32);
+    }
+    if (cur->type != GGML_TYPE_F32 && cur->type != GGML_TYPE_F16) {
+        GGML_ABORT("BF16 vision precision boundary received unsupported type %s for tensor %s",
+            ggml_type_name(cur->type), cur->name);
+    }
+    cur = ggml_cast(ctx0, cur, GGML_TYPE_BF16);
+    return ggml_cast(ctx0, cur, GGML_TYPE_F32);
+}
+
+ggml_tensor * clip_graph::build_bf16_compute_input(ggml_tensor * cur) const {
+    if (model.vision_bf16_pipeline && cur != nullptr && cur->type == GGML_TYPE_BF16) {
+        return ggml_cast(ctx0, cur, GGML_TYPE_F32);
+    }
+    return cur;
+}
+
+ggml_tensor * clip_graph::build_bf16_add(ggml_tensor * lhs, ggml_tensor * rhs) const {
+    lhs = build_bf16_compute_input(lhs);
+    rhs = build_bf16_compute_input(rhs);
+    return build_bf16_roundtrip(ggml_add(ctx0, lhs, rhs));
+}
+
+ggml_tensor * clip_graph::build_bf16_mul(ggml_tensor * lhs, ggml_tensor * rhs) const {
+    lhs = build_bf16_compute_input(lhs);
+    rhs = build_bf16_compute_input(rhs);
+    return build_bf16_roundtrip(ggml_mul(ctx0, lhs, rhs));
 }
 
 void clip_graph::cb(ggml_tensor * cur, const char * name, int il) const {
@@ -323,9 +357,15 @@ ggml_tensor * clip_graph::resize_position_embeddings(uint32_t interpolation_mode
         return pos_embd;
     }
 
+    // ggml_interpolate (and its pad path) currently requires F32 input.
+    // Strict-contract weights are stored as BF16, so widen only for the
+    // numerical interpolation and round its result back through BF16 below.
+    pos_embd = build_bf16_compute_input(pos_embd);
+
     pos_embd = ggml_reshape_3d(ctx0, pos_embd, n_embd, n_per_side, n_per_side);  // -> (n_embd, n_per_side, n_per_side)
     pos_embd = ggml_permute(ctx0, pos_embd, 2, 0, 1, 3);                         // -> (n_per_side, n_per_side, n_embd)
     pos_embd = ggml_interpolate(ctx0, pos_embd, width, height, n_embd, 1, mode); // -> (width, height, n_embd)
+    pos_embd = build_bf16_roundtrip(pos_embd);
     pos_embd = ggml_permute(ctx0, pos_embd, 1, 2, 0, 3);                         // -> (n_embd, width, height)
     pos_embd = ggml_cont_2d(ctx0, pos_embd, n_embd, width * height);             // -> (n_embd, width * height)
 
@@ -348,7 +388,7 @@ ggml_tensor * clip_graph::build_vit(
     const int64_t B = inp->ne[2];
 
     if (learned_pos_embd) {
-        inp = ggml_add(ctx0, inp, learned_pos_embd);
+        inp = build_bf16_add(inp, learned_pos_embd);
         cb(inp, "pos_embed", -1);
     }
 
@@ -386,7 +426,7 @@ ggml_tensor * clip_graph::build_vit(
                 // fused qkv
                 cur = build_mm(layer.qkv_w, cur);
                 if (layer.qkv_b != nullptr) {
-                    cur = ggml_add(ctx0, cur, layer.qkv_b);
+                    cur = build_bf16_add(cur, layer.qkv_b);
                 }
 
                 // Q/K/V as [d_head, n_head, n_pos, B], the batch stride is cur->nb[1]*n_pos.
@@ -424,17 +464,17 @@ ggml_tensor * clip_graph::build_vit(
                 // separate q, k, v
                 Qcur = build_mm(layer.q_w, cur);
                 if (layer.q_b) {
-                    Qcur = ggml_add(ctx0, Qcur, layer.q_b);
+                    Qcur = build_bf16_add(Qcur, layer.q_b);
                 }
 
                 Kcur = build_mm(layer.k_w, cur);
                 if (layer.k_b) {
-                    Kcur = ggml_add(ctx0, Kcur, layer.k_b);
+                    Kcur = build_bf16_add(Kcur, layer.k_b);
                 }
 
                 Vcur = build_mm(layer.v_w, cur);
                 if (layer.v_b) {
-                    Vcur = ggml_add(ctx0, Vcur, layer.v_b);
+                    Vcur = build_bf16_add(Vcur, layer.v_b);
                 }
 
                 // if true, norm must be applied after reshaping to (d_head, n_head, n_pos)
@@ -480,6 +520,7 @@ ggml_tensor * clip_graph::build_vit(
 
             if (proj_type == PROJECTOR_TYPE_GEMMA4V) {
                 Vcur = ggml_rms_norm(ctx0, Vcur, eps);
+                Vcur = build_bf16_roundtrip(Vcur);
                 cb(Vcur, "Vcur_normed", il);
             }
 
@@ -490,7 +531,7 @@ ggml_tensor * clip_graph::build_vit(
         }
 
         if (layer.ls_1_w) {
-            cur = ggml_mul(ctx0, cur, layer.ls_1_w);
+            cur = build_bf16_mul(cur, layer.ls_1_w);
             cb(cur, "attn_out_scaled", il);
         }
 
@@ -500,7 +541,7 @@ ggml_tensor * clip_graph::build_vit(
         }
 
         // re-add the layer input, e.g., residual
-        cur = ggml_add(ctx0, cur, inpL);
+        cur = build_bf16_add(cur, inpL);
 
         inpL = cur; // inpL = residual, cur = hidden_states
 
@@ -529,16 +570,16 @@ ggml_tensor * clip_graph::build_vit(
         }
 
         if (layer.ls_2_w) {
-            cur = ggml_mul(ctx0, cur, layer.ls_2_w);
+            cur = build_bf16_mul(cur, layer.ls_2_w);
             cb(cur, "ffn_out_scaled", il);
         }
 
         // residual 2
-        cur = ggml_add(ctx0, inpL, cur);
+        cur = build_bf16_add(inpL, cur);
         cb(cur, "layer_out", il);
 
         if (layer.ls_out_w) {
-            cur = ggml_mul(ctx0, cur, layer.ls_out_w);
+            cur = build_bf16_mul(cur, layer.ls_out_w);
             cb(cur, "layer_out_scaled", il);
         }
 
@@ -550,6 +591,7 @@ ggml_tensor * clip_graph::build_vit(
         cur = ggml_transpose(ctx0, cur);
         cur = ggml_cont(ctx0, cur);
         cur = ggml_pool_1d(ctx0, cur, GGML_OP_POOL_AVG, 2, 2, 0);
+        cur = build_bf16_roundtrip(cur);
         cur = ggml_transpose(ctx0, cur);
         cur = ggml_cont(ctx0, cur);
         inpL = cur;
@@ -570,11 +612,12 @@ ggml_tensor * clip_graph::build_vit(
 // returns tensor with shape [n_embd, n_patches]
 ggml_tensor * clip_graph::build_inp() {
     ggml_tensor * inp_raw = build_inp_raw();
-    ggml_tensor * inp = ggml_conv_2d(ctx0, model.patch_embeddings_0, inp_raw, patch_size, patch_size, 0, 0, 1, 1);
+    inp_raw = build_bf16_roundtrip(inp_raw);
+    ggml_tensor * inp = build_bf16_roundtrip(ggml_conv_2d(ctx0, model.patch_embeddings_0, inp_raw, patch_size, patch_size, 0, 0, 1, 1));
     inp = ggml_reshape_3d(ctx0, inp, n_patches, n_embd, n_batch);
     inp = ggml_cont(ctx0, ggml_transpose(ctx0, inp));
     if (model.patch_bias) {
-        inp = ggml_add(ctx0, inp, model.patch_bias);
+        inp = build_bf16_add(inp, model.patch_bias);
         cb(inp, "patch_bias", -1);
     }
     return inp;
@@ -598,14 +641,15 @@ ggml_tensor * clip_graph::build_norm(
     cur = type == NORM_TYPE_RMS
         ? ggml_rms_norm(ctx0, cur, norm_eps)
         : ggml_norm(ctx0, cur, norm_eps);
+    cur = build_bf16_roundtrip(cur);
 
     if (mw) {
-        cur = ggml_mul(ctx0, cur, mw);
+        cur = build_bf16_mul(cur, mw);
         cb(cur, "norm_w", il);
     }
 
     if (mb) {
-        cur = ggml_add(ctx0, cur, mb);
+        cur = build_bf16_add(cur, mb);
         cb(cur, "norm_b", il);
     }
 
@@ -627,7 +671,7 @@ ggml_tensor * clip_graph::build_ffn(
     cb(tmp, "ffn_up", il);
 
     if (up_b) {
-        tmp = ggml_add(ctx0, tmp, up_b);
+        tmp = build_bf16_add(tmp, up_b);
         cb(tmp, "ffn_up_b", il);
     }
 
@@ -636,7 +680,7 @@ ggml_tensor * clip_graph::build_ffn(
         cb(cur, "ffn_gate", il);
 
         if (gate_b) {
-            cur = ggml_add(ctx0, cur, gate_b);
+            cur = build_bf16_add(cur, gate_b);
             cb(cur, "ffn_gate_b", il);
         }
     } else {
@@ -680,10 +724,12 @@ ggml_tensor * clip_graph::build_ffn(
         case FFN_RELU_SQR:
             {
                 cur = ggml_relu(ctx0, cur);
+                cur = build_bf16_roundtrip(cur);
                 cur = ggml_sqr(ctx0, cur);
                 cb(cur, "ffn_relu_sqr", il);
             } break;
     }
+    cur = build_bf16_roundtrip(cur);
 
     if (down) {
         cur = build_mm(down, cur);
@@ -694,7 +740,7 @@ ggml_tensor * clip_graph::build_ffn(
     }
 
     if (down_b) {
-        cur = ggml_add(ctx0, cur, down_b);
+        cur = build_bf16_add(cur, down_b);
     }
 
     return cur;
@@ -734,10 +780,11 @@ ggml_tensor * clip_graph::build_attn(
     if (flash_attn_type == CLIP_FLASH_ATTN_TYPE_ENABLED) {
         ggml_tensor * v = ggml_permute(ctx0, v_cur, 0, 2, 1, 3);
 
-        k = ggml_cast(ctx0, k, GGML_TYPE_F16);
-        v = ggml_cast(ctx0, v, GGML_TYPE_F16);
+        const ggml_type kv_type = model.vision_bf16_pipeline ? GGML_TYPE_BF16 : GGML_TYPE_F16;
+        k = ggml_cast(ctx0, k, kv_type);
+        v = ggml_cast(ctx0, v, kv_type);
         if (kq_mask) {
-            kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
+            kq_mask = ggml_cast(ctx0, kq_mask, kv_type);
         }
 
         cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, 0.0f, 0.0f);
@@ -750,6 +797,7 @@ ggml_tensor * clip_graph::build_attn(
         if (sinks != nullptr) {
             ggml_flash_attn_ext_add_sinks(cur, sinks);
         }
+        cur = build_bf16_roundtrip(cur);
 
         cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
 
@@ -758,15 +806,16 @@ ggml_tensor * clip_graph::build_attn(
         v = ggml_cont(ctx0, v);
 
         ggml_tensor * kq = ggml_mul_mat(ctx0, k, q);
-        // F32 may not needed for vision encoders?
-        // ggml_mul_mat_set_prec(kq, GGML_PREC_F32);
+        kq = build_bf16_roundtrip(kq);
 
         kq = ggml_soft_max_ext(ctx0, kq, kq_mask, kq_scale, 0.0f);
         if (sinks != nullptr) {
             ggml_soft_max_add_sinks(kq, sinks);
         }
+        kq = build_bf16_roundtrip(kq);
 
         ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);
+        kqv = build_bf16_roundtrip(kqv);
         cur = ggml_permute(ctx0, kqv, 0, 2, 1, 3);
         cur = ggml_cont_2d(ctx0, cur, cur->ne[0] * cur->ne[1], cur->ne[2] * cur->ne[3]);
     }
@@ -778,7 +827,7 @@ ggml_tensor * clip_graph::build_attn(
     }
 
     if (wo_b) {
-        cur = ggml_add(ctx0, cur, wo_b);
+        cur = build_bf16_add(cur, wo_b);
     }
 
     return cur;
@@ -828,6 +877,7 @@ ggml_tensor * clip_graph::build_rope_2d(
             0, 0, freq_base,
             1.0f, 0.0f, 1.0f, 0.0f, 0.0f
         );
+        first = build_bf16_roundtrip(first);
     }
 
     // second half
@@ -848,6 +898,7 @@ ggml_tensor * clip_graph::build_rope_2d(
             freq_scale_odd,
             0.0f, 1.0f, 0.0f, 0.0f
         );
+        second = build_bf16_roundtrip(second);
     }
 
     cur = ggml_concat(ctx0, first, second, 0);
@@ -1145,6 +1196,7 @@ struct clip_model_loader {
     bool has_gen_audio = false;
 
     mtmd_progress_callback progress_callback = nullptr;
+    bool vision_bf16_pipeline = false;
     void * progress_callback_user_data = nullptr;
 
     // TODO @ngxson : we should not pass clip_ctx here, it should be clip_model
@@ -1203,6 +1255,8 @@ struct clip_model_loader {
             }
         }
 
+        validate_reex_vision_precision_contract();
+
         // tensors
         if (!skip_tensors) {
             for (int i = 0; i < n_tensors; ++i) {
@@ -1218,8 +1272,162 @@ struct clip_model_loader {
         }
     }
 
+    void validate_reex_vision_precision_contract() {
+        const int n_tensors = gguf_get_n_tensors(ctx_gguf.get());
+        int n_q8_0_64 = 0;
+        int n_bf16 = 0;
+        int n_f16 = 0;
+        int n_f32 = 0;
+        for (int i = 0; i < n_tensors; ++i) {
+            switch (gguf_get_tensor_type(ctx_gguf.get(), i)) {
+                case GGML_TYPE_Q8_0_64: ++n_q8_0_64; break;
+                case GGML_TYPE_BF16:    ++n_bf16;     break;
+                case GGML_TYPE_F16:     ++n_f16;      break;
+                case GGML_TYPE_F32:     ++n_f32;      break;
+                default: break;
+            }
+        }
+
+        auto get_contract_string = [&](const char * key, bool required) {
+            const int kid = gguf_find_key(ctx_gguf.get(), key);
+            if (kid < 0) {
+                if (required) {
+                    throw std::runtime_error(string_format(
+                        "%s: required GGUF metadata key is missing: %s\n", __func__, key));
+                }
+                return std::string();
+            }
+            if (gguf_get_kv_type(ctx_gguf.get(), kid) != GGUF_TYPE_STRING) {
+                throw std::runtime_error(string_format(
+                    "%s: GGUF metadata key %s must be a string\n", __func__, key));
+            }
+            return std::string(gguf_get_val_str(ctx_gguf.get(), kid));
+        };
+
+        const std::string weight_scale_dtype =
+            get_contract_string("reex.q8_0_64.scale_dtype", false);
+        if (n_q8_0_64 > 0) {
+#if defined(GGML_REEX_BF16_SCALE)
+            if (weight_scale_dtype != "bf16") {
+                throw std::runtime_error(string_format(
+                    "%s: this BF16-scale build refuses Q8_0_64 mmproj files without "
+                    "reex.q8_0_64.scale_dtype=bf16; the file is legacy FP16-scale or ambiguous\n",
+                    __func__));
+            }
+#else
+            if (weight_scale_dtype == "bf16") {
+                throw std::runtime_error(string_format(
+                    "%s: this FP16-scale build cannot load a BF16-scale Q8_0_64 mmproj\n",
+                    __func__));
+            }
+            if (!weight_scale_dtype.empty() && weight_scale_dtype != "fp16") {
+                throw std::runtime_error(string_format(
+                    "%s: unsupported Q8_0_64 scale dtype: %s\n",
+                    __func__, weight_scale_dtype.c_str()));
+            }
+#endif
+        }
+
+        const std::string precision_contract =
+            get_contract_string("reex.vision.precision_contract", false);
+        if (precision_contract.empty()) {
+            return;
+        }
+
+        if (precision_contract == "bf16-v1") {
+            const int patch_weight = gguf_find_tensor(ctx_gguf.get(), "v.patch_embd.weight");
+            const int patch_weight_1 = gguf_find_tensor(ctx_gguf.get(), "v.patch_embd.weight.1");
+            if (!has_vision || n_tensors != 334 || n_q8_0_64 != 0 || n_bf16 != 332 ||
+                n_f16 != 0 || n_f32 != 2 || patch_weight < 0 || patch_weight_1 < 0 ||
+                gguf_get_tensor_type(ctx_gguf.get(), patch_weight) != GGML_TYPE_F32 ||
+                gguf_get_tensor_type(ctx_gguf.get(), patch_weight_1) != GGML_TYPE_F32) {
+                throw std::runtime_error(string_format(
+                    "%s: bf16-v1 tensor dtype contract mismatch: total=%d "
+                    "BF16=%d F16=%d F32=%d Q8_0_64=%d; expected 334/332/0/2/0 "
+                    "with both patch embedding weights in F32\n",
+                    __func__, n_tensors, n_bf16, n_f16, n_f32, n_q8_0_64));
+            }
+            vision_bf16_pipeline = true;
+            LOG_INF("%s: verified REEX vision precision contract bf16-v1 "
+                    "(BF16=332, F32 patch embeddings=2)\n", __func__);
+            return;
+        }
+
+        const bool supported_precision_contract =
+            precision_contract == "w8a8-bf16-v1";
+        if (!has_vision || !supported_precision_contract) {
+            throw std::runtime_error(string_format(
+                "%s: unsupported REEX vision precision contract: %s\n",
+                __func__, precision_contract.c_str()));
+        }
+
+        const std::string activation_quantization =
+            get_contract_string("reex.vision.activation_quantization", true);
+        const std::string activation_scale_dtype =
+            get_contract_string("reex.vision.activation_scale_dtype", true);
+        const std::string weight_quantization =
+            get_contract_string("reex.vision.weight_quantization", true);
+
+        // Physical metadata checks apply to all W8A8 BF16 contracts.
+        if (weight_scale_dtype != "bf16" ||
+            activation_quantization != "dynamic_symmetric_int8" ||
+            activation_scale_dtype != "bf16" ||
+            (weight_quantization != "rtn" && weight_quantization != "ptq4vit" &&
+             weight_quantization != "gptq")) {
+            throw std::runtime_error(string_format(
+                "%s: invalid %s metadata: weight_scale=%s activation_quant=%s "
+                "activation_scale=%s weight_quant=%s\n",
+                __func__, precision_contract.c_str(), weight_scale_dtype.c_str(), activation_quantization.c_str(),
+                activation_scale_dtype.c_str(), weight_quantization.c_str()));
+        }
+
+        const int group_key = gguf_find_key(ctx_gguf.get(), "reex.vision.activation_group_size");
+        if (group_key < 0 || gguf_get_kv_type(ctx_gguf.get(), group_key) != GGUF_TYPE_UINT32 ||
+            gguf_get_val_u32(ctx_gguf.get(), group_key) != 64) {
+            throw std::runtime_error(string_format(
+                "%s: %s requires activation_group_size=64 (uint32)\n",
+                __func__, precision_contract.c_str()));
+        }
+
+        if (n_tensors != 334 || n_q8_0_64 != 83 || n_bf16 != 251 || n_f16 != 0 || n_f32 != 0) {
+            throw std::runtime_error(string_format(
+                "%s: %s tensor dtype contract mismatch: total=%d "
+                "Q8_0_64=%d BF16=%d F16=%d F32=%d; expected 334/83/251/0/0\n",
+                __func__, precision_contract.c_str(), n_tensors, n_q8_0_64, n_bf16, n_f16, n_f32));
+        }
+
+        std::unordered_set<std::string> expected_q8_names = { "mm.0.weight", "mm.2.weight" };
+        for (int bid = 0; bid < 27; ++bid) {
+            for (const char * suffix : { "attn_qkv", "attn_out", "ffn_up" }) {
+                expected_q8_names.emplace(string_format("v.blk.%d.%s.weight", bid, suffix));
+            }
+        }
+        for (int i = 0; i < n_tensors; ++i) {
+            const std::string name = gguf_get_tensor_name(ctx_gguf.get(), i);
+            const enum ggml_type type = gguf_get_tensor_type(ctx_gguf.get(), i);
+            const bool expected_q8 = expected_q8_names.erase(name) > 0;
+            const enum ggml_type expected_type = expected_q8 ? GGML_TYPE_Q8_0_64 : GGML_TYPE_BF16;
+            if (type != expected_type) {
+                throw std::runtime_error(string_format(
+                    "%s: %s tensor %s has type %s, expected %s\n", __func__,
+                    precision_contract.c_str(), name.c_str(), ggml_type_name(type), ggml_type_name(expected_type)));
+            }
+        }
+        if (!expected_q8_names.empty()) {
+            throw std::runtime_error(string_format(
+                "%s: %s is missing expected Q8_0_64 tensor %s\n", __func__,
+                precision_contract.c_str(), expected_q8_names.begin()->c_str()));
+        }
+
+        vision_bf16_pipeline = true;
+        LOG_INF("%s: verified REEX vision precision contract %s "
+                "(Q8_0_64=83 BF16=251, W/A scale=BF16, group=64)\n",
+                __func__, precision_contract.c_str());
+    }
+
     void load_hparams(clip_model & model, clip_modality modality) {
         auto & hparams = model.hparams;
+        model.vision_bf16_pipeline = vision_bf16_pipeline;
         std::string log_ffn_op; // for logging
 
         // sanity check
@@ -5708,8 +5916,7 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
         float variance = (sum_sq / emb_data.size()) - (mean * mean);
         LOG_INF("Stats: mean=%.6f, std=%.6f, min=%.6f, max=%.6f, sum=%.6f\n",
                 mean, sqrtf(variance), min_val, max_val, sum);
-// === REEX_SAGE_VISION BEGIN: optional binary embedding dump for validation ===
-#ifdef REEX_SAGE_VISION
+        // === REEX BEGIN: opt-in debug embedding dump independent of Sage build ===
         const char * dump_path = std::getenv("MTMD_DEBUG_EMBEDDINGS_FILE");
         if (dump_path != nullptr && dump_path[0] != '\0') {
             std::ofstream dump(dump_path, std::ios::binary);
@@ -5722,8 +5929,7 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
                 LOG_ERR("Failed to open embeddings dump: %s\n", dump_path);
             }
         }
-#endif
-// === REEX_SAGE_VISION END ===
+        // === REEX END: opt-in debug embedding dump independent of Sage build ===
         LOG_INF("=== END MTMD_DEBUG_EMBEDDINGS ===\n\n");
     }
 

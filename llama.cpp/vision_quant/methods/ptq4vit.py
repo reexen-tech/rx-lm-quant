@@ -59,6 +59,8 @@ class PTQ4ViTWeightMethod:
     @property
     def name(self) -> str:
         if self.config.block_size == Q8_0_64_BLOCK_SIZE:
+            if self.config.scale_dtype == "bf16":
+                return "ptq4vit-q8_0_64-bf16-weight-only"
             return "ptq4vit-q8_0_64-weight-only"
         return "ptq4vit-q8_0-weight-only"
 
@@ -69,8 +71,10 @@ class PTQ4ViTWeightMethod:
 
     def fake_quantize(self, weight: torch.Tensor) -> torch.Tensor:
         if self.config.block_size == Q8_0_64_BLOCK_SIZE:
-            return fake_quantize_q8_0_64(weight)
-        return fake_quantize_q8_0(weight)
+            return fake_quantize_q8_0_64(
+                weight, scale_dtype=self.config.scale_dtype
+            )
+        return fake_quantize_q8_0(weight, scale_dtype=self.config.scale_dtype)
 
     def target_modules(self, model: nn.Module) -> dict[str, nn.Linear]:
         targets: dict[str, nn.Linear] = {}

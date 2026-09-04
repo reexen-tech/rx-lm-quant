@@ -73,6 +73,9 @@
 
 // === REEX BEGIN: optional dispatch surfaces; no legacy CUDA execution track ===
 #include "ggml-cuda/reex/reex_cuda_trace.cuh"
+#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+#include "ggml-cuda/reex/reex_q64_strict_dispatch.h"
+#endif
 #if defined(GGML_USE_REEX_GEMM_CUDA)
 #include "ggml-cuda/reex/reex_dispatch.cuh"
 #endif
@@ -81,6 +84,7 @@
 #endif
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 #include "ggml-cuda/reex/reex_fixed_quant_roundtrip.cuh"
+#include "ggml-cuda/reex/reex_gdn_fixed_mm.cuh"
 #endif
 #ifdef GGML_REEX_BF16_FMA
 #include "ggml-cuda/reex/reex_bf16_fma_mm.cuh"
@@ -1924,10 +1928,27 @@ static ggml_tensor reex_cast_src1_to_f32_preserve_layout(
 // === REEX END ===
 
 static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
+    if (ggml_cuda_reex_gdn_fixed_mm_tagged(dst)) {
+        ggml_cuda_op_reex_gdn_fixed_mm(ctx, src0, src1, dst);
+        return;
+    }
+#endif
+// === REEX BEGIN: classify strict vision W8A8 before optional dispatches and pipeline casts ===
+#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+    const bool reex_q64_strict_vision_w8a8 =
+        src0->type == GGML_TYPE_Q8_0_64 && reex_q64_is_strict_vision_w8a8_name(src0->name);
+    const ggml_type reex_q64_original_src1_type = src1->type;
+#endif
+// === REEX END ===
 // === REEX BEGIN: connect Sage A8W8 to CUDA backend dispatch ===
 #ifdef REEX_SAGE_A8W8
 // === REEX BEGIN: connect REEX extensions to the official implementation ===
+#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+    if (!reex_q64_strict_vision_w8a8 && reex_sage_try_full_mm(ctx, src0, src1, dst)) {
+#else
     if (reex_sage_try_full_mm(ctx, src0, src1, dst)) {
+#endif
         return;
     }
 // === REEX END ===
@@ -1961,9 +1982,16 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     GGML_TENSOR_BINARY_OP_LOCALS
 
     const int32_t hint = ggml_get_op_params_i32(dst, 1);
+// === REEX BEGIN: strict Q64 BF16-scale tensors must continue to MMVQ contract checks ===
+#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+    if (!reex_q64_strict_vision_w8a8 &&
+        hint == GGML_HINT_SRC0_IS_HADAMARD && ggml_cuda_op_fwht(ctx, src1, dst)) {
+#else
     if (hint == GGML_HINT_SRC0_IS_HADAMARD && ggml_cuda_op_fwht(ctx, src1, dst)) {
+#endif
         return;
     }
+// === REEX END ===
 
     // === REEX_Q16_0 ===
     // A16W16: dedicated int16 x int16 GEMM, activation quantized to Q16_0 on
@@ -1991,6 +2019,20 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         }
     }
 #endif
+// === REEX BEGIN: strict Qwen3.5 vision W8A8 tensors may not leave Q64 MMVQ ===
+#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+    if (reex_q64_strict_vision_w8a8 &&
+        (bad_padding_clear || reex_q64_original_src1_type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32)) {
+        const char * reason = bad_padding_clear ? "bad_padding_clear" :
+            (reex_q64_original_src1_type != GGML_TYPE_F32 ? "activation_dtype_not_f32" : "output_dtype_not_f32");
+        ggml_reex_cuda_note_q64_w8a8_fallback(src0, reason);
+        GGML_ABORT(
+            "strict vision W8A8 tensor %s cannot fall back from Q8_0_64 MMVQ: %s "
+            "(src1=%s dst=%s)",
+            src0->name, reason, ggml_type_name(reex_q64_original_src1_type), ggml_type_name(dst->type));
+    }
+#endif
+// === REEX END ===
     if (bad_padding_clear || src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
         ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
         return;
@@ -2006,6 +2048,13 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         src0->type == GGML_TYPE_Q5_0_64 || src0->type == GGML_TYPE_Q5_1_64 ||
         src0->type == GGML_TYPE_Q8_0_64 || src0->type == GGML_TYPE_Q8_1_64;
     if (reex_q64_legacy) {
+// === REEX BEGIN: record only strict Qwen3.5 vision W8A8 MMVQ dispatches ===
+#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+        if (reex_q64_strict_vision_w8a8) {
+            ggml_reex_cuda_note_q64_w8a8_hit(src0, src1, dst);
+        }
+#endif
+// === REEX END ===
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst);
         return;
     }
@@ -2408,6 +2457,12 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             ggml_cuda_op_acc(ctx, dst);
             break;
         case GGML_OP_MUL:
+#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
+            if (ggml_cuda_reex_gdn_fixed_mul_tagged(dst)) {
+                ggml_cuda_op_reex_gdn_fixed_mul(ctx, dst);
+                break;
+            }
+#endif
             ggml_cuda_op_mul(ctx, dst);
             break;
         case GGML_OP_DIV:

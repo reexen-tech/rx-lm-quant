@@ -2,6 +2,7 @@
 
 ggml_tensor * clip_graph_qwen2vl::build_inp_with_temporal_merge() {
     ggml_tensor * inp_raw = build_inp_raw();
+    inp_raw = build_bf16_roundtrip(inp_raw);
 
     GGML_ASSERT(img.nx() % (patch_size * 2) == 0);
     GGML_ASSERT(img.ny() % (patch_size * 2) == 0);
@@ -9,11 +10,19 @@ ggml_tensor * clip_graph_qwen2vl::build_inp_with_temporal_merge() {
     const size_t nb1 = ggml_row_size(inp_raw->type, img.nx());
     const size_t nb2 = ggml_row_size(inp_raw->type, img.nx() * img.ny());
 
+    auto build_patch = [&](ggml_tensor * inp_0, ggml_tensor * inp_1) {
+        ggml_tensor * patch_0 = ggml_conv_2d(
+            ctx0, model.patch_embeddings_0, inp_0, patch_size, patch_size, 0, 0, 1, 1);
+        patch_0 = build_bf16_roundtrip(patch_0);
+        ggml_tensor * patch_1 = ggml_conv_2d(
+            ctx0, model.patch_embeddings_1, inp_1, patch_size, patch_size, 0, 0, 1, 1);
+        patch_1 = build_bf16_roundtrip(patch_1);
+        return build_bf16_add(patch_0, patch_1);
+    };
+
     if (n_batch == 1) {
         // still image input
-        return ggml_add(ctx0,
-            ggml_conv_2d(ctx0, model.patch_embeddings_0, inp_raw, patch_size, patch_size, 0, 0, 1, 1),
-            ggml_conv_2d(ctx0, model.patch_embeddings_1, inp_raw, patch_size, patch_size, 0, 0, 1, 1));
+        return build_patch(inp_raw, inp_raw);
     } else if (n_batch == 2) {
         // 2 frames input (video input)
         ggml_tensor * inp_0 = ggml_view_3d(ctx0, inp_raw,
@@ -21,9 +30,7 @@ ggml_tensor * clip_graph_qwen2vl::build_inp_with_temporal_merge() {
         ggml_tensor * inp_1 = ggml_view_3d(ctx0, inp_raw,
                                     img.nx(), img.ny(), 3, nb1, nb2,
                                     nb2 * 3); // move to the second frame
-        return ggml_add(ctx0,
-            ggml_conv_2d(ctx0, model.patch_embeddings_0, inp_0, patch_size, patch_size, 0, 0, 1, 1),
-            ggml_conv_2d(ctx0, model.patch_embeddings_1, inp_1, patch_size, patch_size, 0, 0, 1, 1));
+        return build_patch(inp_0, inp_1);
     } else {
         GGML_ASSERT(false && "n_batch > 2 is not supported");
     }
@@ -111,11 +118,11 @@ ggml_cgraph * clip_graph_qwen2vl::build() {
 
         // self-attention
         {
-            ggml_tensor * Qcur = ggml_add(ctx0,
+            ggml_tensor * Qcur = build_bf16_add(
                 build_mm(layer.q_w, cur), layer.q_b);
-            ggml_tensor * Kcur = ggml_add(ctx0,
+            ggml_tensor * Kcur = build_bf16_add(
                 build_mm(layer.k_w, cur), layer.k_b);
-            ggml_tensor * Vcur = ggml_add(ctx0,
+            ggml_tensor * Vcur = build_bf16_add(
                 build_mm(layer.v_w, cur), layer.v_b);
 
             Qcur = ggml_reshape_3d(ctx0, Qcur, d_head, n_head, n_patches);
@@ -130,9 +137,11 @@ ggml_cgraph * clip_graph_qwen2vl::build() {
             Qcur = ggml_rope_multi(
                 ctx0, Qcur, positions, nullptr,
                 d_head/2, mrope_sections, GGML_ROPE_TYPE_VISION, 32768, 10000, 1, 0, 1, 32, 1);
+            Qcur = build_bf16_roundtrip(Qcur);
             Kcur = ggml_rope_multi(
                 ctx0, Kcur, positions, nullptr,
                 d_head/2, mrope_sections, GGML_ROPE_TYPE_VISION, 32768, 10000, 1, 0, 1, 32, 1);
+            Kcur = build_bf16_roundtrip(Kcur);
 
             cb(Qcur, "Qcur_rope", il);
             cb(Kcur, "Kcur_rope", il);
@@ -145,7 +154,7 @@ ggml_cgraph * clip_graph_qwen2vl::build() {
         }
 
         // re-add the layer input, e.g., residual
-        cur = ggml_add(ctx0, cur, inpL);
+        cur = build_bf16_add(cur, inpL);
 
         inpL = cur; // inpL = residual, cur = hidden_states
 
@@ -165,7 +174,7 @@ ggml_cgraph * clip_graph_qwen2vl::build() {
         cb(cur, "ffn_out", il);
 
         // residual 2
-        cur = ggml_add(ctx0, inpL, cur);
+        cur = build_bf16_add(inpL, cur);
         cb(cur, "layer_out", il);
 
         inpL = cur;

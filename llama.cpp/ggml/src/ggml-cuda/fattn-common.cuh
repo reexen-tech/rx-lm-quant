@@ -4,7 +4,7 @@
 #include "convert.cuh"
 #include "vecdotq.cuh"
 
-// === REEX BEGIN: LUT math and TurboQuant adapters on official FATTN kernels ===
+// === REEX BEGIN: 为官方 FATTN kernel 接入 LUT 数学和 TurboQuant adapter ===
 #ifdef GGML_USE_REEX
 #include "reex/reex_lut.cuh"
 #define FATTN_EXPF(x) ggml_cuda_exp_for_softmax(x)
@@ -827,9 +827,9 @@ static __global__ void flash_attn_stream_k_fixup_uniform(
     }
 
     // Write back final result:
-// === REEX BEGIN: select REEX math in flash-attention common helpers ===
+// === REEX BEGIN: FlashAttention common 输出归一化走统一除法接口 ===
 #ifdef GGML_USE_REEX
-    *dst = dst_val * ggml_cuda_reciprocal_lut_mixed_fp16_reex(rowsum);
+    *dst = ggml_cuda_div_reex(dst_val, rowsum);
 #else
     *dst = dst_val / rowsum;
 #endif
@@ -944,9 +944,9 @@ static __global__ void flash_attn_stream_k_fixup_general(
     }
 
     // Write back final result:
-// === REEX BEGIN: select REEX math in flash-attention common helpers ===
+// === REEX BEGIN: FlashAttention common fixup 归一化走统一除法接口 ===
 #ifdef GGML_USE_REEX
-    *dst = dst_val * ggml_cuda_reciprocal_lut_mixed_fp16_reex(rowsum);
+    *dst = ggml_cuda_div_reex(dst_val, rowsum);
 #else
     *dst = dst_val / rowsum;
 #endif
@@ -1008,9 +1008,9 @@ static __global__ void flash_attn_combine_results(
         VKQ_denominator += KQ_max_scale * meta[l].y;
     }
 
-// === REEX BEGIN: select REEX math in flash-attention common helpers ===
+// === REEX BEGIN: FlashAttention partial-combine 归一化走统一除法接口 ===
 #ifdef GGML_USE_REEX
-    dst[tid] = VKQ_numerator * ggml_cuda_reciprocal_lut_mixed_fp16_reex(VKQ_denominator);
+    dst[tid] = ggml_cuda_div_reex(VKQ_numerator, VKQ_denominator);
 #else
     dst[tid] = VKQ_numerator / VKQ_denominator;
 #endif

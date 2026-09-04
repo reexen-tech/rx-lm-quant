@@ -65,6 +65,17 @@ def quantize(data: np.ndarray, qtype: GGMLQuantizationType) -> np.ndarray:
         raise NotImplementedError(f"Quantization for {qtype.name} is not yet implemented")
 
 
+# === REEX_VISION_QUANT BEGIN: explicit BF16-scale Q8_0_64 export entry point ===
+def quantize_q8_0_64_bf16(data: np.ndarray | LazyNumpyTensor) -> np.ndarray:
+    """Quantize REEX Q8_0_64 while storing only its 16-bit scale as BF16.
+
+    The historical Q8_0_64 Python path remains FP16. Keeping this entry point
+    explicit prevents old files from silently changing scale semantics.
+    """
+    return Q8_0_64.quantize_bf16(data)
+# === REEX_VISION_QUANT END ===
+
+
 def dequantize(data: np.ndarray, qtype: GGMLQuantizationType) -> np.ndarray:
     if qtype == GGMLQuantizationType.F32:
         return data.view(np.float32)
@@ -296,6 +307,49 @@ class Q8_0_64(__Quant, qtype=GGMLQuantizationType.Q8_0_64):
             inv = np.where(d == 0, np.float32(0), np.float32(1) / d)
         qs = np_roundf(blocks * inv).astype(np.int8)
         return np.concatenate([d.astype(np.float16).view(np.uint8), qs.view(np.uint8)], axis=1)
+
+    # === REEX_VISION_QUANT BEGIN: preserve BF16 scale bits in Python packing ===
+    @classmethod
+    def quantize_blocks_bf16(cls, blocks: np.ndarray) -> np.ndarray:
+        d = np.abs(blocks).max(axis=1, keepdims=True) / np.float32(127.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            inv = np.where(d == 0, np.float32(0), np.float32(1) / d)
+        qs = np_roundf(blocks * inv).clip(-127, 127).astype(np.int8)
+        d_bf16 = BF16.quantize_blocks(d.astype(np.float32, copy=False))
+        return np.concatenate([d_bf16, qs.view(np.uint8)], axis=1)
+
+    @classmethod
+    def _quantize_rows_bf16(cls, rows: np.ndarray) -> np.ndarray:
+        rows = rows.astype(np.float32, copy=False)
+        shape = rows.shape
+        blocks = rows.reshape((-1, cls.block_size))
+        blocks = cls.quantize_blocks_bf16(blocks)
+        return blocks.reshape(quant_shape_to_byte_shape(shape, cls.qtype))
+
+    @classmethod
+    def _quantize_array_bf16(cls, array: np.ndarray) -> np.ndarray:
+        return _apply_over_grouped_rows(
+            cls._quantize_rows_bf16,
+            arr=array,
+            otype=np.uint8,
+            oshape=quant_shape_to_byte_shape(array.shape, cls.qtype),
+        )
+
+    @classmethod
+    def quantize_bf16(cls, tensor: np.ndarray | LazyNumpyTensor) -> np.ndarray:
+        if not cls.can_quantize(tensor):
+            raise QuantError(f"Can't quantize tensor with shape {tensor.shape} to {cls.qtype.name}")
+        if isinstance(tensor, LazyNumpyTensor):
+            wrapped = LazyNumpyTensor._wrap_fn(
+                cls._quantize_array_bf16,
+                meta_noop=(
+                    np.uint8,
+                    lambda shape: quant_shape_to_byte_shape(shape, cls.qtype),
+                ),
+            )
+            return wrapped(tensor)
+        return cls._quantize_array_bf16(tensor)
+    # === REEX_VISION_QUANT END ===
 
     @classmethod
     def dequantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:

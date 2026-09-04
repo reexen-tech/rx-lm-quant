@@ -288,7 +288,7 @@ static __global__ void flash_attn_ext_vec(
                 sum = warp_reduce_sum<nthreads_KQ>(sum);
 
                 if (use_logit_softcap) {
-// === REEX BEGIN: select REEX math in flash-attention vector kernels ===
+// === REEX BEGIN: FlashAttention vec 选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
                     sum = logit_softcap*ggml_cuda_tanh_lut_mixed_fp16_reex(sum);
 #else
@@ -518,9 +518,9 @@ static __global__ void flash_attn_ext_vec(
                     }
                 }
                 if (gridDim.y == 1) {
-// === REEX BEGIN: select REEX math in flash-attention vector kernels ===
+// === REEX BEGIN: FlashAttention vec 输出归一化走统一除法接口 ===
 #ifdef GGML_USE_REEX
-                    dst_val *= ggml_cuda_reciprocal_lut_mixed_fp16_reex(KQ_sum[j_VKQ]);
+                    dst_val = ggml_cuda_div_reex(dst_val, KQ_sum[j_VKQ]);
 #else
                     dst_val /= KQ_sum[j_VKQ];
 #endif

@@ -59,9 +59,13 @@ static __device__ __forceinline__ float reex_sage_load_channel(
         return reex_sage_dequant_q8_channel(ptr, token_nb, t, c);
     }
     const char * value = ptr + size_t(t) * token_nb + size_t(c) * channel_nb;
-    return type == GGML_TYPE_F16
-        ? __half2float(*reinterpret_cast<const half *>(value))
-        : *reinterpret_cast<const float *>(value);
+    if (type == GGML_TYPE_F16) {
+        return __half2float(*reinterpret_cast<const half *>(value));
+    }
+    if (type == GGML_TYPE_BF16) {
+        return __bfloat162float(*reinterpret_cast<const nv_bfloat16 *>(value));
+    }
+    return *reinterpret_cast<const float *>(value);
 }
 
 static __device__ __forceinline__ int8_t reex_sage_quant_u7(const float x, const float scale) {
@@ -224,7 +228,7 @@ static inline bool reex_sage_fused_prefill_enabled() {
     return on;
 }
 
-// Vision Sage is opt-in while the F16 K/V path is being validated.
+// Vision Sage is opt-in while the F16/BF16 K/V paths are being validated.
 static inline bool reex_sage_vision_enabled() {
     static const bool on = reex_sage_env_on(std::getenv("LLAMA_REEX_SAGE_VISION"));
     return on;

@@ -720,14 +720,17 @@ bool reex_sage_vision_supported(const ggml_tensor * dst) {
     float logit_softcap = 0.0f;
     memcpy(&max_bias, (const float *) dst->op_params + 1, sizeof(float));
     memcpy(&logit_softcap, (const float *) dst->op_params + 2, sizeof(float));
-    return q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
+    const bool kv_type_supported = k->type == v->type &&
+        (k->type == GGML_TYPE_F16 || k->type == GGML_TYPE_BF16);
+    return q->type == GGML_TYPE_F32 && kv_type_supported &&
         dst->type == GGML_TYPE_F32 &&
         q->ne[0] == 72 && k->ne[0] == q->ne[0] && v->ne[0] == q->ne[0] &&
         q->ne[1] >= REEX_SAGE_TC_BM && q->ne[1] == k->ne[1] && q->ne[1] == v->ne[1] &&
         q->ne[1] <= REEX_SAGE_VISION_MAX_K &&
         q->ne[2] == k->ne[2] && q->ne[2] == v->ne[2] &&
         q->ne[3] == 1 && k->ne[3] == 1 && v->ne[3] == 1 &&
-        q->nb[0] == sizeof(float) && k->nb[0] == sizeof(half) && v->nb[0] == sizeof(half) &&
+        q->nb[0] == ggml_type_size(q->type) &&
+        k->nb[0] == ggml_type_size(k->type) && v->nb[0] == ggml_type_size(v->type) &&
         dst->ne[0] == v->ne[0] && dst->ne[1] == q->ne[2] &&
         dst->ne[2] == q->ne[1] && dst->ne[3] == q->ne[3] &&
         max_bias == 0.0f && logit_softcap == 0.0f;
@@ -800,8 +803,8 @@ void reex_sage_vision(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         if (!logged) {
             logged = true;
             fprintf(stderr,
-                    "reex_sage_vision: A8W8 D=%d NQ=%d NK=%d heads=%d pblock=%d ksplit=%d scratch=%.2f MiB\n",
-                    D, NQ, NK, n_head, p_block, n_ksplit,
+                    "reex_sage_vision: A8W8 D=%d NQ=%d NK=%d heads=%d k=%s v=%s pblock=%d ksplit=%d scratch=%.2f MiB\n",
+                    D, NQ, NK, n_head, ggml_type_name(k->type), ggml_type_name(v->type), p_block, n_ksplit,
                     double(ws.end - ggml_nbytes(dst)) / (1024.0 * 1024.0));
         }
     }

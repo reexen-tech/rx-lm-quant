@@ -56,6 +56,13 @@ struct clip_graph {
 
     // build sub-graph, reuse buf from parent
     clip_graph(const clip_graph & parent);
+    // Enforce the verified vision precision contract while keeping F32 graph containers.
+    ggml_tensor * build_bf16_roundtrip(ggml_tensor * cur) const;
+    // Strict mode stores BF16 state, permits F32 internal compute, and rounds
+    // every numerical result back through BF16 before subsequent computation.
+    ggml_tensor * build_bf16_compute_input(ggml_tensor * cur) const;
+    ggml_tensor * build_bf16_add(ggml_tensor * lhs, ggml_tensor * rhs) const;
+    ggml_tensor * build_bf16_mul(ggml_tensor * lhs, ggml_tensor * rhs) const;
 
     virtual ~clip_graph() = default;
     virtual ggml_cgraph * build() = 0;

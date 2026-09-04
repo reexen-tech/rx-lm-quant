@@ -169,7 +169,8 @@ if (CUDAToolkit_FOUND)
     if (GGML_REEX_LINEAR_ATTN_FIXED_SIM)
         list(APPEND GGML_SOURCES_CUDA
             reex/reex_fixed_quant_roundtrip.cu
-            reex/reex_gated_delta_net_fixed.cu)
+            reex/reex_gated_delta_net_fixed.cu
+            reex/reex_gdn_fixed_mm.cu)
     endif()
 
     if (GGML_REEX_BF16_FMA)
@@ -256,6 +257,11 @@ if (CUDAToolkit_FOUND)
         if (GGML_REEX_LUT_SFU)
             target_compile_definitions(ggml-cuda PRIVATE GGML_REEX_LUT_SFU)
         endif()
+        # === REEX BEGIN: 向 CUDA target 传递高精度除法宏 ===
+        if (GGML_REEX_DIV_HIGH_PRECISION)
+            target_compile_definitions(ggml-cuda PRIVATE GGML_REEX_DIV_HIGH_PRECISION)
+        endif()
+        # === REEX END ===
     endif()
 
     if (GGML_USE_REEX OR GGML_USE_REEX_Q64 OR GGML_REEX_GEMM OR REEX_TURBOQUANT OR REEX_SAGE_A8W8 OR REEX_SAGE_VISION)

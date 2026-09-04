@@ -101,6 +101,7 @@ def compare_weight_sets(
     *,
     source_prefix: str = "model.visual.",
     latency_repeats: int = 3,
+    calibrated_label: str = "ptq",
 ) -> dict[str, object]:
     objective = FeatureReconstructionObjective()
     teachers = collect_features(model, batches)
@@ -132,7 +133,10 @@ def compare_weight_sets(
             ),
         }
     }
-    for label, replacements in ((f"rtn_{suffix}", rtn), (f"ptq_{suffix}", ptq)):
+    for label, replacements in (
+        (f"rtn_{suffix}", rtn),
+        (f"{calibrated_label}_{suffix}", ptq),
+    ):
         with temporary_weights(model, replacements):
             prediction = torch.cat(collect_features(model, batches), dim=0)
             metrics = asdict(objective.metrics(prediction, teacher))

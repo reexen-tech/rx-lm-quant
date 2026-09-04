@@ -157,7 +157,7 @@ reex-hw-convert --in-gguf model-q4_0_64.gguf
 reex-hw-convert --in-gguf model-q4_0_64.gguf --out out/model-hw.gguf --tensor blk.0.attn_q.weight
 ```
 
-这一模式也是 `rx_lm_quant` 流水线 `hw_export` 阶段的后端（JSON 驱动，见 `rx_lm_quant/README.md §4c`）。
+这一模式也是 `aimet_llama` 流水线 `hw_export` 阶段的后端（JSON 驱动，见 `aimet_llama/README.md §4c`）。
 
 > 校验：`--dump-dir` 落盘的 `weight_blocks.bin` 与单张量模式对同一 native 块的产出**逐字节一致**（已用回读 `-hw.gguf` + 对比单张量路径验证）。
 

@@ -1,9 +1,12 @@
 #include "vec.h"
 
+// === REEX BEGIN: 为 CPU 向量算子引入 REEX 数学接口 ===
 #ifdef GGML_USE_REEX
+#include "reex/reex_div.h"
 #include "reex/reex_lut_direct.h"
 #include "reex/reex_lut_normalized.h"
 #endif
+// === REEX END ===
 
 #include <cassert>
 
@@ -534,7 +537,13 @@ ggml_float ggml_vec_cvar_f32(const int n, float * y, const float * x, const floa
         val *= val;
         sum += (ggml_float)val;
     }
+// === REEX BEGIN: 变异系数的均值计算走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    return ggml_div_lut_f32_REEX((float) sum, (float) n);
+#else
     return sum/n;
+#endif
+// === REEX END ===
 }
 
 static inline float ggml_soft_max_expf(float v) {

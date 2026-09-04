@@ -296,6 +296,20 @@ if (GGML_USE_REEX)
     target_link_libraries(test-reex-lut PRIVATE ggml-cuda)
     target_compile_definitions(test-reex-lut PRIVATE GGML_CUDA)
   endif()
+
+  # === REEX BEGIN: 注册 DIV 单算子精度诊断程序 ===
+  # 该程序只输出聚合精度指标，因此不注册为 CTest pass/fail 门禁。
+  add_executable(test-reex-div-precision test-reex-div-precision.cpp)
+  target_link_libraries(test-reex-div-precision PRIVATE ggml)
+  target_compile_definitions(test-reex-div-precision PRIVATE GGML_USE_REEX)
+  target_include_directories(test-reex-div-precision PRIVATE
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda/reex)
+  if (TARGET ggml-cuda)
+    target_link_libraries(test-reex-div-precision PRIVATE ggml-cuda)
+    target_compile_definitions(test-reex-div-precision PRIVATE GGML_CUDA)
+  endif()
+  # === REEX END ===
 endif()
 
 if (GGML_USE_REEX_Q64)
@@ -304,10 +318,24 @@ if (GGML_USE_REEX_Q64)
   llama_build(test-reex/eval_single_token.cpp)
   llama_build(test-reex/dump_moe_prefill.cpp)
 
+  # === REEX_Q64 BEGIN: strict vision W8A8 classifier and dispatch statistics ===
+  llama_build_and_test(test-reex-q64-strict-dispatch.cpp)
+  target_include_directories(test-reex-q64-strict-dispatch PRIVATE
+    ${PROJECT_SOURCE_DIR}/ggml/src
+    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda/reex)
+
   if (TARGET ggml-cuda)
     llama_build_and_test(test-reex-q64-activation-scale.cpp)
     target_link_libraries(test-reex-q64-activation-scale PRIVATE ggml-cuda)
+
+    if (GGML_REEX_BF16_SCALE)
+      target_link_libraries(test-reex-q64-strict-dispatch PRIVATE ggml-cuda)
+      target_compile_definitions(test-reex-q64-strict-dispatch PRIVATE
+        GGML_USE_REEX_Q64
+        GGML_REEX_BF16_SCALE)
+    endif()
   endif()
+  # === REEX_Q64 END ===
 endif()
 
 if (GGML_REEX_LINEAR_ATTN_FIXED_SIM)

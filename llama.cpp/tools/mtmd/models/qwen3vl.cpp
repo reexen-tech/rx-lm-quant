@@ -15,7 +15,7 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
 
     ggml_tensor * inp = build_inp_with_temporal_merge();
 
-    // spatial merge
+    // spatial merge (layout only)
     {
         inp = ggml_permute(ctx0, inp, 1, 2, 0, 3);  // [w, h, c, b] -> [c, w, h, b]
         inp = ggml_cont_4d(
@@ -32,7 +32,7 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
 
     // add patch bias
     if (model.patch_bias != nullptr) {
-        inp = ggml_add(ctx0, inp, model.patch_bias);
+        inp = build_bf16_add(inp, model.patch_bias);
         cb(inp, "patch_bias", -1);
     }
 
@@ -48,7 +48,7 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
     learned_pos_embd = ggml_cont_3d(
         ctx0, learned_pos_embd,
         n_embd, n_patches_x * n_patches_y, batch_size);
-    inp = ggml_add(ctx0, inp, learned_pos_embd);
+    inp = build_bf16_add(inp, learned_pos_embd);
     cb(inp, "inp_pos_emb", -1);
 
     ggml_tensor * inpL = inp;
@@ -79,7 +79,7 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
         // self-attention
         {
             cur = build_mm(layer.qkv_w, cur);
-            cur = ggml_add(ctx0, cur, layer.qkv_b);
+            cur = build_bf16_add(cur, layer.qkv_b);
 
             ggml_tensor * Qcur = ggml_view_3d(ctx0, cur, d_head, n_head, n_pos,
                     /* nb1    */ ggml_row_size(cur->type, d_head),
@@ -104,9 +104,11 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
             Qcur = ggml_rope_multi(
                 ctx0, Qcur, positions, nullptr,
                 d_head/2, mrope_sections, GGML_ROPE_TYPE_VISION, 32768, 10000, 1, 0, 1, 32, 1);
+            Qcur = build_bf16_roundtrip(Qcur);
             Kcur = ggml_rope_multi(
                 ctx0, Kcur, positions, nullptr,
                 d_head/2, mrope_sections, GGML_ROPE_TYPE_VISION, 32768, 10000, 1, 0, 1, 32, 1);
+            Kcur = build_bf16_roundtrip(Kcur);
 
             cb(Qcur, "Qcur_rope", il);
             cb(Kcur, "Kcur_rope", il);
@@ -124,7 +126,7 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
         }
 
         // re-add the layer input, e.g., residual
-        cur = ggml_add(ctx0, cur, inpL);
+        cur = build_bf16_add(cur, inpL);
 
         inpL = cur; // inpL = residual, cur = hidden_states
 
@@ -144,10 +146,11 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
         cb(cur, "ffn_out", il);
 
         // residual 2
-        cur = ggml_add(ctx0, inpL, cur);
+        cur = build_bf16_add(inpL, cur);
         cb(cur, "layer_out", il);
 
         if (layer.has_deepstack()) {
+            // reshape and concat below are layout-only; norm/FFN already enforce BF16 boundaries.
             ggml_tensor * feat = ggml_reshape_3d(ctx0, cur, n_embd * merge_factor, n_pos / merge_factor, batch_size);
             feat = build_norm(feat, layer.deepstack_norm_w, layer.deepstack_norm_b, norm_t, eps, il);
             feat = build_ffn(feat,
@@ -184,7 +187,7 @@ ggml_cgraph * clip_graph_qwen3vl::build() {
 
     if (deepstack_features) {
         embeddings = ggml_concat(ctx0, embeddings, deepstack_features, 0);
-    } // concat along the feature dimension
+    } // concat along the feature dimension (layout only)
 
     // build the graph
     ggml_build_forward_expand(gf, embeddings);

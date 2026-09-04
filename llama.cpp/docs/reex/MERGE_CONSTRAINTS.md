@@ -32,15 +32,15 @@
 
 ## 用户兼容面
 
-- 保持 `rx_lm_quant` 配置和 CLI 调用兼容：`rx-lm-quant`、`python -m rx_lm_quant`、`examples/llm_quick_start.py`、v1/v2 JSON、`REEX_Q64_PSUM_BITS`。
-- `rx_lm_quant` 继续自行解析二进制并覆盖 JSON `binaries.*`，不恢复用户 JSON 路径覆盖。允许 native 包布局、安装接口和 resolver 一起迁移，只要求 `rx-lm-quant`/JSON 用户接口保持。
+- 保持 `rx_met_llm` 配置和 CLI 调用兼容：`rx-met`、`python -m rx_met_llm`、`examples/llm_quick_start.py`、v1/v2 JSON、`REEX_Q64_PSUM_BITS`。
+- `rx_met_llm` 继续自行解析二进制并覆盖 JSON `binaries.*`，不恢复用户 JSON 路径覆盖。允许 native 包布局、安装接口和 resolver 一起迁移，只要求 `rx-met`/JSON 用户接口保持。
 - 发布产物必须继续让 pipeline 拿到 `llama-quantize`、`llama-imatrix`、`llama-perplexity`、`reex-hw-convert`、`convert_hf_to_gguf.py`。native 包目录/库名/安装环境变量/tarball 布局可以变，但 resolver、Docker/安装脚本、验证与文档必须一起改。
 - `llama-quantize` 保持 `flags... <input> <output> <type> <threads>` 和现有 `*_64` / `*_64S` 类型名。
 - `llama-perplexity` 保持可解析的 `Final estimate: PPL = X +/- Y`。
 - `reex-hw-convert` 保持 `--in-gguf`、`--out`、pattern/tensor/dump 参数及退出码：`0` 成功、`1` 无可转换 tensor、`2` 硬错误。
 - `convert_hf_to_gguf.py` CLI 保留；实现以官方 `conversion/` 为底迁移内部 Qwen/REEX 支持，不保留旧单文件双轨。
 - Python 兼容范围 = 仓库内脚本、CLI、配置入口。内部模块路径和可导入函数不是契约。
-- v1/v2 JSON 与当前 stage 产物命名继续兼容。修正文档里与代码不一致的 `rx_lm_quant`、手写 `binaries.*`、`hw_export.patterns`。
+- v1/v2 JSON 与当前 stage 产物命名继续兼容。修正文档里与代码不一致的 `aimet_llama`、手写 `binaries.*`、`hw_export.patterns`。
 
 ## 门禁
 

@@ -1,6 +1,6 @@
 #include "common.cuh"
 #include "dsv4-hc.cuh"
-// === REEX BEGIN: include optional REEX helpers for DSV4 hyper-connections ===
+// === REEX BEGIN: 为 DSV4 hyper-connection 引入可选 REEX 数学接口 ===
 #ifdef GGML_USE_REEX
 #include "reex/reex_lut.cuh"
 #endif
@@ -17,7 +17,13 @@ static __device__ void dsv4_hc_comb_norm_cols(float * comb, float eps) {
             sum += comb[idst + DSV4_HC*isrc];
         }
 
-// === REEX BEGIN: include optional REEX helpers for DSV4 hyper-connections ===
+// === REEX BEGIN: DSV4 列归一化选择 fast/high 除法路径 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+        for (int isrc = 0; isrc < DSV4_HC; ++isrc) {
+            const int idx = idst + DSV4_HC*isrc;
+            comb[idx] = ggml_cuda_div_reex(comb[idx], sum);
+        }
+#else
 #ifdef GGML_USE_REEX
         const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(sum);
 #else
@@ -27,6 +33,7 @@ static __device__ void dsv4_hc_comb_norm_cols(float * comb, float eps) {
         for (int isrc = 0; isrc < DSV4_HC; ++isrc) {
             comb[idst + DSV4_HC*isrc] *= inv_sum;
         }
+#endif
     }
 }
 
@@ -37,7 +44,13 @@ static __device__ void dsv4_hc_comb_norm_rows(float * comb, float eps) {
             sum += comb[idst + DSV4_HC*isrc];
         }
 
-// === REEX BEGIN: select REEX math in DSV4 hyper-connections ===
+// === REEX BEGIN: DSV4 行归一化选择 fast/high 除法路径 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+        for (int idst = 0; idst < DSV4_HC; ++idst) {
+            const int idx = idst + DSV4_HC*isrc;
+            comb[idx] = ggml_cuda_div_reex(comb[idx], sum);
+        }
+#else
 #ifdef GGML_USE_REEX
         const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(sum);
 #else
@@ -47,6 +60,7 @@ static __device__ void dsv4_hc_comb_norm_rows(float * comb, float eps) {
         for (int idst = 0; idst < DSV4_HC; ++idst) {
             comb[idst + DSV4_HC*isrc] *= inv_sum;
         }
+#endif
     }
 }
 
@@ -91,7 +105,7 @@ static __global__ void dsv4_hc_comb_f32(
         float sum = 0.0f;
         for (int idst = 0; idst < DSV4_HC; ++idst) {
             const int idx = idst + DSV4_HC*isrc;
-// === REEX BEGIN: select REEX math in DSV4 hyper-connections ===
+// === REEX BEGIN: DSV4 组合算子选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
             const float v = ggml_cuda_exp_for_softmax(comb[idx] - max);
 #else
@@ -102,7 +116,13 @@ static __global__ void dsv4_hc_comb_f32(
             sum += v;
         }
 
-// === REEX BEGIN: select REEX math in DSV4 hyper-connections ===
+// === REEX BEGIN: DSV4 组合归一化选择 fast/high 除法路径 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+        for (int idst = 0; idst < DSV4_HC; ++idst) {
+            const int idx = idst + DSV4_HC*isrc;
+            comb[idx] = ggml_cuda_div_reex(comb[idx], sum) + eps;
+        }
+#else
 #ifdef GGML_USE_REEX
         const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(sum);
 #else
@@ -113,6 +133,7 @@ static __global__ void dsv4_hc_comb_f32(
             const int idx = idst + DSV4_HC*isrc;
             comb[idx] = comb[idx] * inv_sum + eps;
         }
+#endif
     }
 
     dsv4_hc_comb_norm_cols(comb, eps);

@@ -1,7 +1,7 @@
 #include "ggml-cuda/common.cuh"
 #include "ggml.h"
 #include "topk-moe.cuh"
-// === REEX BEGIN: include optional REEX helpers for top-k MoE ===
+// === REEX BEGIN: 为 top-k MoE 引入可选 REEX 数学接口 ===
 #ifdef GGML_USE_REEX
 #include "reex/reex_lut.cuh"
 #endif
@@ -41,7 +41,7 @@ __device__ void softmax_warp_inplace(float (&vals)[experts_per_thread], const in
         const int  idx    = lane + i * WARP_SIZE;
         const bool active = !use_limit || (idx < limit);
         if (active) {
-// === REEX BEGIN: select REEX math in top-k MoE ===
+// === REEX BEGIN: top-k MoE 选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
             const float val = ggml_cuda_exp_for_softmax(vals[i] - max_val);
 #else
@@ -57,10 +57,10 @@ __device__ void softmax_warp_inplace(float (&vals)[experts_per_thread], const in
 
     sum = warp_reduce_sum(sum);
 
-// === REEX BEGIN: select REEX math in top-k MoE ===
-#ifdef GGML_USE_REEX
+// === REEX BEGIN: fast 模式复用倒数；high 模式逐权重调用统一除法 ===
+#if defined(GGML_USE_REEX) && !defined(GGML_REEX_DIV_HIGH_PRECISION)
     const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(sum);
-#else
+#elif !defined(GGML_USE_REEX)
     const float inv_sum = 1.0f / sum;
 #endif
 // === REEX END ===
@@ -70,7 +70,11 @@ __device__ void softmax_warp_inplace(float (&vals)[experts_per_thread], const in
         const int  idx    = lane + i * WARP_SIZE;
         const bool active = !use_limit || (idx < limit);
         if (active) {
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+            vals[i] = ggml_cuda_div_reex(vals[i], sum);
+#else
             vals[i] *= inv_sum;
+#endif
         }
     }
 }
@@ -81,7 +85,7 @@ __device__ void sigmoid_warp_inplace(float (&vals)[experts_per_thread], const in
     for (int i = 0; i < experts_per_thread; i++) {
         const int  idx    = lane + i * WARP_SIZE;
         const bool active = !use_limit || (idx < limit);
-// === REEX BEGIN: select REEX math in top-k MoE ===
+// === REEX BEGIN: top-k MoE 选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
         vals[i]           = active ? ggml_cuda_sigmoid_lut_mixed_fp16_reex(vals[i]) : -INFINITY;
 #else
@@ -97,7 +101,7 @@ __device__ void sqrt_softplus_warp_inplace(float (&vals)[experts_per_thread], co
     for (int i = 0; i < experts_per_thread; i++) {
         const int  idx    = lane + i * WARP_SIZE;
         const bool active = !use_limit || (idx < limit);
-// === REEX BEGIN: select REEX math in top-k MoE ===
+// === REEX BEGIN: top-k MoE 选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
         vals[i]           = active ? ggml_cuda_sqrt_lut_mixed_fp16_reex(vals[i] > 20.0f ? vals[i] : ggml_cuda_log_lut_mixed_fp16_reex(1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(vals[i]))) : -INFINITY;
 #else
@@ -277,16 +281,20 @@ __launch_bounds__(4 * WARP_SIZE, 1) __global__ void topk_moe_cuda(const float * 
     if (config.with_norm) {
         wt_sum              = warp_reduce_sum(wt_sum);
         wt_sum              = max(wt_sum, clamp_val);
-// === REEX BEGIN: select REEX math in top-k MoE ===
-#ifdef GGML_USE_REEX
+// === REEX BEGIN: fast 模式复用倒数；high 模式逐权重调用统一除法 ===
+#if defined(GGML_USE_REEX) && !defined(GGML_REEX_DIV_HIGH_PRECISION)
         const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(wt_sum);
-#else
+#elif !defined(GGML_USE_REEX)
         const float inv_sum = 1.0f / wt_sum;
 #endif
 // === REEX END ===
 
         for (int i = 0; i < experts_per_thread; i++) {
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+            output_weights[i] = ggml_cuda_div_reex(output_weights[i], wt_sum);
+#else
             output_weights[i] *= inv_sum;
+#endif
         }
     }
 
