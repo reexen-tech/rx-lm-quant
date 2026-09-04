@@ -5,7 +5,7 @@
 // CUDA implementation of GGML_OP_REEX_WHT (see header for the algorithm).
 // Algorithm and bit-level conventions exactly mirror
 // `ggml/src/ggml-cpu/reex/reex_turboquant_wht.c`; cross-checked by
-// `tests/reex/test-reex-turboquant-cuda-wht-parity.cpp`.
+// `tests/reex/src/test-reex-turboquant-cuda-wht-parity.cpp`.
 
 #include "reex_turboquant_wht.cuh"
 

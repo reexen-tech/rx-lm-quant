@@ -36,7 +36,7 @@
 | 统一入口 | `./scripts/reex/reex_validate.sh` | 给开发者一个稳定命令面 | 日常使用 |
 | Tier0+1 | `./scripts/reex/run_reex_full_validation.sh` | 上游基线 + 自研矩阵 | 合并前、较大改动后 |
 | Tier1 | `./scripts/reex/verify_build_variants.sh` | 多变体编译 + 最小运行时冒烟 | 快速确认构建矩阵没坏 |
-| Tier2 | `./tests/test-reex/run_fp16_pipeline_precision_test.sh` | FP16 pipeline backend-ops + 可选 PPL | 改了 FP16/KV/算子 |
+| Tier2 | `./tests/reex/scripts/run_fp16_pipeline_precision_test.sh` | FP16 pipeline backend-ops + 可选 PPL | 改了 FP16/KV/算子 |
 | Tier3 CUDA | `./scripts/reex/verify_build_cuda_reex.sh` | CUDA A/B、batch、trace | 改了 CUDA kernel/调度 |
 | Tier3 Q8 | `./scripts/reex/verify_reex_gemm_q8_e2e.sh` | GEMM Q8 / KV Q8-Q4 端到端 | 改了 GEMM Q8 或量化组合 |
 | 项目门禁 | `./scripts/reex/reex_validate.sh gate-project` | 默认快速门禁，面向日常开发与快速上库验证 | 日常修改 / 合并前自测 |
@@ -228,7 +228,7 @@ docker start llq-eval
 
 更完整的环境说明见：
 
-- `tests/test-reex/REEX_FULL_VALIDATION.md`
+- `tests/reex/docs/REEX_FULL_VALIDATION.md`
 
 ## 维护建议
 

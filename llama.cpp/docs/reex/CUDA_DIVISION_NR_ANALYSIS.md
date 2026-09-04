@@ -408,9 +408,9 @@ NR 不能无条件作用于所有输入。例如 `b=0` 时 LUT 倒数为 Inf，�
    - 对齐 CPU `op_div`。
 7. `ggml/src/ggml-cpu/vec.h`
    - 对齐遗留 F32/F16 vector divide 定义。
-8. `tests/test-reex-div.cpp`（建议新增）
+8. `tests/reex/src/test-reex-div.cpp`（建议新增）
    - 独立验证 fast/compensated/special/full-range 行为。
-9. `tests/CMakeLists.txt`
+9. `tests/reex/CMakeLists.txt`
    - 只在对应开关打开时登记测试。
 10. `docs/reex/OUR_CHANGES.md`
     - 更新 LUT 模块的“做什么 / 自有文件 / 官方接缝”、开关表和测试说明。

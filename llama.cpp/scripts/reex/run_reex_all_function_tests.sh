@@ -269,7 +269,7 @@ if [[ "$REEX_GATE_PROFILE" == "project" ]]; then
 
   run_step "04_fp16_pipeline" "4/6 FP16 pipeline 专项" \
     env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" \
-    bash "$REPO_ROOT/tests/test-reex/run_fp16_pipeline_precision_test.sh" \
+    bash "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" \
     "$FP16_BUILD_DIR" "${MODEL_Q4_K:-}" "${WIKI_FILE:-}"
 
   if have_gate_model_inputs; then
@@ -316,7 +316,7 @@ else
 
   run_step "04_fp16_pipeline" "4/8 FP16 pipeline 专项" \
     env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" \
-    bash "$REPO_ROOT/tests/test-reex/run_fp16_pipeline_precision_test.sh" \
+    bash "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" \
     "$FP16_BUILD_DIR" "${MODEL_Q4_K:-}" "${WIKI_FILE:-}"
 
   if have_gate_model_inputs; then
@@ -353,7 +353,7 @@ else
   if [[ -n "${MODEL_F16:-}" && -n "${MODEL_Q4_K:-}" ]]; then
     run_step "08_single_block_compare" "8/8 full-layer/single-block 对比" \
       env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" MODEL_F16="$MODEL_F16" MODEL_Q4_K="$MODEL_Q4_K" \
-      "$REPO_ROOT/tests/test-reex/run_single_block_compare.sh"
+      "$REPO_ROOT/tests/reex/scripts/run_single_block_compare.sh"
   else
     echo ""
     echo "[跳过] 8/8 single-block/full-layer 对比：需要同时提供 MODEL_F16 与 MODEL_Q4_K"

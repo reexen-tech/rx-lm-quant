@@ -52,7 +52,7 @@ REEX 验证统一入口
 
   fp16 [build_dir] [model.gguf] [wiki.txt]
       跑 FP16 管线 backend-ops；若给模型和数据，再加 PPL。
-      等价于: ./tests/test-reex/run_fp16_pipeline_precision_test.sh ...
+      等价于: ./tests/reex/scripts/run_fp16_pipeline_precision_test.sh ...
 
   cuda-ab
       跑 CUDA A/B、batch、Q16 trace 等专项验证。
@@ -133,7 +133,7 @@ REEX 验证统一入口
 
 更多说明:
   docs/reex/REEX_VALIDATION_GUIDE.md
-  tests/test-reex/REEX_FULL_VALIDATION.md
+  tests/reex/docs/REEX_FULL_VALIDATION.md
 EOF
 }
 
@@ -159,7 +159,7 @@ case "$cmd" in
     exec env SKIP_TIER0=1 "${SCRIPT_DIR}/run_reex_full_validation_docker.sh" "$@"
     ;;
   fp16)
-    exec "$REPO_ROOT/tests/test-reex/run_fp16_pipeline_precision_test.sh" "$@"
+    exec "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" "$@"
     ;;
   cuda-ab)
     exec "$SCRIPT_DIR/verify_build_cuda_reex.sh" "$@"
@@ -187,7 +187,7 @@ case "$cmd" in
     ;;
   all)
     "$SCRIPT_DIR/run_reex_full_validation.sh"
-    "$REPO_ROOT/tests/test-reex/run_fp16_pipeline_precision_test.sh" "$@"
+    "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" "$@"
     echo ""
     echo "[提示] 若这次改动涉及 CUDA kernel / 调度，请继续执行:"
     echo "  ./scripts/reex/reex_validate.sh cuda-ab"

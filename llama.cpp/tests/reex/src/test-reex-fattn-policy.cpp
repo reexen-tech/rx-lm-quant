@@ -1,4 +1,4 @@
-#include "../ggml/src/ggml-cuda/fattn-policy.h"
+#include "../../../ggml/src/ggml-cuda/fattn-policy.h"
 
 #include <cassert>
 

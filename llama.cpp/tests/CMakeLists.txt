@@ -278,78 +278,6 @@ if (NOT LLAMA_SANITIZE_ADDRESS AND NOT GGML_SCHED_NO_REALLOC)
 endif()
 llama_build_and_test(test-backend-ops.cpp)
 
-# === REEX BEGIN: thin-hook and LUT tests ===
-llama_build_and_test(test-reex-custom-switch.cpp)
-llama_build_and_test(test-reex-fattn-policy.cpp)
-
-if (GGML_USE_REEX)
-  add_executable(test-reex-lut test-reex-lut.cpp)
-  target_link_libraries(test-reex-lut PRIVATE ggml)
-  target_compile_definitions(test-reex-lut PRIVATE
-    GGML_USE_REEX
-    GGML_LUT_NUM_SEGMENTS_REEX=${GGML_LUT_NUM_SEGMENTS_REEX})
-  target_include_directories(test-reex-lut PRIVATE
-    ${PROJECT_SOURCE_DIR}/ggml/src
-    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu
-    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda/reex)
-  if (TARGET ggml-cuda)
-    target_link_libraries(test-reex-lut PRIVATE ggml-cuda)
-    target_compile_definitions(test-reex-lut PRIVATE GGML_CUDA)
-  endif()
-
-  # === REEX BEGIN: 注册 DIV 单算子精度诊断程序 ===
-  # 该程序只输出聚合精度指标，因此不注册为 CTest pass/fail 门禁。
-  add_executable(test-reex-div-precision test-reex-div-precision.cpp)
-  target_link_libraries(test-reex-div-precision PRIVATE ggml)
-  target_compile_definitions(test-reex-div-precision PRIVATE GGML_USE_REEX)
-  target_include_directories(test-reex-div-precision PRIVATE
-    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu
-    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda/reex)
-  if (TARGET ggml-cuda)
-    target_link_libraries(test-reex-div-precision PRIVATE ggml-cuda)
-    target_compile_definitions(test-reex-div-precision PRIVATE GGML_CUDA)
-  endif()
-  # === REEX END ===
-endif()
-
-if (GGML_USE_REEX_Q64)
-  # Internal model-level diagnostics used by the Q4_0_64/Q8_0_64 release gate.
-  # CUDA GEMM trace is compiled out unless ggml-cuda PUBLIC-defines GGML_USE_REEX.
-  llama_build(test-reex/eval_single_token.cpp)
-  llama_build(test-reex/dump_moe_prefill.cpp)
-
-  # === REEX_Q64 BEGIN: strict vision W8A8 classifier and dispatch statistics ===
-  llama_build_and_test(test-reex-q64-strict-dispatch.cpp)
-  target_include_directories(test-reex-q64-strict-dispatch PRIVATE
-    ${PROJECT_SOURCE_DIR}/ggml/src
-    ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda/reex)
-
-  if (TARGET ggml-cuda)
-    llama_build_and_test(test-reex-q64-activation-scale.cpp)
-    target_link_libraries(test-reex-q64-activation-scale PRIVATE ggml-cuda)
-
-    if (GGML_REEX_BF16_SCALE)
-      target_link_libraries(test-reex-q64-strict-dispatch PRIVATE ggml-cuda)
-      target_compile_definitions(test-reex-q64-strict-dispatch PRIVATE
-        GGML_USE_REEX_Q64
-        GGML_REEX_BF16_SCALE)
-    endif()
-  endif()
-  # === REEX_Q64 END ===
-endif()
-
-if (GGML_REEX_LINEAR_ATTN_FIXED_SIM)
-  llama_build_and_test(test-reex-fixed-quant-roundtrip.cpp)
-  target_compile_definitions(test-reex-fixed-quant-roundtrip PRIVATE
-    GGML_REEX_LINEAR_ATTN_FIXED_SIM
-    GGML_REEX_BF16_SCALE)
-  if (TARGET ggml-cuda)
-    target_link_libraries(test-reex-fixed-quant-roundtrip PRIVATE ggml-cuda)
-    target_compile_definitions(test-reex-fixed-quant-roundtrip PRIVATE GGML_CUDA)
-  endif()
-endif()
-# === REEX END: thin-hook and LUT tests ===
-
 llama_build_and_test(test-model-load-cancel.cpp LABEL "model")
 llama_build_and_test(test-autorelease.cpp       LABEL "model")
 llama_build_and_test(test-backend-sampler.cpp   LABEL "model")
@@ -416,12 +344,12 @@ if (NOT LLAMA_USE_SYSTEM_GGML)
     llama_build_and_test(test-alloc.cpp)
 endif()
 
-# === REEX BEGIN: TurboQuant oracle and integration tests ===
+# === REEX BEGIN: tests live under tests/reex/; oracle is TurboQuant-only ===
 if (REEX_TURBOQUANT)
     add_subdirectory(oracle)
-    add_subdirectory(reex)
 endif()
-# === REEX END: TurboQuant oracle and integration tests ===
+add_subdirectory(reex)
+# === REEX END ===
 
 llama_build(test-export-graph-ops.cpp)
 if (TARGET gguf-model-data)
