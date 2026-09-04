@@ -171,6 +171,10 @@ if (REEX_TURBOQUANT)
 endif()
 # === REEX END ===
 
+# === REEX BEGIN: optional vision perplexity evaluation tool ===
+option(REEX_VISION_PERPLEXITY "llama: build the REEX multimodal vision perplexity tool" OFF)
+# === REEX END: optional vision perplexity evaluation tool ===
+
 # Required for relocatable CMake package
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/build-info.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/common.cmake)

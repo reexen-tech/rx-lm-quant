@@ -6607,9 +6607,9 @@ struct ggml_tensor * ggml_reex_fixed_quant_roundtrip(
 void ggml_reex_mark_linear_attn_fixed_sim(struct ggml_tensor * node, int weight_bits) {
     GGML_ASSERT(node != NULL);
     if (node->op == GGML_OP_SSM_CONV) {
-        GGML_ASSERT(weight_bits == 0 || weight_bits == 4 || weight_bits == 8);
+        GGML_ASSERT(weight_bits == 0);
         ggml_set_op_params_i32(node, 0, 1);
-        ggml_set_op_params_i32(node, 1, weight_bits);
+        ggml_set_op_params_i32(node, 1, 0);
         return;
     }
     if (node->op == GGML_OP_GATED_DELTA_NET) {
@@ -6618,6 +6618,25 @@ void ggml_reex_mark_linear_attn_fixed_sim(struct ggml_tensor * node, int weight_
         return;
     }
     GGML_ABORT("Linear Attention fixed simulation can only tag SSM_CONV or GATED_DELTA_NET nodes");
+}
+
+void ggml_reex_mark_linear_attn_fixed_mm(struct ggml_tensor * node, int src0_bits, int src1_bits) {
+    GGML_ASSERT(node != NULL);
+    GGML_ASSERT(src0_bits == 8 || src0_bits == 16);
+    GGML_ASSERT(src1_bits == 8 || src1_bits == 16);
+    if (node->op == GGML_OP_MUL_MAT) {
+        ggml_set_op_params_i32(node, 2, 1);
+        ggml_set_op_params_i32(node, 3, src0_bits);
+        ggml_set_op_params_i32(node, 4, src1_bits);
+        return;
+    }
+    if (node->op == GGML_OP_MUL) {
+        ggml_set_op_params_i32(node, 0, 1);
+        ggml_set_op_params_i32(node, 1, src0_bits);
+        ggml_set_op_params_i32(node, 2, src1_bits);
+        return;
+    }
+    GGML_ABORT("Linear Attention fixed MM can only tag MUL_MAT or MUL nodes");
 }
 // === REEX END ===
 #endif

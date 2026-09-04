@@ -92,11 +92,19 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
         if (GGML_REEX_LUT_SFU)
             target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_REEX_LUT_SFU)
         endif()
+        # === REEX BEGIN: 向 CPU target 传递高精度除法宏 ===
+        if (GGML_REEX_DIV_HIGH_PRECISION)
+            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_REEX_DIV_HIGH_PRECISION)
+        endif()
+        # === REEX END ===
         if (GGML_USE_BF16_LUT)
             target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_USE_BF16_LUT)
         endif()
         target_include_directories(${GGML_CPU_NAME} PRIVATE ..)
+        # === REEX BEGIN: 注册 CPU 统一除法实现 ===
         list(APPEND GGML_CPU_SOURCES
+            ggml-cpu/reex/reex_div.cpp
+            ggml-cpu/reex/reex_div.h
             ggml-cpu/reex/reex_lut.cpp
             ggml-cpu/reex/reex_lut.h
             ggml-cpu/reex/reex_lut_core.h
@@ -104,6 +112,7 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
             ggml-cpu/reex/reex_lut_direct.h
             ggml-cpu/reex/reex_lut_normalized.cpp
             ggml-cpu/reex/reex_lut_normalized.h)
+        # === REEX END ===
     endif()
 
     if (GGML_USE_REEX_Q64)

@@ -1,8 +1,10 @@
 #include "binary-ops.h"
 
+// === REEX BEGIN: 引入 CPU 统一除法接口 ===
 #ifdef GGML_USE_REEX
-#include "reex/reex_lut_normalized.h"
+#include "reex/reex_div.h"
 #endif
+// === REEX END ===
 
 #if defined(GGML_USE_ACCELERATE)
 #include <Accelerate/Accelerate.h>
@@ -23,11 +25,13 @@ static inline float op_mul(float a, float b) {
 }
 
 static inline float op_div(float a, float b) {
+// === REEX BEGIN: 图级 binary DIV 统一走所选 REEX 除法实现 ===
 #ifdef GGML_USE_REEX
-    return a * ggml_reciprocal_lut_mixed_fp16_f32_REEX(b);
+    return ggml_div_lut_f32_REEX(a, b);
 #else
     return a / b;
 #endif
+// === REEX END ===
 }
 
 template <float (*op)(float, float), typename src0_t, typename src1_t, typename dst_t>

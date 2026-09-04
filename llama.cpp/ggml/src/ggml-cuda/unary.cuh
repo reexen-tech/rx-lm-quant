@@ -59,7 +59,7 @@ void ggml_cuda_op_sin(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 
 void ggml_cuda_op_cos(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 
-// === REEX BEGIN: shared LUT device helpers ===
+// === REEX BEGIN: 引入 CUDA 共用 LUT 数学接口 ===
 #ifdef GGML_USE_REEX
 #include "reex/reex_lut.cuh"
 #endif
@@ -100,7 +100,7 @@ void ggml_cuda_op_unary_mul(ggml_backend_cuda_context & ctx, ggml_tensor * unary
 void ggml_cuda_op_relu_sqr(ggml_backend_cuda_context & ctx, ggml_tensor * relu_node, ggml_tensor * sqr_node);
 
 __device__ __forceinline__ float ggml_cuda_op_silu_single(float x) {
-// === REEX BEGIN: select REEX math in unary operation helpers ===
+// === REEX BEGIN: 单目算子选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
     return ggml_cuda_silu_lut_mixed_fp16_reex(x);
 #else
@@ -113,7 +113,7 @@ __device__ __forceinline__ float ggml_cuda_op_gelu_single(float x) {
     const float GELU_COEF_A    = 0.044715f;
     const float SQRT_2_OVER_PI = 0.79788456080286535587989211986876f;
 
-// === REEX BEGIN: select REEX math in unary operation helpers ===
+// === REEX BEGIN: 单目算子选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
     return 0.5f * x * (1.0f + ggml_cuda_tanh_lut_mixed_fp16_reex(SQRT_2_OVER_PI * x * (1.0f + GELU_COEF_A * x * x)));
 #else
@@ -127,9 +127,10 @@ __device__ __forceinline__ float ggml_cuda_op_swiglu_oai_single(float x, float g
     g = fmaxf(fminf(g, limit), -limit);
 
     float out_glu;
-// === REEX BEGIN: select REEX math in unary operation helpers ===
+// === REEX BEGIN: SwiGLU-OAI 内部商走统一除法接口 ===
 #ifdef GGML_USE_REEX
-    out_glu = x * ggml_cuda_reciprocal_lut_mixed_fp16_reex(1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(-x * alpha));
+    out_glu = ggml_cuda_div_reex(
+        x, 1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(-x * alpha));
 #else
     out_glu = x / (1.0f + expf(-x * alpha));
 #endif

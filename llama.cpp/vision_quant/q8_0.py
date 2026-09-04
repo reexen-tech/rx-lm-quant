@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import torch
 
+from llm_quant.gptq.scale import ScaleDType, resolve_scale_dtype
+
 Q8_0_BLOCK_SIZE = 32
 Q8_0_QMAX = 127
 
@@ -42,8 +44,9 @@ def fake_quantize_q8_0(
     *,
     return_codes: bool = False,
     block_size: int = Q8_0_BLOCK_SIZE,
+    scale_dtype: ScaleDType = "fp16",
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Quantize and dequantize using Q8 signed codes and FP16 scales."""
+    """Quantize and dequantize using Q8 signed codes and 16-bit scales."""
 
     _require_q8_shape(value, block_size)
     original_shape = value.shape
@@ -64,7 +67,7 @@ def fake_quantize_q8_0(
         -Q8_0_QMAX, Q8_0_QMAX
     )
     codes = torch.where(divisor == 0, torch.zeros_like(codes), codes).to(torch.int8)
-    stored_scales = raw_scales.to(torch.float16)
+    stored_scales = raw_scales.to(resolve_scale_dtype(scale_dtype))
     dequantized = (
         codes.float() * stored_scales.float().unsqueeze(-1)
     ).reshape(original_shape).to(value.dtype)
@@ -73,11 +76,16 @@ def fake_quantize_q8_0(
     return dequantized
 
 
-def pack_q8_0(value: torch.Tensor, scales: torch.Tensor | None = None) -> torch.Tensor:
-    """Pack a tensor into GGUF Q8_0's ``fp16 scale + 32 int8`` byte layout."""
+def pack_q8_0(
+    value: torch.Tensor,
+    scales: torch.Tensor | None = None,
+    *,
+    scale_dtype: ScaleDType = "fp16",
+) -> torch.Tensor:
+    """Pack a tensor into GGUF Q8_0's ``16-bit scale + 32 int8`` layout."""
 
     _, codes, stored_scales = fake_quantize_q8_0(
-        value, scales, return_codes=True
+        value, scales, return_codes=True, scale_dtype=scale_dtype
     )
     scale_bytes = stored_scales.contiguous().view(torch.uint8).reshape(
         *stored_scales.shape, 2
@@ -118,6 +126,7 @@ def search_q8_0_scales(
     candidate_chunk_size: int = 10,
     row_chunk_size: int = 128,
     block_size: int = Q8_0_BLOCK_SIZE,
+    scale_dtype: ScaleDType = "fp16",
 ) -> Q8SearchResult:
     """Search independent clipping scales for each deployable Q8 block.
 
@@ -136,6 +145,7 @@ def search_q8_0_scales(
         raise ValueError("block_size must be positive")
 
     rows, columns = weight.shape
+    stored_scale_dtype = resolve_scale_dtype(scale_dtype)
     n_blocks = columns // block_size
     reference = weight.detach().float().reshape(rows, n_blocks, block_size)
     baseline_scales = reference.abs().amax(dim=-1) / Q8_0_QMAX
@@ -219,7 +229,12 @@ def search_q8_0_scales(
             candidate_scales = (
                 multipliers[candidate_start:candidate_stop, None, None] * base_chunk
             )
-            divisor = candidate_scales[..., None]
+            code_scales = (
+                candidate_scales.to(stored_scale_dtype).float()
+                if stored_scale_dtype == torch.bfloat16
+                else candidate_scales
+            )
+            divisor = code_scales[..., None]
             safe_divisor = torch.where(
                 divisor == 0, torch.ones_like(divisor), divisor
             )
@@ -227,7 +242,9 @@ def search_q8_0_scales(
                 reference_chunk.unsqueeze(0) / safe_divisor
             ).clamp(-Q8_0_QMAX, Q8_0_QMAX)
             codes = torch.where(divisor == 0, torch.zeros_like(codes), codes)
-            dequantized = codes * candidate_scales.to(torch.float16).float()[..., None]
+            dequantized = (
+                codes * candidate_scales.to(stored_scale_dtype).float()[..., None]
+            )
             scores = _weighted_error(
                 reference_chunk.unsqueeze(0),
                 dequantized,
@@ -247,10 +264,13 @@ def search_q8_0_scales(
         best_scales[row_start:row_stop] = scale_chunk
 
     baseline_weight = fake_quantize_q8_0(
-        weight.float(), baseline_scales, block_size=block_size
+        weight.float(), baseline_scales, block_size=block_size,
+        scale_dtype=scale_dtype,
     ).reshape_as(reference)
+    stored_best_scales = best_scales.to(stored_scale_dtype)
     optimized_weight = fake_quantize_q8_0(
-        weight.float(), best_scales, block_size=block_size
+        weight.float(), stored_best_scales, block_size=block_size,
+        scale_dtype=scale_dtype,
     )
     optimized_blocks = optimized_weight.float().reshape_as(reference)
     baseline_error = _weighted_error(
@@ -261,7 +281,7 @@ def search_q8_0_scales(
     ).sum()
     return Q8SearchResult(
         weight=optimized_weight,
-        scales=best_scales.to(torch.float16),
+        scales=stored_best_scales,
         baseline_error=float(baseline_error),
         optimized_error=float(optimized_error),
     )

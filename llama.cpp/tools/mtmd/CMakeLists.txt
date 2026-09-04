@@ -81,6 +81,10 @@ target_link_libraries     (mtmd PUBLIC ggml llama)
 target_link_libraries     (mtmd PRIVATE Threads::Threads)
 target_include_directories(mtmd PUBLIC  .)
 target_include_directories(mtmd PRIVATE ../..)
+
+if (GGML_REEX_BF16_SCALE)
+    target_compile_definitions(mtmd PRIVATE GGML_REEX_BF16_SCALE)
+endif()
 target_include_directories(mtmd PRIVATE ../../vendor)
 target_compile_features   (mtmd PRIVATE cxx_std_17)
 

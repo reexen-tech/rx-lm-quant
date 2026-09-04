@@ -9926,6 +9926,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         72, 72, 16, {1, 1}, 70, 70, false, false, 0, 0,
         GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true));
     test_cases.emplace_back(new test_flash_attn_ext(
+        72, 72, 16, {1, 1}, 70, 70, false, false, 0, 0,
+        GGML_PREC_F32, GGML_TYPE_BF16, GGML_TYPE_BF16, {0, 1, 2, 3}, true));
+    test_cases.emplace_back(new test_flash_attn_ext(
         72, 72, 16, {1, 1}, 71, 71, true, false, 0, 0,
         GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true));
 #endif
@@ -10297,17 +10300,20 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
 
     // Qwen3-VL-8B https://github.com/ggml-org/llama.cpp/issues/17012
     test_cases.emplace_back(new test_flash_attn_ext(72, 72, 16, {1, 1}, 5776, 5776, false, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
-// === REEX_SAGE_VISION BEGIN: D=72 long-sequence smoke coverage ===
+// === REEX_SAGE_VISION BEGIN: D=72 F16 compatibility and BF16 contract coverage ===
 #ifdef REEX_SAGE_VISION
     test_cases.emplace_back(new test_flash_attn_ext(
         72, 72, 16, {1, 1}, 70, 70, false, false, 0, 0,
         GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true));
     test_cases.emplace_back(new test_flash_attn_ext(
+        72, 72, 16, {1, 1}, 70, 70, false, false, 0, 0,
+        GGML_PREC_F32, GGML_TYPE_BF16, GGML_TYPE_BF16, {0, 1, 2, 3}, true));
+    test_cases.emplace_back(new test_flash_attn_ext(
         72, 72, 16, {1, 1}, 5776, 5776, false, false, 0, 0,
-        GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true));
+        GGML_PREC_F32, GGML_TYPE_BF16, GGML_TYPE_BF16, {0, 1, 2, 3}, true));
     test_cases.emplace_back(new test_flash_attn_ext(
         72, 72, 16, {1, 1}, 12400, 12400, false, false, 0, 0,
-        GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true));
+        GGML_PREC_F32, GGML_TYPE_BF16, GGML_TYPE_BF16, {0, 1, 2, 3}, true));
 #endif
 // === REEX_SAGE_VISION END ===
 

@@ -60,6 +60,9 @@ using namespace common_arg_utils;
 
 static std::initializer_list<enum llama_example> mmproj_examples = {
     LLAMA_EXAMPLE_MTMD,
+    // === REEX BEGIN: expose multimodal projector options to vision perplexity CLI ===
+    LLAMA_EXAMPLE_VISION_PERPLEXITY,
+    // === REEX END: expose multimodal projector options to vision perplexity CLI ===
     LLAMA_EXAMPLE_SERVER,
     LLAMA_EXAMPLE_CLI,
     LLAMA_EXAMPLE_TTS,
@@ -1103,6 +1106,9 @@ static void common_params_print_completion(common_params_context & ctx_arg) {
         "llama-parallel",
         "llama-passkey",
         "llama-perplexity",
+        // === REEX BEGIN: register vision perplexity shell completion ===
+        "llama-vision-perplexity",
+        // === REEX END: register vision perplexity shell completion ===
         "llama-q8dot",
         "llama-quantize",
         "llama-qwen2vl-cli",
@@ -1403,9 +1409,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     // we define here to make sure it's included in llama-gen-docs
     if (ex == LLAMA_EXAMPLE_COMPLETION) {
         params.use_jinja = false;   // disable jinja by default
-    } else if (ex == LLAMA_EXAMPLE_MTMD) {
+    // === REEX BEGIN: vision perplexity defaults to direct-answer multimodal evaluation ===
+    } else if (ex == LLAMA_EXAMPLE_MTMD || ex == LLAMA_EXAMPLE_VISION_PERPLEXITY) {
         params.use_jinja = false;   // disable jinja by default
-        params.sampling.temp = 0.2; // lower temp by default for better quality
+        if (ex == LLAMA_EXAMPLE_MTMD) {
+            params.sampling.temp = 0.2; // lower temp by default for better quality
+        } else {
+            params.enable_reasoning = 0; // distribution fidelity defaults to direct-answer mode
+            params.reasoning_format = COMMON_REASONING_FORMAT_NONE;
+        }
+    // === REEX END: vision perplexity defaults to direct-answer multimodal evaluation ===
     } else if (ex == LLAMA_EXAMPLE_SERVER) {
         params.n_parallel = -1;     // auto by default
     } else if (ex == LLAMA_EXAMPLE_TOKENIZE) {
@@ -1750,6 +1763,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.n_chunks = value;
         }
     ).set_examples({LLAMA_EXAMPLE_IMATRIX, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_RETRIEVAL}));
+    // === REEX BEGIN: vision perplexity JSONL sample limit ===
+    add_opt(common_arg(
+        {"--limit"}, "N",
+        "maximum number of JSONL samples to evaluate (default: -1, -1 = all)",
+        [](common_params & params, int value) {
+            params.n_chunks = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_VISION_PERPLEXITY}));
+    // === REEX END: vision perplexity JSONL sample limit ===
     add_opt(common_arg({ "-fa", "--flash-attn" }, "[on|off|auto]",
                        string_format("set Flash Attention use ('on', 'off', or 'auto', default: '%s')",
                                      llama_flash_attn_type_name(params.flash_attn_type)),
@@ -1796,6 +1818,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.show_timings = value;
         }
     ).set_examples({LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SHOW_TIMINGS"));
+    // === REEX BEGIN: vision perplexity -f stores the manifest path without reading it as a prompt ===
+    add_opt(common_arg(
+        {"-f", "--file"}, "FNAME",
+        "a JSONL manifest to evaluate",
+        [](common_params & params, const std::string & value) {
+            params.prompt_file = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_VISION_PERPLEXITY}));
+    // === REEX END: vision perplexity -f stores the manifest path without reading it as a prompt ===
     add_opt(common_arg(
         {"-f", "--file"}, "FNAME",
         "a file containing the prompt (default: none)",
@@ -1807,7 +1838,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.prompt.pop_back();
             }
         }
-    ).set_excludes({LLAMA_EXAMPLE_SERVER}));
+    // === REEX BEGIN: keep the official prompt-file handler out of vision perplexity ===
+    ).set_excludes({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_VISION_PERPLEXITY}));
+    // === REEX END: keep the official prompt-file handler out of vision perplexity ===
     add_opt(common_arg(
         {"-sysf", "--system-prompt-file"}, "FNAME",
         "a file containing the system prompt (default: none)",
@@ -1969,7 +2002,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.warmup = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_MTMD, LLAMA_EXAMPLE_EMBEDDING, LLAMA_EXAMPLE_RETRIEVAL, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_DEBUG}));
+    // === REEX BEGIN: expose warmup control to vision perplexity CLI ===
+    ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_MTMD, LLAMA_EXAMPLE_VISION_PERPLEXITY, LLAMA_EXAMPLE_EMBEDDING, LLAMA_EXAMPLE_RETRIEVAL, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_DEBUG}));
+    // === REEX END: expose warmup control to vision perplexity CLI ===
     add_opt(common_arg(
         {"--spm-infill"},
         string_format(
@@ -2540,14 +2575,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.kl_divergence = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    // === REEX BEGIN: expose reference/KL controls to vision perplexity CLI ===
+    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_VISION_PERPLEXITY}));
     add_opt(common_arg(
         {"--save-all-logits", "--kl-divergence-base"}, "FNAME",
         "set logits file",
         [](common_params & params, const std::string & value) {
             params.logits_file = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_VISION_PERPLEXITY}));
+    // === REEX END: expose reference/KL controls to vision perplexity CLI ===
     // === REEX BEGIN: serving-shaped PPL (prefill then decode) ===
     add_opt(common_arg(
         {"--reex-ppl-prefill-decode"},
@@ -2638,7 +2675,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.no_mmproj = !value;
         }
-    ).set_examples({LLAMA_EXAMPLE_MTMD, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_DOWNLOAD}).set_env("LLAMA_ARG_MMPROJ_AUTO"));
+    // === REEX BEGIN: expose mmproj auto-selection to vision perplexity CLI ===
+    ).set_examples({LLAMA_EXAMPLE_MTMD, LLAMA_EXAMPLE_VISION_PERPLEXITY, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_DOWNLOAD}).set_env("LLAMA_ARG_MMPROJ_AUTO"));
+    // === REEX END: expose mmproj auto-selection to vision perplexity CLI ===
     add_opt(common_arg(
         {"--mmproj-offload"},
         {"--no-mmproj-offload"},
@@ -2676,7 +2715,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.mtmd_batch_max_tokens = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MTMD_BATCH_MAX_TOKENS"));
+    // === REEX BEGIN: expose MTMD batch sizing to vision perplexity CLI ===
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_VISION_PERPLEXITY}).set_env("LLAMA_ARG_MTMD_BATCH_MAX_TOKENS"));
+    // === REEX END: expose MTMD batch sizing to vision perplexity CLI ===
     if (params.is_gen_docs || llama_supports_rpc()) {
         add_opt(common_arg(
             {"--rpc"}, "SERVERS",
@@ -3155,8 +3196,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.out_file = value;
         }
+    // === REEX BEGIN: expose JSONL output path to vision perplexity CLI ===
     ).set_examples({LLAMA_EXAMPLE_IMATRIX, LLAMA_EXAMPLE_CVECTOR_GENERATOR, LLAMA_EXAMPLE_EXPORT_LORA, LLAMA_EXAMPLE_TTS, LLAMA_EXAMPLE_FINETUNE,
-                    LLAMA_EXAMPLE_RESULTS, LLAMA_EXAMPLE_EXPORT_GRAPH_OPS, LLAMA_EXAMPLE_CLI}));
+                    LLAMA_EXAMPLE_RESULTS, LLAMA_EXAMPLE_EXPORT_GRAPH_OPS, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_VISION_PERPLEXITY}));
+    // === REEX END: expose JSONL output path to vision perplexity CLI ===
     add_opt(common_arg(
         {"-ofreq", "--output-frequency"}, "N",
         string_format("output the imatrix every N iterations (default: %d)", params.n_out_freq),
@@ -3541,7 +3584,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.default_template_kwargs[item.key()] = item.value().dump();
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_CHAT_TEMPLATE_KWARGS"));
+    // === REEX BEGIN: expose per-run chat template kwargs to vision perplexity CLI ===
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_VISION_PERPLEXITY}).set_env("LLAMA_ARG_CHAT_TEMPLATE_KWARGS"));
+    // === REEX END: expose per-run chat template kwargs to vision perplexity CLI ===
     add_opt(common_arg(
         {"-to", "--timeout"}, "N",
         string_format("server read/write timeout in seconds (default: %d)", params.timeout_read),
@@ -3668,7 +3713,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.use_jinja = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_MTMD}).set_env("LLAMA_ARG_JINJA"));
+    // === REEX BEGIN: expose Jinja control to vision perplexity CLI ===
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_MTMD, LLAMA_EXAMPLE_VISION_PERPLEXITY}).set_env("LLAMA_ARG_JINJA"));
+    // === REEX END: expose Jinja control to vision perplexity CLI ===
     add_opt(common_arg(
         {"--reasoning-format"}, "FORMAT",
         "controls whether thought tags are allowed and/or extracted from the response, and in which format they're returned; one of:\n"
@@ -3680,9 +3727,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.reasoning_format = common_reasoning_format_from_name(value);
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_THINK"));
+    // === REEX BEGIN: expose reasoning control and its effective default to vision perplexity CLI ===
     add_opt(common_arg(
         {"-rea", "--reasoning"}, "[on|off|auto]",
-        "Use reasoning/thinking in the chat ('on', 'off', or 'auto', default: 'auto' (detect from template))",
+        string_format(
+            "Use reasoning/thinking in the chat ('on', 'off', or 'auto', default: '%s'%s)",
+            params.enable_reasoning > 0 ? "on" : params.enable_reasoning == 0 ? "off" : "auto",
+            params.enable_reasoning < 0 ? " (detect from template)" : ""),
         [](common_params & params, const std::string & value) {
             if (is_truthy(value)) {
                 params.enable_reasoning = 1;
@@ -3697,7 +3748,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                     string_format("error: unknown value for --reasoning: '%s'\n", value.c_str()));
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_REASONING"));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_VISION_PERPLEXITY}).set_env("LLAMA_ARG_REASONING"));
+    // === REEX END: expose reasoning control and its effective default to vision perplexity CLI ===
     add_opt(common_arg(
         {"--reasoning-effort"}, "LEVEL",
         "reasoning effort level given to the chat template: 'default' to keep the template default,\n"
@@ -3750,7 +3802,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.chat_template = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_MTMD}).set_env("LLAMA_ARG_CHAT_TEMPLATE"));
+    // === REEX BEGIN: expose chat template selection to vision perplexity CLI ===
+    ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_MTMD, LLAMA_EXAMPLE_VISION_PERPLEXITY}).set_env("LLAMA_ARG_CHAT_TEMPLATE"));
     add_opt(common_arg(
         {"--chat-template-file"}, "JINJA_TEMPLATE_FILE",
         string_format(
@@ -3762,7 +3815,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.chat_template = read_file(value);
         }
-    ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CHAT_TEMPLATE_FILE"));
+    ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_VISION_PERPLEXITY}).set_env("LLAMA_ARG_CHAT_TEMPLATE_FILE"));
+    // === REEX END: expose chat template selection to vision perplexity CLI ===
     add_opt(common_arg(
         {"--skip-chat-parsing"},
         {"--no-skip-chat-parsing"},

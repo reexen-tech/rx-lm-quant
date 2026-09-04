@@ -30,52 +30,7 @@ static __device__ __forceinline__ float reex_ssm_conv_bf16xbf16(float x, float w
 #endif
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-static __device__ __forceinline__ float reex_conv_bf16_scale(float scale) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    return __bfloat162float(__float2bfloat16(scale));
-#else
-    union {
-        float    f;
-        uint32_t u;
-    } bits = { scale };
-    const uint32_t rounding_bias = 0x7fffu + ((bits.u >> 16) & 1u);
-    bits.u += rounding_bias;
-    bits.u &= 0xffff0000u;
-    return bits.f;
-#endif
-}
-
-template <int qmax>
-static __device__ __forceinline__ int reex_conv_quant_code(float value, float scale) {
-    if (scale == 0.0f) {
-        return 0;
-    }
-    return max(-qmax, min(qmax, __float2int_rn(value / scale)));
-}
-
-// INT16 activation x INT8 (or native-dequant) weight: integer MAC, then scale product.
-// Q4/Q8 GGUF weights are dequantized to F32 before this kernel and keep those
-// reconstructed values (weight_bits != 0) so native integer codes are not requantized.
-template <size_t d_conv>
-static __device__ __forceinline__ float reex_conv_fixed_mac(
-        const float * x,
-        const float * w,
-        float x_scale,
-        float w_scale,
-        int weight_bits) {
-    int32_t acc = 0;
-    float   mixed = 0.0f;
-#pragma unroll
-    for (size_t j = 0; j < d_conv; ++j) {
-        const int qx = reex_conv_quant_code<32767>(x[j], x_scale);
-        if (weight_bits == 0) {
-            acc += qx * reex_conv_quant_code<127>(w[j], w_scale);
-        } else {
-            mixed += (float) qx * w[j];
-        }
-    }
-    return weight_bits == 0 ? (float) acc * x_scale * w_scale : mixed * x_scale;
-}
+#include "reex/reex_ssm_conv_fixed.cuh"
 #endif
 // === REEX END ===
 
@@ -84,13 +39,16 @@ static __global__ void ssm_conv_f32(const float * src0_ptr, const float * src1_p
                                     const float * bias_ptr,
                                     const int src0_nb0, const int src0_nb1, const int src0_nb2, const int src1_nb1,
                                     float * dst_ptr, const int dst_nb0, const int dst_nb1, const int dst_nb2,
-                                    const int64_t n_t, const bool fixed_sim, const int weight_bits) {
+                                    const int64_t n_t, const bool fixed_sim) {
     ggml_cuda_pdl_lc();
     const float * GGML_CUDA_RESTRICT src0 = src0_ptr;
     const float * GGML_CUDA_RESTRICT src1 = src1_ptr;
     const float * GGML_CUDA_RESTRICT bias = bias_ptr;
     float       * GGML_CUDA_RESTRICT dst  = dst_ptr;
     GGML_UNUSED(src0_nb0);
+#ifndef GGML_REEX_LINEAR_ATTN_FIXED_SIM
+    GGML_UNUSED(fixed_sim);
+#endif
     const int tid  = threadIdx.x;
     const int bidx = blockIdx.x;
     const int bidy = blockIdx.y;
@@ -137,7 +95,7 @@ static __global__ void ssm_conv_f32(const float * src0_ptr, const float * src1_p
         }
         const float x_scale = x_amax == 0.0f ? 0.0f : reex_conv_bf16_scale(x_amax / 32767.0f);
         const float w_scale = w_amax == 0.0f ? 0.0f : reex_conv_bf16_scale(w_amax / 127.0f);
-        sumf = reex_conv_fixed_mac<d_conv>(x_win, w, x_scale, w_scale, weight_bits);
+        sumf = reex_conv_fixed_mac<d_conv>(x_win, w, x_scale, w_scale);
         } else
 #endif
         {
@@ -160,8 +118,11 @@ static __global__ void ssm_conv_long_token_f32(const float * __restrict__ src0, 
                                                const int src0_nb0, const int src0_nb1, const int src0_nb2,
                                                const int src1_nb1, float * __restrict__ dst, const int dst_nb0,
                                                const int dst_nb1, const int dst_nb2, const int64_t n_t,
-                                               const bool fixed_sim, const int weight_bits) {
+                                               const bool fixed_sim) {
     const int tid  = threadIdx.x;
+#ifndef GGML_REEX_LINEAR_ATTN_FIXED_SIM
+    GGML_UNUSED(fixed_sim);
+#endif
     const int bidx = blockIdx.x;
     const int bidy = blockIdx.y;
     const int bidz = blockIdx.z;
@@ -224,7 +185,7 @@ static __global__ void ssm_conv_long_token_f32(const float * __restrict__ src0, 
         }
         const float x_scale = x_amax == 0.0f ? 0.0f : reex_conv_bf16_scale(x_amax / 32767.0f);
         const float w_scale = w_amax == 0.0f ? 0.0f : reex_conv_bf16_scale(w_amax / 127.0f);
-        sumf = reex_conv_fixed_mac<d_conv>(x_win, w, x_scale, w_scale, weight_bits);
+        sumf = reex_conv_fixed_mac<d_conv>(x_win, w, x_scale, w_scale);
         } else
 #endif
         {
@@ -245,7 +206,7 @@ template <bool apply_silu>
 static void ssm_conv_f32_cuda(const float * src0, const float * src1, const float * bias, const int src0_nb0, const int src0_nb1,
                               const int src0_nb2, const int src1_nb1, float * dst, const int dst_nb0, const int dst_nb1,
                               const int dst_nb2, const int64_t nc, const int64_t nr, const int64_t n_t,
-                              const int64_t n_s, const bool fixed_sim, const int weight_bits, cudaStream_t stream) {
+                              const int64_t n_s, const bool fixed_sim, cudaStream_t stream) {
     const int threads = 128;
     GGML_ASSERT(nr % threads == 0);
 
@@ -255,13 +216,13 @@ static void ssm_conv_f32_cuda(const float * src0, const float * src1, const floa
             const dim3 blocks(n_s, (nr + threads - 1) / threads, 1);
             const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks, threads, 0, stream);
             ggml_cuda_kernel_launch(ssm_conv_f32<apply_silu, threads, kNC>, launch_params, src0, src1, bias, src0_nb0, src0_nb1,
-                                                                        src0_nb2, src1_nb1, dst, dst_nb0, dst_nb1, dst_nb2, n_t, fixed_sim, weight_bits);
+                                                                        src0_nb2, src1_nb1, dst, dst_nb0, dst_nb1, dst_nb2, n_t, fixed_sim);
         } else {
             const int64_t split_n_t = 32;
             dim3          blocks(n_s, (nr + threads - 1) / threads, (n_t + split_n_t - 1) / split_n_t);
             const size_t  smem_size = threads * (kNC - 1 + split_n_t) * sizeof(float);
             ssm_conv_long_token_f32<apply_silu, threads, kNC, split_n_t><<<blocks, threads, smem_size, stream>>>(
-                src0, src1, bias, src0_nb0, src0_nb1, src0_nb2, src1_nb1, dst, dst_nb0, dst_nb1, dst_nb2, n_t, fixed_sim, weight_bits);
+                src0, src1, bias, src0_nb0, src0_nb1, src0_nb2, src1_nb1, dst, dst_nb0, dst_nb1, dst_nb2, n_t, fixed_sim);
         }
     };
 
@@ -317,18 +278,16 @@ void ggml_cuda_op_ssm_conv(ggml_backend_cuda_context & ctx, ggml_tensor * dst, g
 // === REEX BEGIN: restrict fixed-point convolution simulation to tagged Qwen3.5 nodes ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
     const bool fixed_sim = ggml_get_op_params_i32(dst, 0) != 0;
-    const int weight_bits = ggml_get_op_params_i32(dst, 1);
 #else
     const bool fixed_sim = false;
-    const int weight_bits = 0;
 #endif
 // === REEX END ===
 
     if (fuse_silu) {
         ssm_conv_f32_cuda<true>(src0_d, src1_d, bias_d, src0->nb[0], src0->nb[1], src0->nb[2], src1->nb[1], dst_d, out->nb[0], out->nb[1],
-                          out->nb[2], nc, nr, n_t, n_s, fixed_sim, weight_bits, stream);
+                          out->nb[2], nc, nr, n_t, n_s, fixed_sim, stream);
     } else {
         ssm_conv_f32_cuda<false>(src0_d, src1_d, bias_d, src0->nb[0], src0->nb[1], src0->nb[2], src1->nb[1], dst_d, out->nb[0], out->nb[1],
-                          out->nb[2], nc, nr, n_t, n_s, fixed_sim, weight_bits, stream);
+                          out->nb[2], nc, nr, n_t, n_s, fixed_sim, stream);
     }
 }

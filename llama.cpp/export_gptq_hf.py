@@ -255,13 +255,19 @@ def main(argv: list[str] | None = None) -> None:
         n_samples=args.n_samples,
         seq_len=args.seq_len,
     )
-    print("Next:")
+    print("Next (all non-GPTQ tensors as BF16):")
     output_format = args.format_name or format_for_bits(
         args.bits, scale_dtype=args.scale_dtype
     ).name
     print(
         f"  python convert_hf_to_gguf.py {output_dir} --outtype bf16 "
-        f"--reex-outtype-all --outfile model-gptq-{output_format}.gguf"
+        f"--reex-outtype-all --no-mtp "
+        f"--outfile model-gptq-{output_format}-bf16.gguf"
+    )
+    print("Legacy fallback (F16 plus converter-forced F32):")
+    print(
+        f"  python convert_hf_to_gguf.py {output_dir} --outtype f16 --no-mtp "
+        f"--outfile model-gptq-{output_format}.gguf"
     )
 
 

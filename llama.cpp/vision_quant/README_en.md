@@ -9,7 +9,8 @@ floating point in `mtmd`.
 
 The algorithm, inputs, calibration steps and feature reconstruction are
 documented in [PTQ4ViT 算法与实现说明](docs/PTQ4ViT算法与实现说明.md)
-(Chinese).
+(Chinese). The strict contract sections in this document describe the runtime
+dtype allocation and clip operator precision.
 
 ## Boundary
 
@@ -19,7 +20,8 @@ documented in [PTQ4ViT 算法与实现说明](docs/PTQ4ViT算法与实现说明.
   objectives, GGUF-aligned Q8_0 search, sidecar artifacts and CLI.
 - `convert_hf_to_gguf.py`: consumes the optional visual sidecar when exporting
   `--mmproj`.
-- `tools/mtmd/` and GGML kernels: unchanged.
+- `tools/mtmd/` and GGML kernels: implement the strict W8A8/BF16 loader
+  contract, BF16 precision boundaries, and the corresponding runtime paths.
 
 The deployable targets are `attn.qkv`, `attn.proj`, `mlp.linear_fc1` and both
 merger linear weights. `mlp.linear_fc2` remains F16 because its input width 4304

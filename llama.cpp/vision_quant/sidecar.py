@@ -11,14 +11,34 @@ from typing import Any
 import torch
 
 from llm_quant.artifacts import canonical_digest
+from llm_quant.gptq.scale import resolve_scale_dtype
 
 FORMAT = "vision-ptq4vit-q8_0"
 FORMAT_Q8_0 = FORMAT
 FORMAT_Q8_0_64 = "vision-ptq4vit-q8_0_64"
-SUPPORTED_FORMATS = {FORMAT_Q8_0, FORMAT_Q8_0_64}
+FORMAT_Q8_0_64_BF16 = "vision-ptq4vit-q8_0_64-bf16"
+FORMAT_GPTQ_Q8_0_64_BF16 = "vision-gptq-q8_0_64-bf16"
+FORMAT_GPTQ_Q4_0_64_BF16 = "vision-gptq-q4_0_64-bf16"
+SUPPORTED_FORMATS = {
+    FORMAT_Q8_0,
+    FORMAT_Q8_0_64,
+    FORMAT_Q8_0_64_BF16,
+    FORMAT_GPTQ_Q8_0_64_BF16,
+    FORMAT_GPTQ_Q4_0_64_BF16,
+}
 FORMAT_METHODS = {
     FORMAT_Q8_0: "ptq4vit-q8_0-weight-only",
     FORMAT_Q8_0_64: "ptq4vit-q8_0_64-weight-only",
+    FORMAT_Q8_0_64_BF16: "ptq4vit-q8_0_64-bf16-weight-only",
+    FORMAT_GPTQ_Q8_0_64_BF16: "gptq-q8_0_64-bf16-weight-only",
+    FORMAT_GPTQ_Q4_0_64_BF16: "gptq-q4_0_64-bf16-weight-only",
+}
+FORMAT_SCALE_DTYPES = {
+    FORMAT_Q8_0: "fp16",
+    FORMAT_Q8_0_64: "fp16",
+    FORMAT_Q8_0_64_BF16: "bf16",
+    FORMAT_GPTQ_Q8_0_64_BF16: "bf16",
+    FORMAT_GPTQ_Q4_0_64_BF16: "bf16",
 }
 VERSION = 1
 MANIFEST_NAME = "vision_quant_manifest.json"
@@ -26,12 +46,18 @@ WEIGHTS_NAME = "vision_weights.safetensors"
 SCALES_NAME = "vision_scales.safetensors"
 
 
-def sidecar_format(block_size: int) -> str:
+def sidecar_format(block_size: int, scale_dtype: str = "fp16") -> str:
     if block_size == 64:
+        if scale_dtype == "bf16":
+            return FORMAT_Q8_0_64_BF16
+        if scale_dtype != "fp16":
+            raise ValueError(f"unsupported vision scale_dtype: {scale_dtype}")
         return FORMAT_Q8_0_64
-    if block_size == 32:
+    if block_size == 32 and scale_dtype == "fp16":
         return FORMAT_Q8_0
-    raise ValueError(f"unsupported vision sidecar block_size: {block_size}")
+    raise ValueError(
+        f"unsupported vision sidecar block_size/scale_dtype: {block_size}/{scale_dtype}"
+    )
 
 
 def _file_sha256(path: Path) -> str:
@@ -69,6 +95,8 @@ def write_vision_sidecar(
         raise ValueError(f"unsupported vision sidecar format: {format}")
     if not weights or set(weights) != set(scales):
         raise ValueError("vision sidecar weights and scales must have identical keys")
+    scale_dtype = FORMAT_SCALE_DTYPES[format]
+    stored_scale_dtype = resolve_scale_dtype(scale_dtype)
     root = Path(directory).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     manifest_path = root / MANIFEST_NAME
@@ -85,7 +113,7 @@ def write_vision_sidecar(
         for name, tensor in sorted(weights.items())
     }
     cpu_scales = {
-        name: tensor.detach().to(device="cpu", dtype=torch.float16).contiguous()
+        name: tensor.detach().to(device="cpu", dtype=stored_scale_dtype).contiguous()
         for name, tensor in sorted(scales.items())
     }
     temporary_weights = weight_path.with_suffix(weight_path.suffix + ".tmp")
@@ -101,6 +129,7 @@ def write_vision_sidecar(
         "format": format,
         "version": VERSION,
         "method": FORMAT_METHODS[format],
+        "scale_dtype": scale_dtype,
         "source_signature": source_signature,
         "source_digest": source_digest,
         "quantization_config": quantization_config,
@@ -118,6 +147,7 @@ def write_vision_sidecar(
                 "shape": list(cpu_weights[name].shape),
                 "dtype": str(cpu_weights[name].dtype).removeprefix("torch."),
                 "scale_shape": list(cpu_scales[name].shape),
+                "scale_dtype": scale_dtype,
             }
             for name in cpu_weights
         },
@@ -141,6 +171,9 @@ def load_vision_sidecar(path: str | Path) -> VisionSidecar:
         or manifest.get("version") != VERSION
     ):
         raise ValueError(f"unsupported vision sidecar: {manifest_path}")
+    expected_scale_dtype = FORMAT_SCALE_DTYPES[manifest["format"]]
+    if manifest.get("scale_dtype", expected_scale_dtype) != expected_scale_dtype:
+        raise ValueError(f"vision sidecar scale dtype mismatch: {manifest_path}")
     source_signature = manifest.get("source_signature")
     calibration_samples = manifest.get("calibration_samples")
     if (
@@ -175,6 +208,8 @@ def load_vision_sidecar(path: str | Path) -> VisionSidecar:
             or list(scales[name].shape) != descriptor.get("scale_shape")
         ):
             raise ValueError(f"vision sidecar tensor shape mismatch: {name}")
+        if scales[name].dtype != resolve_scale_dtype(expected_scale_dtype):
+            raise ValueError(f"vision sidecar tensor scale dtype mismatch: {name}")
     return VisionSidecar(
         path=manifest_path,
         manifest=manifest,

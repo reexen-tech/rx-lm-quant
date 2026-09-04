@@ -124,15 +124,25 @@ def parse_args() -> argparse.Namespace:
         "--vision-quant-sidecar", type=Path,
         help="overlay calibrated vision weights from a vision_quant sidecar; requires --mmproj --outtype q8_0 or q8_0_64",
     )
+    parser.add_argument(
+        "--vision-quant-contract", choices=["w8a8-bf16-v1"], default=None,
+        help=(
+            "Vision quantization contract. Algorithm is derived from the sidecar "
+            "format (RTN when no sidecar, PTQ4ViT/GPTQ from BF16 Q8_0_64 sidecar). "
+            "Requires --mmproj and --outtype q8_0_64."
+        ),
+    )
     # === REEX_VISION_QUANT END ===
     parser.add_argument(
         "--mtp", action="store_true",
         help="Export only the multi-token prediction (MTP) head as a separate GGUF, suitable for use as a speculative draft. An 'mtp-' prefix will be added to the output file name.",
     )
+    # === REEX BEGIN: prefer --no-mtp while retaining the --no-nextn alias ===
     parser.add_argument(
-        "--no-nextn", "--no-mtp", dest="no_mtp", action="store_true",
-        help="Exclude NextN speculative draft tensors from the converted GGUF. Pair with --mtp or --dspark on a second run to publish target and draft as two files.",
+        "--no-mtp", "--no-nextn", dest="no_mtp", action="store_true",
+        help="Export only the main model by excluding MTP/NextN speculative draft tensors. Use --mtp or --dspark on a second run to export the draft separately.",
     )
+    # === REEX END ===
     parser.add_argument(
         "--dspark", action="store_true",
         help="Export only the DeepSeek-V4 DSpark draft tensors as a separate GGUF.",
@@ -191,6 +201,15 @@ def parse_args() -> argparse.Namespace:
             parser.error("--vision-quant-sidecar requires --outtype q8_0 or q8_0_64")
         if args.remote:
             parser.error("--vision-quant-sidecar does not support --remote")
+    # === REEX_VISION_QUANT END ===
+    # === REEX_VISION_QUANT BEGIN: validate --vision-quant-contract ===
+    if args.vision_quant_contract is not None:
+        if not args.mmproj:
+            parser.error("--vision-quant-contract requires --mmproj")
+        if args.outtype != "q8_0_64":
+            parser.error("--vision-quant-contract requires --outtype q8_0_64")
+        if args.reex_outtype_all:
+            parser.error("--vision-quant-contract defines its own mixed dtype contract; do not use --reex-outtype-all")
     # === REEX_VISION_QUANT END ===
     return args
 
@@ -273,6 +292,19 @@ def main() -> None:
             except NotImplementedError:
                 logger.error(f"Model {model_architecture} is not supported")
                 sys.exit(1)
+            # === REEX_VISION_QUANT BEGIN: restrict strict export to Qwen3.5 Vision ===
+            if (
+                args.vision_quant_contract is not None
+            ) and model_architecture not in {
+                "Qwen3_5ForConditionalGeneration",
+                "Qwen3_5MoeForConditionalGeneration",
+            }:
+                logger.error(
+                    "strict Vision W8A8 BF16 export only supports Qwen3.5 vision models, got %s",
+                    model_architecture,
+                )
+                sys.exit(1)
+            # === REEX_VISION_QUANT END ===
         elif args.mmproj:
             assert hparams.get("vision_encoder") is not None, "This model does not support multimodal"
             from conversion.pixtral import PixtralModel
@@ -284,8 +316,9 @@ def main() -> None:
             from conversion.mistral import MistralModel
             model_class = MistralModel
 
+        # === REEX BEGIN: use the canonical --no-mtp spelling in CLI errors ===
         if sum((args.mtp, args.no_mtp, args.dspark)) > 1:
-            logger.error("--mtp, --no-nextn, and --dspark are mutually exclusive")
+            logger.error("--mtp, --no-mtp, and --dspark are mutually exclusive")
             sys.exit(1)
 
         if args.dspark:
@@ -297,12 +330,13 @@ def main() -> None:
 
         if args.mtp or args.no_mtp:
             if not model_class.supports_mtp_export:
-                logger.error("--mtp / --no-nextn are not supported for %s", model_architecture)
+                logger.error("--mtp / --no-mtp are not supported for %s", model_architecture)
                 sys.exit(1)
             if args.no_mtp:
                 model_class.no_mtp = True
             if args.mtp:
                 model_class.mtp_only = True
+        # === REEX END ===
 
         model_instance = model_class(dir_model, output_type, fname_out,
                                      is_big_endian=args.bigendian, use_temp_file=args.use_temp_file,
@@ -319,9 +353,10 @@ def main() -> None:
                                      # === REEX BEGIN: --reex-outtype-all skips converter force-F32 ===
                                      reex_outtype_all=args.reex_outtype_all,
                                      # === REEX END ===
-                                     # === REEX_VISION_QUANT BEGIN: pass the sidecar into conversion ===
-                                     vision_quant_sidecar=args.vision_quant_sidecar,
-                                     # === REEX_VISION_QUANT END ===
+                                      # === REEX_VISION_QUANT BEGIN: pass the sidecar and contract into conversion ===
+                                       vision_quant_sidecar=args.vision_quant_sidecar,
+                                       vision_quant_contract=args.vision_quant_contract,
+                                       # === REEX_VISION_QUANT END ===
                                      )
 
         if args.vocab_only:

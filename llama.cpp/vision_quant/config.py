@@ -17,6 +17,7 @@ class PTQ4ViTWeightConfig:
     candidate_chunk_size: int = 10
     row_chunk_size: int = 128
     block_size: Literal[32, 64] = 32
+    scale_dtype: Literal["fp16", "bf16"] = "fp16"
 
     def __post_init__(self) -> None:
         if self.eq_alpha <= 0 or self.eq_beta < self.eq_alpha:
@@ -27,6 +28,10 @@ class PTQ4ViTWeightConfig:
             raise ValueError("search chunk sizes must be positive")
         if self.block_size not in (32, 64):
             raise ValueError("block_size must be 32 or 64")
+        if self.scale_dtype not in {"fp16", "bf16"}:
+            raise ValueError("scale_dtype must be fp16 or bf16")
+        if self.scale_dtype == "bf16" and self.block_size != 64:
+            raise ValueError("BF16 scale storage is only supported for block_size=64")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

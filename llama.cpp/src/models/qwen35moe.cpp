@@ -448,19 +448,9 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
 
     ggml_tensor * conv_kernel      = model.layers[il].ssm_conv1d;
     const int64_t conv_channels    = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
-// === REEX BEGIN: preserve native symmetric Q64 convolution weight provenance ===
-#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-    int fixed_conv_weight_bits = 0;
-    if (ggml_is_quantized(conv_kernel->type)) {
-        GGML_ASSERT(conv_kernel->type == GGML_TYPE_Q4_0_64 ||
-                    conv_kernel->type == GGML_TYPE_Q8_0_64);
-        fixed_conv_weight_bits = conv_kernel->type == GGML_TYPE_Q4_0_64 ? 4 : 8;
-    }
-#endif
-// === REEX END ===
-// === REEX BEGIN: allow Q64/BF16 conv storage; official always reads F32 ne[0] ===
+// === REEX BEGIN: allow BF16 conv storage; official always reads F32 ne[0] ===
     if (conv_kernel->type != GGML_TYPE_F32) {
-        // Phase A: allow Q4_0_64 / Q8_0_64 / BF16 conv storage; dequant to F32 for ggml_ssm_conv ABI.
+        // Phase A: allow BF16 conv storage; dequant to F32 for ggml_ssm_conv ABI.
         // With GGML_REEX_BF16_PIPELINE the kernel MAC is BF16×BF16 (F32 acc); this cast is still
         // a materialized F32 copy. TODO(--reex-outtype-all C2): load BF16 weights in-kernel.
         conv_kernel = ggml_cast(ctx0, conv_kernel, GGML_TYPE_F32);
@@ -484,7 +474,7 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
     ggml_tensor * conv_output_proper = ggml_ssm_conv(ctx0, conv_input, conv_kernel);
 // === REEX BEGIN: tag this Qwen3.5 Linear Attention convolution for fixed simulation ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-    ggml_reex_mark_linear_attn_fixed_sim(conv_output_proper, fixed_conv_weight_bits);
+    ggml_reex_mark_linear_attn_fixed_sim(conv_output_proper, 0);
 #endif
 // === REEX END ===
     conv_output_proper = reex_cast_bf16(conv_output_proper);
@@ -524,15 +514,8 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
 
     const float eps_norm = hparams.f_norm_rms_eps;
 
-// === REEX BEGIN: feed INT8 operands to L2 sum-of-squares MACs ===
-#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-    // L2 sum-of-squares is then INT8 x INT8, satisfying the hardware MAC limit.
-    q_conv = ggml_cont(ctx0, q_conv);
-    k_conv = ggml_cont(ctx0, k_conv);
-    q_conv = ggml_reex_fixed_quant_roundtrip(ctx0, q_conv, 8);
-    k_conv = ggml_reex_fixed_quant_roundtrip(ctx0, k_conv, 8);
-#endif
-// === REEX END ===
+    // FIXED_SIM covers tensor×tensor MAC only (SSM Conv, fused GDN).
+    // L2 is a vector self-dot (Σ x²), not in scope.
     q_conv = ggml_l2_norm(ctx0, q_conv, eps_norm);
     k_conv = ggml_l2_norm(ctx0, k_conv, eps_norm);
 
@@ -578,13 +561,7 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
     z_2d = reex_cast_bf16(z_2d);
 
     // Apply gated normalization: self.norm(core_attn_out, z)
-// === REEX BEGIN: feed INT8 operands to gated RMSNorm sum-of-squares MACs ===
-#ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-    // Quantize before RMS sum-of-squares; the following non-accumulating
-    // scale/gate products may retain BF16/FP32 scalar scale semantics.
-    output = ggml_reex_fixed_quant_roundtrip(ctx0, output, 8);
-#endif
-// === REEX END ===
+    // FIXED_SIM does not cover gated RMSNorm (vector self-dot + elementwise gate).
     ggml_tensor * attn_out_norm = build_norm_gated(output, model.layers[il].ssm_norm, z_2d, il);
 
     // Final reshape: [head_dim, n_heads, n_tokens, n_seqs] -> [n_tokens, n_seqs, n_heads * head_dim]

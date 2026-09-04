@@ -89,6 +89,9 @@ enum llama_example {
     LLAMA_EXAMPLE_CLI,
     LLAMA_EXAMPLE_EMBEDDING,
     LLAMA_EXAMPLE_PERPLEXITY,
+    // === REEX BEGIN: vision perplexity CLI example ===
+    LLAMA_EXAMPLE_VISION_PERPLEXITY,
+    // === REEX END: vision perplexity CLI example ===
     LLAMA_EXAMPLE_RETRIEVAL,
     LLAMA_EXAMPLE_PASSKEY,
     LLAMA_EXAMPLE_IMATRIX,

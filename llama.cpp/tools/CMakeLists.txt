@@ -30,6 +30,11 @@ else()
     add_subdirectory(parser)
     add_subdirectory(tts)
     add_subdirectory(mtmd)
+    # === REEX BEGIN: optional vision perplexity evaluation tool ===
+    if (REEX_VISION_PERPLEXITY)
+        add_subdirectory(reex-vision-perplexity)
+    endif()
+    # === REEX END: optional vision perplexity evaluation tool ===
     if (GGML_RPC)
         add_subdirectory(rpc)
     endif()

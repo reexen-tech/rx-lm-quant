@@ -1,13 +1,25 @@
 #include "mean.cuh"
 #include "reduce_rows.cuh"
 
+// === REEX BEGIN: CUB 行均值接入 CUDA 统一除法接口 ===
+#ifdef GGML_USE_REEX
+#include "reex/reex_lut.cuh"
+#endif
+// === REEX END ===
+
 #ifdef GGML_CUDA_USE_CUB
 #include <cub/cub.cuh>
 using namespace cub;
 #endif  // GGML_CUDA_USE_CUB
 
 template <typename T> __global__ void divide_by_count(T * result, size_t count) {
+// === REEX BEGIN: CUB 求平均步骤走所选除法实现 ===
+#ifdef GGML_USE_REEX
+    *result = ggml_cuda_div_reex(*result, static_cast<T>(count));
+#else
     *result /= static_cast<T>(count);
+#endif
+// === REEX END ===
 }
 
 void ggml_cuda_op_mean(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {

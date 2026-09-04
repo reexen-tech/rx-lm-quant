@@ -11,10 +11,13 @@
 #include <Accelerate/Accelerate.h>
 #endif
 
+// === REEX BEGIN: 为 CPU 内联向量算子引入 REEX 数学接口 ===
 #ifdef GGML_USE_REEX
+#include "reex/reex_div.h"
 #include "reex/reex_lut_direct.h"
 #include "reex/reex_lut_normalized.h"
 #endif
+// === REEX END ===
 
 // floating point type used to accumulate sums
 typedef double ggml_float;
@@ -137,20 +140,25 @@ inline static void ggml_vec_mul_f16 (const int n, ggml_fp16_t * z, const ggml_fp
 }
 inline static void ggml_vec_div_f32 (const int n, float * z, const float * x, const float * y) {
     for (int i = 0; i < n; ++i) {
+// === REEX BEGIN: F32 向量 DIV 统一走所选除法实现 ===
 #ifdef GGML_USE_REEX
-        z[i] = x[i] * ggml_reciprocal_lut_mixed_fp16_f32_REEX(y[i]);
+        z[i] = ggml_div_lut_f32_REEX(x[i], y[i]);
 #else
         z[i] = x[i]/y[i];
 #endif
+// === REEX END ===
     }
 }
 inline static void ggml_vec_div_f16 (const int n, ggml_fp16_t * z, const ggml_fp16_t * x, const ggml_fp16_t * y) {
     for (int i = 0; i < n; ++i) {
+// === REEX BEGIN: F16 向量 DIV 提升到 F32 后走统一除法，再舍入回 F16 ===
 #ifdef GGML_USE_REEX
-        z[i] = GGML_CPU_FP32_TO_FP16(GGML_CPU_FP16_TO_FP32(x[i]) * ggml_reciprocal_lut_mixed_fp16_f32_REEX(GGML_CPU_FP16_TO_FP32(y[i])));
+        z[i] = GGML_CPU_FP32_TO_FP16(ggml_div_lut_f32_REEX(
+            GGML_CPU_FP16_TO_FP32(x[i]), GGML_CPU_FP16_TO_FP32(y[i])));
 #else
         z[i] = GGML_CPU_FP32_TO_FP16(GGML_CPU_FP16_TO_FP32(x[i]) / GGML_CPU_FP16_TO_FP32(y[i]));
 #endif
+// === REEX END ===
     }
 }
 

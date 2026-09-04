@@ -1,6 +1,6 @@
 #include "norm.cuh"
 #include <cstdint>
-// === REEX BEGIN: connect REEX extensions to the official implementation ===
+// === REEX BEGIN: 将 REEX 扩展接入官方实现 ===
 #ifdef GGML_REEX_BF16_PIPELINE
 #include "convert.cuh"
 #endif
@@ -37,8 +37,15 @@ static __global__ void norm_f32(
     extern __shared__ float2 s_sum2[];
     mean_var = block_reduce<block_reduce_method::SUM, block_size>(mean_var, s_sum2);
 
+// === REEX BEGIN: Norm 均值和方差走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float mean = ggml_cuda_div_reex(mean_var.x, (float) ncols);
+    const float var = ggml_cuda_div_reex(mean_var.y, (float) ncols) - mean * mean;
+#else
     const float mean = mean_var.x / ncols;
     const float var = mean_var.y / ncols - mean * mean;
+#endif
+// === REEX END ===
 // === REEX BEGIN: select REEX math in normalization ===
 #ifdef GGML_USE_REEX
     const float inv_std = ggml_cuda_rsqrt_lut_mixed_fp16_reex(var + eps);
@@ -69,7 +76,13 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
     extern __shared__ float s_sum[];
     tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
 
+// === REEX BEGIN: GroupNorm 均值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float mean = ggml_cuda_div_reex(tmp, (float) group_size);
+#else
     const float mean = tmp / group_size;
+#endif
+// === REEX END ===
     tmp = 0.0f;
 
     for (int j = start; j < end; j += block_size) {
@@ -80,7 +93,13 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
 
     tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum + 32);
 
+// === REEX BEGIN: GroupNorm 方差走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float variance = ggml_cuda_div_reex(tmp, (float) group_size);
+#else
     const float variance = tmp / group_size;
+#endif
+// === REEX END ===
 // === REEX BEGIN: select REEX math in normalization ===
 #ifdef GGML_USE_REEX
     const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(variance + eps);
@@ -157,7 +176,13 @@ static __global__ void rms_norm_f32(const float * x,
     extern __shared__ float s_sum[];
     tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
 
+// === REEX BEGIN: RMSNorm 均方值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float mean = ggml_cuda_div_reex(tmp, (float) ncols);
+#else
     const float mean = tmp / ncols;
+#endif
+// === REEX END ===
 // === REEX BEGIN: select REEX math in normalization ===
 #ifdef GGML_USE_REEX
     const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(mean + eps);
@@ -222,7 +247,13 @@ static __global__ void rms_norm_back_f32(
         sum_xg = warp_reduce_sum(sum_xg);
     }
 
+// === REEX BEGIN: RMSNorm backward 均方值走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float mean_eps = ggml_cuda_div_reex(sum_xx, (float) ncols) + eps;
+#else
     const float mean_eps = sum_xx / ncols + eps;
+#endif
+// === REEX END ===
     const float sum_eps  = sum_xx + ncols*eps;
 
 // === REEX BEGIN: select REEX math in normalization ===
@@ -232,7 +263,13 @@ static __global__ void rms_norm_back_f32(
     const float scale_grad = rsqrtf(mean_eps);
 #endif
 // === REEX END ===
-    const float scale_x    = -scale_grad * sum_xg/sum_eps;
+// === REEX BEGIN: RMSNorm backward 缩放商走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float scale_x = ggml_cuda_div_reex(-scale_grad * sum_xg, sum_eps);
+#else
+    const float scale_x = -scale_grad * sum_xg/sum_eps;
+#endif
+// === REEX END ===
 
     for (int col = tid; col < ncols; col += block_size) {
         dst[col] = scale_grad*grad[col] + scale_x*xf[col];
@@ -382,11 +419,14 @@ static __global__ void reex_rms_norm_lowp(
     }
     extern __shared__ float shared[];
     sum = block_reduce<block_reduce_method::SUM, block_size>(sum, shared);
+// === REEX BEGIN: 低精度 RMSNorm 均方值走统一除法接口 ===
 #ifdef GGML_USE_REEX
-    const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(sum/ncols + eps);
+    const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(
+        ggml_cuda_div_reex(sum, (float) ncols) + eps);
 #else
     const float scale = rsqrtf(sum/ncols + eps);
 #endif
+// === REEX END ===
     for (int col = tid; col < ncols; col += block_size) {
         dst[col] = ggml_cuda_cast<T>(scale*ggml_cuda_cast<float>(x[col]));
     }

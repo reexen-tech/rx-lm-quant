@@ -6,6 +6,12 @@
 // === REEX BEGIN: Q64 plugs into the official MMVQ kernel and dispatch tables ===
 #ifdef GGML_USE_REEX_Q64
 #include "reex/ggml-reex-q64.h"
+// === REEX BEGIN: strict Q64 activation diagnostics declarations ===
+#if defined(GGML_REEX_BF16_SCALE)
+#include "reex/reex_cuda_trace.cuh"
+#include "reex/reex_q64_strict_dispatch.h"
+#endif
+// === REEX END ===
 __constant__ int reex_q64_psum_bits_dev;
 #include "reex/reex_q64_vecdotq.cuh"
 #include "reex/reex_q64_kquant_vecdotq.cuh"
@@ -1370,6 +1376,13 @@ void ggml_cuda_mul_mat_vec_q(
         quantize_row_q8_1_cuda(src1_d, nullptr, src1_q8_1.get(), src0->type, ne10, s11, s12, s13, ne10_padded, ne11, ne12, ne13, stream);
         }
     }
+// === REEX BEGIN: activation sampling is diagnostic-only and strict-vision-only ===
+#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+    if (src0->type == GGML_TYPE_Q8_0_64 && reex_q64_is_strict_vision_w8a8_name(src0->name)) {
+        ggml_reex_cuda_trace_q64_activation(src0, src1_d, src1_q8_1.get(), ne10, stream);
+    }
+#endif
+// === REEX END ===
 
     const int64_t s01 = src0->nb[1] / ts_src0;
     const int64_t s11 = ne10_padded / QK8_1;

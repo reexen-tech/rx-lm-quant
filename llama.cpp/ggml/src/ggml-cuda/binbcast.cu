@@ -1,7 +1,7 @@
 #include "binbcast.cuh"
 #include <cstdint>
 #include <utility>
-// === REEX BEGIN: include optional REEX helpers for binary broadcast ===
+// === REEX BEGIN: 为 binary broadcast 引入可选 REEX 数学接口 ===
 #ifdef GGML_USE_REEX
 #include "reex/reex_lut.cuh"
 #endif
@@ -28,9 +28,9 @@ static __device__ __forceinline__ float op_mul(const float a, const float b) {
 }
 
 static __device__ __forceinline__ float op_div(const float a, const float b) {
-// === REEX BEGIN: select REEX math in binary broadcast ===
+// === REEX BEGIN: 图级 binary DIV 统一走所选 REEX 除法实现 ===
 #ifdef GGML_USE_REEX
-    return a * ggml_cuda_reciprocal_lut_mixed_fp16_reex(b);
+    return ggml_cuda_div_reex(a, b);
 #else
     return a / b;
 #endif

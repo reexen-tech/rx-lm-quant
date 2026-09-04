@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import torch
 
-from llm_quant.gptq.q8_0_64 import pack_q8_0_64 as pack_q8_0_64_blocks
+from llm_quant.gptq.q8_0_64 import (
+    pack_q8_0_64 as pack_q8_0_64_blocks,
+    quantize_q8_0_64 as quantize_q8_0_64_blocks,
+)
+from llm_quant.gptq.scale import DEFAULT_SCALE_DTYPE, ScaleDType
 
 from .q8_0 import (
     Q8SearchResult,
@@ -25,23 +29,37 @@ def fake_quantize_q8_0_64(
     scales: torch.Tensor | None = None,
     *,
     return_codes: bool = False,
+    scale_dtype: ScaleDType = "fp16",
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Quantize and dequantize using Q8_0_64 signed codes and FP16 scales."""
+    """Quantize and dequantize using Q8_0_64 codes and 16-bit scales."""
 
     return fake_quantize_q8_0(
-        value, scales, return_codes=return_codes, block_size=Q8_0_64_BLOCK_SIZE
+        value,
+        scales,
+        return_codes=return_codes,
+        block_size=Q8_0_64_BLOCK_SIZE,
+        scale_dtype=scale_dtype,
     )
 
 
 def pack_q8_0_64(
-    value: torch.Tensor, scales: torch.Tensor | None = None
+    value: torch.Tensor,
+    scales: torch.Tensor | None = None,
+    *,
+    scale_dtype: ScaleDType = DEFAULT_SCALE_DTYPE,
 ) -> torch.Tensor:
-    """Pack a tensor into GGUF Q8_0_64's ``fp16 scale + 64 int8`` byte layout."""
+    """Pack a tensor into GGUF Q8_0_64's ``16-bit scale + 64 int8`` layout."""
 
+    if scales is None:
+        return quantize_q8_0_64_blocks(
+            value, scale_dtype=scale_dtype
+        ).packed
     _, codes, stored_scales = fake_quantize_q8_0_64(
-        value, scales, return_codes=True
+        value, scales, return_codes=True, scale_dtype=scale_dtype
     )
-    return pack_q8_0_64_blocks(codes.reshape(value.shape), stored_scales)
+    return pack_q8_0_64_blocks(
+        codes.reshape(value.shape), stored_scales, scale_dtype=scale_dtype
+    )
 
 
 def search_q8_0_64_scales(weight: torch.Tensor, **kwargs) -> Q8SearchResult:

@@ -2,7 +2,7 @@
 #include "ggml-cuda/common.cuh"
 #include "ggml.h"
 #include "rope.cuh"
-// === REEX BEGIN: connect REEX extensions to the official implementation ===
+// === REEX BEGIN: 将 REEX 扩展接入官方实现 ===
 #ifdef GGML_USE_REEX
 #include "reex/reex_lut.cuh"
 #endif
@@ -12,7 +12,7 @@ struct rope_corr_dims {
     float v[2];
 };
 
-// === REEX BEGIN: include optional REEX helpers for RoPE ===
+// === REEX BEGIN: 为 RoPE 引入可选 REEX 数学接口 ===
 #ifdef GGML_USE_REEX
 static __device__ __forceinline__ float rope_pow_theta_scale(float theta_scale, float p) {
     return ggml_cuda_exp_lut_mixed_fp16_reex(p * ggml_cuda_log_lut_mixed_fp16_reex(theta_scale));
@@ -30,7 +30,14 @@ struct mrope_sections {
 };
 
 static __device__ float rope_yarn_ramp(const float low, const float high, const int i0) {
+// === REEX BEGIN: YaRN ramp 的可选商走统一除法接口 ===
+#ifdef GGML_USE_REEX
+    const float y = ggml_cuda_div_reex(
+        i0 / 2 - low, max(0.001f, high - low));
+#else
     const float y = (i0 / 2 - low) / max(0.001f, high - low);
+#endif
+// === REEX END ===
     return 1.0f - min(1.0f, max(0.0f, y));
 }
 
@@ -48,15 +55,16 @@ static __device__ void rope_yarn(
         theta = theta_interp * (1 - ramp_mix) + theta_extrap * ramp_mix;
 
         // Get n-d magnitude scaling corrected for interpolation
-// === REEX BEGIN: select REEX math in RoPE ===
+// === REEX BEGIN: RoPE 选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
-        mscale *= 1.0f + 0.1f * ggml_cuda_log_lut_mixed_fp16_reex(ggml_cuda_reciprocal_lut_mixed_fp16_reex(freq_scale));
+        mscale *= 1.0f + 0.1f * ggml_cuda_log_lut_mixed_fp16_reex(
+            ggml_cuda_div_reex(1.0f, freq_scale));
 #else
         mscale *= 1.0f + 0.1f * logf(1.0f / freq_scale);
 #endif
 // === REEX END ===
     }
-// === REEX BEGIN: select REEX math in RoPE ===
+// === REEX BEGIN: RoPE 选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
     cos_theta = ggml_cuda_cos_lut_mixed_fp16_reex(theta) * mscale;
     sin_theta = ggml_cuda_sin_lut_mixed_fp16_reex(theta) * mscale;
@@ -134,7 +142,14 @@ static __global__ void rope_norm(const T *            x,
     float cos_theta;
     float sin_theta;
 
-    rope_yarn<forward>(theta_base/freq_factor, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
+// === REEX BEGIN: RoPE 可选频率因子除法走统一接口 ===
+#ifdef GGML_USE_REEX
+    const float theta_extrap = has_ff ? ggml_cuda_div_reex(theta_base, freq_factor) : theta_base;
+#else
+    const float theta_extrap = theta_base/freq_factor;
+#endif
+// === REEX END ===
+    rope_yarn<forward>(theta_extrap, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
 
     const float x0 = x[ix + 0];
     const float x1 = x[ix + 1];
@@ -202,7 +217,14 @@ static __global__ void rope_neox(const T *            x,
     float cos_theta;
     float sin_theta;
 
-    rope_yarn<forward>(theta_base/freq_factor, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
+// === REEX BEGIN: NeoX RoPE 可选频率因子除法走统一接口 ===
+#ifdef GGML_USE_REEX
+    const float theta_extrap = has_ff ? ggml_cuda_div_reex(theta_base, freq_factor) : theta_base;
+#else
+    const float theta_extrap = theta_base/freq_factor;
+#endif
+// === REEX END ===
+    rope_yarn<forward>(theta_extrap, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
 
     const float x0 = x[ix + 0];
     const float x1 = x[ix + n_dims/2];
@@ -288,7 +310,14 @@ static __global__ void rope_multi(const T *            x,
     float cos_theta;
     float sin_theta;
 
-    rope_yarn<forward>(theta_base/freq_factor, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
+// === REEX BEGIN: MRoPE 可选频率因子除法走统一接口 ===
+#ifdef GGML_USE_REEX
+    const float theta_extrap = has_ff ? ggml_cuda_div_reex(theta_base, freq_factor) : theta_base;
+#else
+    const float theta_extrap = theta_base/freq_factor;
+#endif
+// === REEX END ===
+    rope_yarn<forward>(theta_extrap, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
 
     const float x0 = ggml_cuda_cast<float>(x[ix + 0]);
     const float x1 = ggml_cuda_cast<float>(x[ix + n_dims/2]);
@@ -352,7 +381,14 @@ static __global__ void rope_vision(const T *            x,
     float cos_theta;
     float sin_theta;
 
-    rope_yarn<forward>(theta_base/freq_factor, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
+// === REEX BEGIN: Vision RoPE 可选频率因子除法走统一接口 ===
+#ifdef GGML_USE_REEX
+    const float theta_extrap = has_ff ? ggml_cuda_div_reex(theta_base, freq_factor) : theta_base;
+#else
+    const float theta_extrap = theta_base/freq_factor;
+#endif
+// === REEX END ===
+    rope_yarn<forward>(theta_extrap, freq_scale, corr_dims, i0, ext_factor, attn_factor, cos_theta, sin_theta);
 
     const float x0 = ggml_cuda_cast<float>(x[ix + 0]);
     const float x1 = ggml_cuda_cast<float>(x[ix + n_dims]);
@@ -782,9 +818,10 @@ static __global__ void rms_norm_mul_rope_f32(
     extern __shared__ float s_sum[];
     tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
 
-// === REEX BEGIN: select REEX math in RoPE ===
+// === REEX BEGIN: fused RMSNorm + RoPE 的均方值走统一除法接口 ===
 #ifdef GGML_USE_REEX
-    const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(tmp/ncols + eps);
+    const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(
+        ggml_cuda_div_reex(tmp, (float) ncols) + eps);
 #else
     const float scale = rsqrtf(tmp/ncols + eps);
 #endif

@@ -632,7 +632,7 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
 #endif // defined(FAST_FP16_AVAILABLE) && !defined(V_DOT2_F32_F16_AVAILABLE)
 
             if (use_logit_softcap) {
-// === REEX BEGIN: select REEX math in flash-attention tiles ===
+// === REEX BEGIN: FlashAttention tile 选择 REEX 数学实现 ===
 #ifdef GGML_USE_REEX
                 KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] = logit_softcap * ggml_cuda_tanh_lut_mixed_fp16_reex(KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0]);
 #else
@@ -1097,8 +1097,10 @@ static __global__ void flash_attn_tile(
             return;
         }
 
-// === REEX BEGIN: select REEX math in flash-attention tiles ===
-#ifdef GGML_USE_REEX
+// === REEX BEGIN: FlashAttention tile 输出归一化选择 fast/high 路径 ===
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+        const bool normalize = gridDim.y == 1;
+#elif defined(GGML_USE_REEX)
         const float scale = gridDim.y == 1 ? ggml_cuda_reciprocal_lut_mixed_fp16_reex(KQ_sum[jc0]) : 1.0f;
 #else
         const float scale = gridDim.y == 1 ? 1.0f/KQ_sum[jc0] : 1.0f;
@@ -1115,8 +1117,15 @@ static __global__ void flash_attn_tile(
 #pragma unroll
             for (int i1 = 0; i1 < cpy_ne_D; ++i1) {
                 tmp[i1] = __half22float2(VKQ[jc0*((DVp/2)/warp_size) + i0/warp_size + i1]);
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+                if (normalize) {
+                    tmp[i1].x = ggml_cuda_div_reex(tmp[i1].x, KQ_sum[jc0]);
+                    tmp[i1].y = ggml_cuda_div_reex(tmp[i1].y, KQ_sum[jc0]);
+                }
+#else
                 tmp[i1].x *= scale;
                 tmp[i1].y *= scale;
+#endif
             }
             if (i0 + warp_size*cpy_ne_D <= DV/2 || i0 + threadIdx.x*cpy_ne_D < DV/2) {
                 ggml_cuda_memcpy_1<sizeof(tmp)>(&dst[j_dst_unrolled*DV + 2*i0 + threadIdx.x*(2*cpy_ne_D)], tmp);
@@ -1129,8 +1138,21 @@ static __global__ void flash_attn_tile(
             if (i0 + warp_size*cpy_ne_D <= DV || i0 + threadIdx.x*cpy_ne_D < DV) {
 #pragma unroll
                 for (int i1 = 0; i1 < cpy_ne_D/2; ++i1) {
+#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+                    if (normalize) {
+                        VKQ[jc0*((DVp/2)/warp_size) + i0/(2*warp_size) + i1].x =
+                            ggml_cuda_div_reex(
+                                VKQ[jc0*((DVp/2)/warp_size) + i0/(2*warp_size) + i1].x,
+                                KQ_sum[jc0]);
+                        VKQ[jc0*((DVp/2)/warp_size) + i0/(2*warp_size) + i1].y =
+                            ggml_cuda_div_reex(
+                                VKQ[jc0*((DVp/2)/warp_size) + i0/(2*warp_size) + i1].y,
+                                KQ_sum[jc0]);
+                    }
+#else
                     VKQ[jc0*((DVp/2)/warp_size) + i0/(2*warp_size) + i1].x *= scale;
                     VKQ[jc0*((DVp/2)/warp_size) + i0/(2*warp_size) + i1].y *= scale;
+#endif
                 }
                 ggml_cuda_memcpy_1<cpy_ne_D*4>(
                     &dst[j_dst_unrolled*DV + i0 + threadIdx.x*cpy_ne_D],

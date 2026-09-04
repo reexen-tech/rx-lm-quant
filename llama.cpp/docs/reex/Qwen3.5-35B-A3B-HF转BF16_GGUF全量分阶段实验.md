@@ -31,7 +31,7 @@ CUDA `ADD`/`MUL` 的 `supports_op` 不接受 BF16；`binbcast` 没有 `F32 × BF
 
 ## 转换侧改点（各阶段共用）
 
-`rx-lm-quant/llama.cpp/conversion/base.py`（若用 `rx-lm-quant` 则对应 `convert_hf_to_gguf.py`）三处强制 F32：
+`aimet_rx/llama.cpp/conversion/base.py`（若用 `rx-met` 则对应 `convert_hf_to_gguf.py`）三处强制 F32：
 
 1. `n_dims <= 1` 或 `*_norm.weight`
 2. 白名单：`FFN_GATE_INP` / `FFN_GATE_INP_SHEXP` / `SSM_CONV1D`
@@ -99,9 +99,9 @@ llama-perplexity --reex-ppl-prefill-decode \
 
 ## 阶段 A 实测（2026-08-20）
 
-转换：`rx-lm-quant` `convert_hf_to_gguf.py --outtype bf16 --reex-bf16-gate-inp --no-nextn`。733 tensors = **512 BF16 + 221 F32**；80 个 `ffn_gate_inp*` 全是 BF16。无 `blk.40`。
+转换：`aimet_rx` `convert_hf_to_gguf.py --outtype bf16 --reex-bf16-gate-inp --no-nextn`。733 tensors = **512 BF16 + 221 F32**；80 个 `ffn_gate_inp*` 全是 BF16。无 `blk.40`。
 
-评测：`rx-lm-quant/llama.cpp/build_cuda/bin/llama-perplexity`（`GGML_CUDA=ON`，`GGML_USE_REEX_Q64=ON`，LUT 关）。`CUDA_VISIBLE_DEVICES=0,1,2,4`。命令与上表相同。基线与阶段 A 同一二进制。
+评测：`aimet_rx/llama.cpp/build_cuda/bin/llama-perplexity`（`GGML_CUDA=ON`，`GGML_USE_REEX_Q64=ON`，LUT 关）。`CUDA_VISIBLE_DEVICES=0,1,2,4`。命令与上表相同。基线与阶段 A 同一二进制。
 
 产物：
 
@@ -229,7 +229,7 @@ decode 已有 `HFMA2.BF16_V2`。prefill 官方仍是 cuBLAS / mmf 的 `bf16×bf1
 | 路由改 BF16 存储 | `Qwen3.5-35B-A3B-bf16-gate.gguf` | BF16 | cuBLAS `CUBLAS_COMPUTE_32F` | 关 |
 | 路由 BF16 存储 + 全程 BF16 算 | 同上 gate | BF16 | SIMT `HFMA2.BF16_V2` | 开 |
 
-评测：`rx-lm-quant/llama.cpp/build_cuda/bin/llama-perplexity`（`GGML_CUDA=ON`，`GGML_USE_REEX_Q64=ON`，LUT 关）。`CUDA_VISIBLE_DEVICES=0,1,2,4`。命令与上表 Prefill 门禁相同。KL 相对本轮默认 GGUF logits（`*-fma-prefill.logits`，未覆盖 2026-08-20 那份）。
+评测：`aimet_rx/llama.cpp/build_cuda/bin/llama-perplexity`（`GGML_CUDA=ON`，`GGML_USE_REEX_Q64=ON`，LUT 关）。`CUDA_VISIBLE_DEVICES=0,1,2,4`。命令与上表 Prefill 门禁相同。KL 相对本轮默认 GGUF logits（`*-fma-prefill.logits`，未覆盖 2026-08-20 那份）。
 
 产物：
 
@@ -366,7 +366,7 @@ NVIDIA 上 BF16 `mul_mat_id` 官方走 mmf（`tile_C` 是 `float`），decode �
 
 `ssm_a` 每个值都变了，是因为转换器已经把 `A_log` 折成 `-exp(A_log)`，这个值不在 BF16 网格上。`A_log` 本身若直接存 BF16 误差是 0；本实验测的是**已经折好的** `ssm_a`。
 
-评测：`rx-lm-quant/llama.cpp/build_cuda/bin/llama-perplexity`（`GGML_CUDA=ON`，`GGML_USE_REEX_Q64=ON`，LUT 关）。`CUDA_VISIBLE_DEVICES=0,1,2,4`。命令与上表 Prefill 门禁相同。KL 复用阶段 A 的基线 logits（未重写）。
+评测：`aimet_rx/llama.cpp/build_cuda/bin/llama-perplexity`（`GGML_CUDA=ON`，`GGML_USE_REEX_Q64=ON`，LUT 关）。`CUDA_VISIBLE_DEVICES=0,1,2,4`。命令与上表 Prefill 门禁相同。KL 复用阶段 A 的基线 logits（未重写）。
 
 产物：
 

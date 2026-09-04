@@ -544,6 +544,9 @@ struct clip_model {
     clip_modality modality = CLIP_MODALITY_VISION;
     projector_type proj_type = PROJECTOR_TYPE_MLP;
     clip_hparams hparams;
+    // Verified GGUF precision contract for Qwen3.5 vision BF16 pipelines.
+    // Graph builders use this to insert BF16 semantic boundaries.
+    bool vision_bf16_pipeline = false;
 
     // embeddings
     ggml_tensor * class_embedding = nullptr;

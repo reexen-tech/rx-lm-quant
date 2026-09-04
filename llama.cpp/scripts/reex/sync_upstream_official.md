@@ -1,6 +1,6 @@
 # 将小组版 llama.cpp 同步到官方最新版
 
-**当前 `rx-lm-quant/llama.cpp` 不要用本页命令。** 没有独立官方 Git 历史，必须按 [docs/reex/sync.md](../docs/reex/sync.md) 做三方快照。
+**当前 `aimet_rx/llama.cpp` 不要用本页命令。** 没有独立官方 Git 历史，必须按 [docs/reex/sync.md](../docs/reex/sync.md) 做三方快照。
 
 下面只留给以后具有连续 `upstream` 历史的独立仓库。
 

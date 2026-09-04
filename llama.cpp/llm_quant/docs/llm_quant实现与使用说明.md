@@ -14,7 +14,7 @@
 
 ```text
 HF checkpoint
-  ├─ GPTQ -> packed Q64 sidecar -> convert_hf_to_gguf.py -> Q64 GGUF
+  ├─ GPTQ -> packed Q64 sidecar -> convert_hf_to_gguf.py -> Q64 + BF16 fallback GGUF
   ├─ AWQ  -> scale/clip 融合的浮点 HF -> F16 GGUF -> llama-quantize
   └─ SmoothQuant -> 平滑后的浮点 HF -> F16 GGUF -> llama-quantize
 ```
@@ -44,7 +44,7 @@ AWQ 和 SmoothQuant 的 F16 文件是各自预处理后的 staging，只能用�
 Qwen3.5-9B 已完成 benchmark 的三类 F16 输入为独立产物：
 
 ```text
-baseline:     /mnt/data3/runke.zhong/research/projects/rx-lm-quant/results/2026-08-10_Qwen3.5-9B_Baseline/Qwen3.5-9B-f16.gguf
+baseline:     /mnt/data3/runke.zhong/research/projects/aimet_rx/results/2026-08-10_Qwen3.5-9B_Baseline/Qwen3.5-9B-f16.gguf
 AWQ staging:  /mnt/data2/yan.huang.srv/Qwen3.5-9B-AWQ-SQ/gguf/model-awq-f16.gguf
 SQ staging:   /mnt/data2/yan.huang.srv/Qwen3.5-9B-AWQ-SQ/gguf/model-smoothquant-f16.gguf
 ```
@@ -130,8 +130,9 @@ python export_gptq_hf.py \
   --model_path /path/to/model \
   --output_dir /path/to/gptq-hf \
   --device cuda \
-  --bits 4 \
-  --format Q4_0_64 \
+  --bits 8 \
+  --format Q8_0_64 \
+  --scale-dtype bf16 \
   --expert-hessian-weighting route_squared
 ```
 
@@ -141,13 +142,28 @@ python export_gptq_hf.py \
 
 ```bash
 python convert_hf_to_gguf.py /path/to/gptq-hf \
-  --outtype f16 --outfile /path/to/model-gptq.gguf
+  --outtype bf16 \
+  --reex-outtype-all \
+  --no-mtp \
+  --outfile /path/to/model-gptq-Q8_0_64-bf16.gguf
 python validate_gptq_gguf.py \
-  --sidecar /path/to/gptq-hf/gptq_q4_0_64.pt \
-  --gguf /path/to/model-gptq.gguf
+  --sidecar /path/to/gptq-hf/gptq_q8_0_64.pt \
+  --gguf /path/to/model-gptq-Q8_0_64-bf16.gguf
 ```
 
-GPTQ GGUF 已经包含目标 Q64 packed 权重，不能再运行 `llama-quantize`。
+该组合将 sidecar 命中的 tensor 原样写为 `Q8_0_64`，其余 tensor 全部写为
+BF16；GGUF file type metadata 仍为 `MOSTLY_Q8_0_64`。`--scale-dtype bf16`
+只控制 Q64 block 内的 scale，`--outtype bf16 --reex-outtype-all` 才控制所有
+未量化 tensor。省略 `--reex-outtype-all` 时，norm、router、SSM、bias 等仍会被
+converter 强制为 F32；`--outtype auto` 在 GPTQ 路径中仍使用 legacy F16 fallback。
+该 override 不保留源 dtype；原本为 F32 的未量化 tensor 也会转为 BF16。
+
+`--no-mtp` 表示只导出主模型，不包含辅助的 MTP speculative draft；它不控制量化。
+当前 GPTQ sidecar 不覆盖 Qwen3.5-35B-A3B 的额外 MTP 层，省略该参数时 MTP tensor
+会作为 BF16 fallback 一并写入。需要 MTP 时应通过单独的 `--mtp` 转换导出 draft。
+
+GPTQ GGUF 已经包含目标 Q64 packed 权重，不能再运行 `llama-quantize`。完整 dtype
+语义和 legacy F16 命令见 [GPTQ 算法与实现说明](GPTQ算法与实现说明.md#81-路径-asidecar-直写推荐)。
 
 ## 6. AWQ 使用方法
 
