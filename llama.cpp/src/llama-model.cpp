@@ -489,7 +489,10 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
             return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "ssm_out.weight");
         }
         if (std::regex_match(tensor_name, pattern_ssm_conv1d)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "ssm_out.weight");
+            // F32 GGUF is {d_conv, C}; packed Q8 GGUF is {C, d_conv}.
+            const int split_axis = (tensor->ne[0] > tensor->ne[1])
+                ? GGML_BACKEND_SPLIT_AXIS_0 : GGML_BACKEND_SPLIT_AXIS_1;
+            return get_tensor_config_impl(split_axis, "ssm_out.weight");
         }
         if (std::regex_match(tensor_name, pattern_ssm_out_weight)) {
             return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0);
@@ -2340,10 +2343,14 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
 #else
                     const ggml_type recr_s = GGML_TYPE_F32;
 #endif
-                    // Conv window values are already BF16-truncated at in_proj;
-                    // do not force type_r to F32 — follow recr_s (BF16 on Qwen).
-                    const ggml_type recr_r = recr_s;
-                    // const ggml_type recr_r = GGML_TYPE_F32;
+                    // Conv cache slots are Q8_0 for Qwen GDN (CUDA cpy F32↔Q8_0).
+                    // n_embd_r = (d_conv-1)*C must be divisible by Q8_0 block 32.
+                    ggml_type recr_r = recr_s;
+                    if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE) {
+                        if (hparams.n_embd_r() % ggml_blck_size(GGML_TYPE_Q8_0) == 0) {
+                            recr_r = GGML_TYPE_Q8_0;
+                        }
+                    }
                     if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
                         // Use hybrid-iswa for hybrid models with SWA
                         res = new llama_memory_hybrid_iswa(

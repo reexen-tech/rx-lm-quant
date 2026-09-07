@@ -743,6 +743,34 @@ class ModelBase:
             return gguf.GGMLQuantizationType.Q8_0
         return False
 
+    # === REEX BEGIN: Qwen GDN ssm_conv1d packed Q8 along the channel dim ===
+    def _reex_write_quantized_ssm_conv1d(self) -> bool:
+        # F32/F16/BF16 GGUF keeps the historical force-F32 conv kernel.
+        # Quantized GGUF (including GPTQ mixed, which sets self.ftype to Q64) packs Q8.
+        return self.ftype not in (
+            gguf.LlamaFileType.ALL_F32,
+            gguf.LlamaFileType.MOSTLY_F16,
+            gguf.LlamaFileType.MOSTLY_BF16,
+        )
+
+    def _reex_pack_ssm_conv1d_q8(self, data: np.ndarray) -> tuple[np.ndarray, gguf.GGMLQuantizationType]:
+        # HF/numpy after squeeze is (C, d_conv); ggml F32 stores {d_conv, C}.
+        # Q8_0_64 quantizes along ne[0], so transpose to numpy (d_conv, C) → ggml {C, d_conv}.
+        if data.ndim != 2:
+            raise ValueError(f"ssm_conv1d expected 2D (channels, d_conv), got shape {tuple(data.shape)}")
+        channels, _d_conv = data.shape
+        if channels % 64 == 0:
+            qtype = gguf.GGMLQuantizationType.Q8_0_64
+        elif channels % 32 == 0:
+            qtype = gguf.GGMLQuantizationType.Q8_0
+        else:
+            raise ValueError(
+                f"ssm_conv1d channels {channels} not divisible by 32, cannot pack Q8"
+            )
+        packed = np.ascontiguousarray(np.transpose(data))
+        return packed, qtype
+    # === REEX END ===
+
     def validate_vision_w8a8_tensor_contract(self, tensor_types: dict[str, gguf.GGMLQuantizationType]) -> None:
         counts: dict[gguf.GGMLQuantizationType, int] = {}
         for qtype in tensor_types.values():
@@ -1101,6 +1129,19 @@ class ModelBase:
                     if not self.reex_outtype_all:
                     # === REEX END ===
                         data_qtype = gguf.GGMLQuantizationType.F32
+
+                # === REEX BEGIN: Qwen GDN ssm_conv1d packed Q8 along channels ===
+                if (
+                    self.model_arch in (
+                        gguf.MODEL_ARCH.QWEN3NEXT,
+                        gguf.MODEL_ARCH.QWEN35,
+                        gguf.MODEL_ARCH.QWEN35MOE,
+                    )
+                    and self.match_model_tensor_name(new_name, gguf.MODEL_TENSOR.SSM_CONV1D, bid)
+                    and self._reex_write_quantized_ssm_conv1d()
+                ):
+                    data, data_qtype = self._reex_pack_ssm_conv1d_q8(data)
+                # === REEX END ===
 
                 if data_qtype is False and any(
                     self.match_model_tensor_name(new_name, key, bid)

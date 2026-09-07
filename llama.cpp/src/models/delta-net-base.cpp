@@ -455,6 +455,27 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
     return {output, new_state};
 }
 
+ggml_tensor * llm_build_delta_net_base::prepare_ssm_conv_kernel(
+        ggml_tensor * conv_kernel,
+        int64_t       d_conv,
+        int64_t       conv_channels,
+        int           il) {
+    if (conv_kernel->type != GGML_TYPE_F32) {
+        conv_kernel = ggml_cast(ctx0, conv_kernel, GGML_TYPE_F32);
+        cb(conv_kernel, "conv_kernel_f32", il);
+    }
+    if (conv_kernel->ne[0] == conv_channels && conv_kernel->ne[1] == d_conv) {
+        conv_kernel = ggml_cont(ctx0, ggml_transpose(ctx0, conv_kernel));
+        cb(conv_kernel, "conv_kernel_unpack", il);
+    } else if (conv_kernel->ne[0] != d_conv || conv_kernel->ne[1] != conv_channels) {
+        if (conv_kernel->ne[0] * conv_kernel->ne[1] == d_conv * conv_channels) {
+            conv_kernel = ggml_reshape_2d(ctx0, conv_kernel, d_conv, conv_channels);
+            cb(conv_kernel, "conv_kernel_reshape", il);
+        }
+    }
+    return conv_kernel;
+}
+
 std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_net(
         ggml_tensor * q,
         ggml_tensor * k,

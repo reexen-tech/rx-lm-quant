@@ -1037,8 +1037,16 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
             {
                 const int64_t n_seq_tokens = 512;
                 const int64_t n_seqs       = 3;
-                ggml_tensor * conv_x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, w->ne[0] - 1 + n_seq_tokens, w->ne[1], n_seqs);
-                op_tensor = ggml_ssm_conv(ctx, conv_x, w);
+                // Packed Q8 GGUF stores {C, d_conv}; ggml_ssm_conv ABI is F32 {d_conv, C}.
+                int64_t d_conv  = w->ne[0];
+                int64_t d_inner = w->ne[1];
+                if (hparams.ssm_d_conv > 0 && ggml_nelements(w) % (int64_t) hparams.ssm_d_conv == 0) {
+                    d_conv  = (int64_t) hparams.ssm_d_conv;
+                    d_inner = ggml_nelements(w) / d_conv;
+                }
+                ggml_tensor * conv_w = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, d_conv, d_inner);
+                ggml_tensor * conv_x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, d_conv - 1 + n_seq_tokens, d_inner, n_seqs);
+                op_tensor = ggml_ssm_conv(ctx, conv_x, conv_w);
             } break;
         case GGML_OP_SSM_SCAN:
             {

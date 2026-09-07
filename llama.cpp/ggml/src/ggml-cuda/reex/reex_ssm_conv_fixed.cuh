@@ -2,9 +2,8 @@
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 
-// INT16 activation × INT8 weight. Conv weights in llama.cpp are F32/BF16
-// (cast to F32 for the SSM_CONV ABI); FIXED_SIM fake-quants them to INT8.
-// Native Q4/Q8 conv is not a product path.
+// INT16 activation × INT8 weight. Conv weights may be packed Q8_0_64 in GGUF
+// and are cast to F32 for the SSM_CONV ABI; FIXED_SIM then quantizes them to INT8 online.
 
 static __device__ __forceinline__ float reex_conv_bf16_scale(float scale) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
