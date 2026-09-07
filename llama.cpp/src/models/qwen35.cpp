@@ -423,23 +423,9 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
     ggml_tensor * conv_states_all = mctx_cur->get_r_l(il);
     ggml_tensor * ssm_states_all  = mctx_cur->get_s_l(il);
 
-    ggml_tensor * conv_kernel      = model.layers[il].ssm_conv1d;
-    const int64_t conv_channels    = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
-// === REEX BEGIN: allow BF16 conv storage; official always reads F32 ne[0] ===
-    if (conv_kernel->type != GGML_TYPE_F32) {
-        // Phase A: allow BF16 conv storage; dequant to F32 for ggml_ssm_conv ABI.
-        // With GGML_REEX_BF16_PIPELINE the kernel MAC is BF16×BF16 (F32 acc); this cast is still
-        // a materialized F32 copy. TODO(--reex-outtype-all C2): load BF16 weights in-kernel.
-        conv_kernel = ggml_cast(ctx0, conv_kernel, GGML_TYPE_F32);
-        cb(conv_kernel, "conv_kernel_f32", il);
-    }
-    if (conv_kernel->ne[0] != hparams.ssm_d_conv || conv_kernel->ne[1] != conv_channels) {
-        if (conv_kernel->ne[0] * conv_kernel->ne[1] == (int64_t) hparams.ssm_d_conv * conv_channels) {
-            conv_kernel = ggml_reshape_2d(ctx0, conv_kernel, hparams.ssm_d_conv, conv_channels);
-            cb(conv_kernel, "conv_kernel_reshape", il);
-        }
-    }
-// === REEX END ===
+    const int64_t conv_channels = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
+    ggml_tensor * conv_kernel = prepare_ssm_conv_kernel(
+            model.layers[il].ssm_conv1d, hparams.ssm_d_conv, conv_channels, il);
     const int64_t conv_kernel_size = conv_kernel->ne[0];
 
     ggml_tensor * conv_input = build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il);

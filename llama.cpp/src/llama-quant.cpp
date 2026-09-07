@@ -14,6 +14,7 @@
 #include <regex>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 // result of parsing --tensor-type option
 // (changes to this struct must be reflected in tools/quantize/quantize.cpp)
@@ -287,6 +288,24 @@ static void llama_tensor_dequantize_impl(
 // do we allow this tensor to be quantized?
 //
 
+// === REEX BEGIN: Qwen GDN ssm_conv1d.weight is packed Q8 along the channel dim ===
+static bool llama_tensor_is_qwen_gdn_ssm_conv1d(llm_arch arch, const char * name) {
+    if (arch != LLM_ARCH_QWEN3NEXT && arch != LLM_ARCH_QWEN35 && arch != LLM_ARCH_QWEN35MOE) {
+        return false;
+    }
+    const char * p = strstr(name, ".ssm_conv1d.weight");
+    return p != nullptr && p[strlen(".ssm_conv1d.weight")] == '\0';
+}
+
+static void llama_f32_transpose_2d(const float * src, float * dst, int64_t n0, int64_t n1) {
+    for (int64_t i1 = 0; i1 < n1; ++i1) {
+        for (int64_t i0 = 0; i0 < n0; ++i0) {
+            dst[i0 * n1 + i1] = src[i1 * n0 + i0];
+        }
+    }
+}
+// === REEX END ===
+
 static bool tensor_allows_quantization(const llama_model_quantize_params * params, llm_arch arch, const ggml_tensor * tensor) {
     // trivial checks first -- no string ops needed
     if (params->only_copy)       return false;
@@ -324,7 +343,12 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
 
     // do not quantize Mamba/Kimi's small conv1d weights
     // NOTE: can't use LLM_TN here because the layer number is not known
-    quantize &= name.find("ssm_conv1d") == std::string::npos;
+    // Qwen GDN ssm_conv1d.weight is packed Q8_0_64 along the channel dim (see llama_tensor_get_type).
+    if (name.find("ssm_conv1d") != std::string::npos) {
+        if (!llama_tensor_is_qwen_gdn_ssm_conv1d(arch, name.c_str())) {
+            quantize = false;
+        }
+    }
     quantize &= name.find("shortconv.conv.weight") == std::string::npos;
 
     // do not quantize MiniMax's indexer projection weights, they are tiny
@@ -753,6 +777,32 @@ static ggml_type llama_tensor_get_type(quantize_state_impl & qs, const llama_mod
     }
 
     ggml_type new_type = default_type;
+
+    // === REEX BEGIN: Qwen GDN conv is always Q8, quantized along channels after a physical transpose ===
+    if (ggml_is_quantized(default_type) && llama_tensor_is_qwen_gdn_ssm_conv1d(qs.model.arch, tensor->name)) {
+        bool manual = false;
+        if (!qs.tensor_type_patterns.empty()) {
+            const std::string tensor_name(tensor->name);
+            for (const auto & [pattern, qtype] : qs.tensor_type_patterns) {
+                if (std::regex_search(tensor_name, pattern)) {
+                    new_type = qtype;
+                    manual = true;
+                    break;
+                }
+            }
+        }
+        if (!manual) {
+            new_type = llama_ftype_is_reex_q64(params->ftype) ? GGML_TYPE_Q8_0_64 : GGML_TYPE_Q8_0;
+        }
+        const int64_t channels = tensor->ne[0] >= tensor->ne[1] ? tensor->ne[0] : tensor->ne[1];
+        if (channels % ggml_blck_size(new_type) != 0) {
+            LLAMA_LOG_WARN("%s: %-36s - channels %" PRId64 " not divisible by %d for %s, keeping source type\n",
+                           __func__, tensor->name, channels, (int) ggml_blck_size(new_type), ggml_type_name(new_type));
+            return tensor->type;
+        }
+        return new_type;
+    }
+    // === REEX END ===
 
     // get more optimal quantization type based on the tensor shape, layer, etc.
     if (ggml_is_quantized(default_type)) {
@@ -1184,6 +1234,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
     std::vector<no_init<uint8_t>> read_data;
     std::vector<no_init<uint8_t>> work;
     std::vector<no_init<float>> f32_conv_buf;
+    std::vector<float> conv_pack_buf;
 
     int cur_split = -1;
     std::ofstream fout;
@@ -1258,13 +1309,25 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         // in then there's nothing to do.
         bool quantize = cur_type != new_type;
 
+        // === REEX BEGIN: pack Qwen GDN conv {d_conv, C} → {C, d_conv} so Q8 n_per_row = C ===
+        const bool pack_ssm_conv = quantize
+            && llama_tensor_is_qwen_gdn_ssm_conv1d(qs.model.arch, tensor->name)
+            && ggml_n_dims(tensor) == 2
+            && tensor->ne[0] < tensor->ne[1]
+            && ggml_is_quantized(new_type);
+        // === REEX END ===
+
         void * new_data;
         size_t new_size;
 
         if (params->dry_run) {
             // the --dry-run option calculates the final quantization size without quantizing
             if (quantize) {
-                new_size = ggml_nrows(tensor) * ggml_row_size(new_type, tensor->ne[0]);
+                if (pack_ssm_conv) {
+                    new_size = tensor->ne[0] * ggml_row_size(new_type, tensor->ne[1]);
+                } else {
+                    new_size = ggml_nrows(tensor) * ggml_row_size(new_type, tensor->ne[0]);
+                }
                 LLAMA_LOG_INFO("size = %8.2f MiB -> %8.2f MiB (%s)\n",
                                tensor_size/1024.0/1024.0,
                                new_size/1024.0/1024.0,
@@ -1338,8 +1401,18 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 }
                 new_data = work.data();
 
-                const int64_t n_per_row = tensor->ne[0];
-                const int64_t nrows = tensor->ne[1];
+                int64_t n_per_row = tensor->ne[0];
+                int64_t nrows = tensor->ne[1];
+
+                if (pack_ssm_conv) {
+                    conv_pack_buf.resize((size_t) nelements);
+                    llama_f32_transpose_2d(f32_data, conv_pack_buf.data(), tensor->ne[0], tensor->ne[1]);
+                    f32_data = conv_pack_buf.data();
+                    n_per_row = tensor->ne[1];
+                    nrows = tensor->ne[0];
+                    LLAMA_LOG_INFO("pack {%" PRId64 ", %" PRId64 "} -> {%" PRId64 ", %" PRId64 "} .. ",
+                                   tensor->ne[0], tensor->ne[1], n_per_row, nrows);
+                }
 
                 static const int64_t min_chunk_size = 32 * 512;
                 const int64_t chunk_size = (n_per_row >= min_chunk_size ? n_per_row : n_per_row * ((min_chunk_size + n_per_row - 1)/n_per_row));
@@ -1363,6 +1436,10 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             total_size_new += new_size;
 
             // update the gguf meta data as we go
+            if (pack_ssm_conv) {
+                gguf_set_tensor_nd(ctx_outs[cur_split].get(), metadata[i].name.c_str(),
+                                   tensor->ne[1], tensor->ne[0], tensor->ne[2], tensor->ne[3]);
+            }
             gguf_set_tensor_type(ctx_outs[cur_split].get(), metadata[i].name.c_str(), new_type);
             GGML_ASSERT(gguf_get_tensor_size(ctx_outs[cur_split].get(), gguf_find_tensor(ctx_outs[cur_split].get(), metadata[i].name.c_str())) == new_size);
             gguf_set_tensor_data(ctx_outs[cur_split].get(), metadata[i].name.c_str(), new_data);

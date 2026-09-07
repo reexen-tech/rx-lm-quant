@@ -27,7 +27,7 @@ Qwen3.5 MoE（`qwen3_5_moe`）量化：
 - routed experts：`mlp.experts` 的三维 `gate_up` / `down`；
 - 显式排除：`mlp.shared_expert_gate`。
 
-下列张量**不进入 GPTQ**：`token_embd`、`lm_head`（GGUF 名多为 `output`）、norm、router、SSM（`conv1d`、`A_log`/`ssm_a`、`dt_bias`/`ssm_dt`）以及 bias。它们的落盘 dtype 由 converter 的 `--outtype` 决定；配合 `--reex-outtype-all` 可把原先强制 F32 的类别一并写成 `--outtype`。
+下列张量**不进入 GPTQ**：`token_embd`、`lm_head`（GGUF 名多为 `output`）、norm、router、SSM（`A_log`/`ssm_a`、`dt_bias`/`ssm_dt`）以及 bias。`linear_attn.conv1d` / `ssm_conv1d.weight` 也不走 GPTQ，但量化 GGUF 写出时由 converter / `llama-quantize` 打成 **`Q8_0_64`**（沿 channel 维）。其余 leftover 的落盘 dtype 由 converter 的 `--outtype` 决定；配合 `--reex-outtype-all` 可把原先强制 F32 的类别一并写成 `--outtype`。
 
 ## 2. GPTQ 基本原理
 
