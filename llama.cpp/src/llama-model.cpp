@@ -490,7 +490,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
         }
         if (std::regex_match(tensor_name, pattern_ssm_conv1d)) {
             // F32 GGUF is {d_conv, C}; packed Q8 GGUF is {C, d_conv}.
-            const int split_axis = (tensor->ne[0] > tensor->ne[1])
+            const ggml_backend_meta_split_axis split_axis = (tensor->ne[0] > tensor->ne[1])
                 ? GGML_BACKEND_SPLIT_AXIS_0 : GGML_BACKEND_SPLIT_AXIS_1;
             return get_tensor_config_impl(split_axis, "ssm_out.weight");
         }
