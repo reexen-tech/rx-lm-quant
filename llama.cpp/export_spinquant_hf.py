@@ -49,7 +49,9 @@ from transformers import (
     AutoTokenizer,
 )
 
+from llm_quant.adapters import needs_trust_remote_code, resolve_model_adapter
 from llm_quant.artifacts import build_source_signature
+from llm_quant.models.kimi_linear import ensure_kimi_remote_code
 from llm_quant.gptq.formats import format_for_bits, format_for_name
 from llm_quant.gptq.layer_runner import run_gptq
 from llm_quant.gptq.metadata import fixed_gptq_config
@@ -60,16 +62,23 @@ from llm_quant.spinquant.learn_r1 import learn_r1
 
 
 def _load_model(source: Path):
-    config = AutoConfig.from_pretrained(source, trust_remote_code=False)
-    is_qwen35_moe = config.model_type == "qwen3_5_moe"
-    use_bfloat16 = config.model_type in {"qwen3", "qwen3_5_moe"}
-    dtype = torch.bfloat16 if use_bfloat16 else torch.float16
-    auto_model = AutoModelForImageTextToText if is_qwen35_moe else AutoModelForCausalLM
-    model = auto_model.from_pretrained(
+    raw_config: dict = {}
+    config_path = source / "config.json"
+    if config_path.is_file():
+        raw_config = json.loads(config_path.read_text(encoding="utf-8"))
+    trust_remote_code = needs_trust_remote_code(raw_config)
+    if trust_remote_code:
+        ensure_kimi_remote_code(source)
+    config = AutoConfig.from_pretrained(
+        source, trust_remote_code=trust_remote_code
+    )
+    adapter = resolve_model_adapter(source, config=config)
+    dtype = adapter.dtype
+    model = adapter.auto_model_cls.from_pretrained(
         source,
         dtype=dtype,
         low_cpu_mem_usage=True,
-        trust_remote_code=False,
+        trust_remote_code=trust_remote_code,
     )
     # transformers silently ignores dtype= for some checkpoints (seen with
     # Qwen3.5-9B on transformers 5.6.0): weights arrive in the checkpoint's
@@ -84,7 +93,9 @@ def _load_model(source: Path):
     if loaded_dtype != dtype:
         model.to(dtype)
     model.eval()
-    return model, config, is_qwen35_moe, use_bfloat16
+    is_multimodal = adapter.is_multimodal
+    use_bfloat16 = dtype == torch.bfloat16
+    return model, config, is_multimodal, use_bfloat16
 
 
 def export_spinquant_hf(
@@ -124,9 +135,10 @@ def export_spinquant_hf(
         raise ValueError("output_dir must differ from model_path")
     destination.mkdir(parents=True, exist_ok=True)
 
-    model, config, is_qwen35_moe, use_bfloat16 = _load_model(source)
+    model, config, _is_multimodal, use_bfloat16 = _load_model(source)
+    trust_remote_code = needs_trust_remote_code(config)
     tokenizer = AutoTokenizer.from_pretrained(
-        source, use_fast=False, trust_remote_code=False
+        source, use_fast=False, trust_remote_code=trust_remote_code
     )
 
     r1 = None
@@ -261,7 +273,10 @@ def export_spinquant_hf(
     if block_format.bits != bits:
         raise ValueError(f"{block_format.name} requires --bits {block_format.bits}")
 
-    if is_qwen35_moe:
+    adapter = resolve_model_adapter(source, config=config)
+    if adapter.model_family == "kimi_linear":
+        family = source.name
+    elif adapter.model_type == "qwen3_5_moe":
         family = "Qwen3.5-35B-A3B"
     elif config.model_type == "qwen3":
         family = "Qwen3-8B"

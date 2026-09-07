@@ -80,7 +80,17 @@ def _family_for_model_type(model_type: str, source: Path) -> tuple[str, str, boo
         return "qwen3", "qwen3", False, False
     if model_type == "qwen2":
         return "qwen2", "qwen2", False, False
+    if model_type == "kimi_linear":
+        return "kimi_linear", "kimi_linear", False, True
     return source.name, model_type, False, False
+
+
+def needs_trust_remote_code(config: Any) -> bool:
+    """Return whether Transformers must execute remote modeling code."""
+
+    if isinstance(config, dict):
+        return config.get("model_type") in {"kimi_linear"}
+    return str(getattr(config, "model_type", "")) in {"kimi_linear"}
 
 
 def resolve_model_adapter(
@@ -112,7 +122,11 @@ def resolve_model_adapter(
         "Qwen3_5MoeForCausalLM": "qwen3_5_moe",
         "Qwen3_5MoeForConditionalGeneration": "qwen3_5_moe",
     }
+    kimi_class_types = {
+        "KimiLinearForCausalLM": "kimi_linear",
+    }
     model_type = qwen35_class_types.get(class_name, model_type)
+    model_type = kimi_class_types.get(class_name, model_type)
     model_type = {
         "qwen3_5_text": "qwen3_5",
         "qwen3_5_moe_text": "qwen3_5_moe",
@@ -128,7 +142,12 @@ def resolve_model_adapter(
         }
     ):
         is_multimodal = False
-    use_bf16 = model_type in {"qwen3", "qwen3_5", "qwen3_5_moe"}
+    use_bf16 = model_type in {
+        "qwen3",
+        "qwen3_5",
+        "qwen3_5_moe",
+        "kimi_linear",
+    }
     return ModelAdapter(
         model_type=model_type,
         family=family,

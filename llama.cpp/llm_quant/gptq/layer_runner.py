@@ -11,15 +11,26 @@ import torch.nn as nn
 from tqdm import tqdm
 
 from llm_quant.awq.utils.calib_data import get_calib_dataset
-from llm_quant.targets import ModelTargetPolicy, get_model_target_policy
+from llm_quant.targets import (
+    ModelTargetPolicy,
+    TargetPolicy,
+    get_model_target_policy,
+    select_layer_linears,
+    validate_layer_routed_experts,
+)
 
-from .adapters import QwenGPTQAdapter, get_model_adapter
+from .adapters import GPTQAdapter, QwenGPTQAdapter, get_model_adapter
 from .expert_quant import (
     ExpertHessianWeighting,
     ExpertCalibrationBatch,
     capture_expert_batch,
+    get_moe_routing_parent,
     get_routed_experts,
+    is_kimi_modulelist_experts,
+    is_routed_experts,
+    quantize_kimi_modulelist_experts,
     quantize_routed_experts,
+    register_kimi_moe_hooks,
 )
 from .formats import format_for_bits, format_for_name
 from .scale import DEFAULT_SCALE_DTYPE, ScaleDType
@@ -75,7 +86,7 @@ def _hidden_output(output: Any) -> torch.Tensor:
 
 
 def _layer_destinations(
-    adapter: QwenGPTQAdapter,
+    adapter: GPTQAdapter,
     layer_index: int,
     named_linears: dict[str, nn.Linear],
     routed_experts: dict[str, nn.Module],
@@ -86,8 +97,21 @@ def _layer_destinations(
         for name, linear in named_linears.items()
     }
     for name, experts in routed_experts.items():
-        destinations[f"{prefix}.{name}.gate_up_proj"] = experts.gate_up_proj
-        destinations[f"{prefix}.{name}.down_proj"] = experts.down_proj
+        if is_routed_experts(experts):
+            destinations[f"{prefix}.{name}.gate_up_proj"] = experts.gate_up_proj
+            destinations[f"{prefix}.{name}.down_proj"] = experts.down_proj
+        elif is_kimi_modulelist_experts(experts):
+            expert_prefix = f"{prefix}.{name}"
+            for expert_index, expert in enumerate(experts):
+                for weight_name in ("w1", "w2", "w3"):
+                    linear = getattr(expert, weight_name)
+                    destinations[
+                        f"{expert_prefix}.{expert_index}.{weight_name}.weight"
+                    ] = linear.weight
+        else:
+            raise TypeError(
+                f"unsupported routed expert module at {prefix}.{name}"
+            )
     return destinations
 
 
@@ -129,7 +153,7 @@ def _stats_fixed_point_ok(stats: dict[str, Any]) -> bool:
 
 @torch.no_grad()
 def _capture_first_layer_inputs(
-    adapter: QwenGPTQAdapter,
+    adapter: GPTQAdapter,
     tokenizer: Any,
     *,
     device: torch.device,
@@ -196,7 +220,7 @@ def run_gptq(
     sidecar_writer: SidecarShardWriter | None = None,
     keep_tensor_data: bool = True,
     max_layers: int | None = None,
-    target_policy: ModelTargetPolicy | None = None,
+    target_policy: TargetPolicy | None = None,
     expert_hessian_weighting: ExpertHessianWeighting = "route_squared",
     bits: int = 4,
     format_name: str | None = None,
@@ -237,7 +261,10 @@ def run_gptq(
             f"got {sidecar_writer.scale_dtype}"
         )
     adapter = get_model_adapter(model)
-    policy = target_policy or get_model_target_policy(adapter.model_family)
+    policy = target_policy or get_model_target_policy(
+        adapter.model_family,
+        adapter.text_config,
+    )
     target_device = torch.device(device)
     if target_device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA was requested but is not available")
@@ -267,9 +294,11 @@ def run_gptq(
         )
         for layer_index, layer in pbar:
             layer = layer.to(target_device)
-            named_linears = policy.select_linears(layer)
+            named_linears = select_layer_linears(policy, layer, layer_index)
             routed_experts = get_routed_experts(layer)
-            policy.validate_routed_experts(set(routed_experts))
+            validate_layer_routed_experts(
+                policy, layer_index, set(routed_experts)
+            )
             destinations = _layer_destinations(
                 adapter, layer_index, named_linears, routed_experts
             )
@@ -320,17 +349,31 @@ def run_gptq(
 
             for name, experts in routed_experts.items():
                 captured = expert_batches[name]
+                if is_routed_experts(experts):
 
-                def add_expert_batch(
-                    _module: nn.Module,
-                    inputs: tuple[Any, ...],
-                    _output: torch.Tensor,
-                    *,
-                    target: list[ExpertCalibrationBatch] = captured,
-                ) -> None:
-                    target.append(capture_expert_batch(inputs))
+                    def add_expert_batch(
+                        _module: nn.Module,
+                        inputs: tuple[Any, ...],
+                        _output: torch.Tensor,
+                        *,
+                        target: list[ExpertCalibrationBatch] = captured,
+                    ) -> None:
+                        target.append(capture_expert_batch(inputs))
 
-                handles.append(experts.register_forward_hook(add_expert_batch))
+                    handles.append(experts.register_forward_hook(add_expert_batch))
+                elif is_kimi_modulelist_experts(experts):
+                    moe_block = get_moe_routing_parent(layer, name)
+                    if moe_block is None:
+                        raise RuntimeError(
+                            f"could not locate Kimi MoE routing parent for {name}"
+                        )
+                    handles.extend(
+                        register_kimi_moe_hooks(moe_block, captured)
+                    )
+                else:
+                    raise TypeError(
+                        f"unsupported routed expert module at layer {layer_index}.{name}"
+                    )
 
             try:
                 for batch in batches:
@@ -386,19 +429,52 @@ def run_gptq(
 
             current_stats["routed_experts"] = {}
             for name, experts in routed_experts.items():
-                result = quantize_routed_experts(
-                    experts,
-                    expert_batches[name],
-                    tensor_prefix=(
-                        f"{adapter.tensor_prefix}.{layer_index}.{name}"
-                    ),
-                    lazy_block_size=128,
-                    damp_percent=0.01,
-                    packed_only=packed_only,
-                    hessian_weighting=expert_hessian_weighting,
-                    format_name=block_format.name,
-                    scale_dtype=block_format.scale_dtype,
-                )
+                tensor_prefix = f"{adapter.tensor_prefix}.{layer_index}.{name}"
+                if is_routed_experts(experts):
+                    result = quantize_routed_experts(
+                        experts,
+                        expert_batches[name],
+                        tensor_prefix=tensor_prefix,
+                        lazy_block_size=128,
+                        damp_percent=0.01,
+                        packed_only=packed_only,
+                        hessian_weighting=expert_hessian_weighting,
+                        format_name=block_format.name,
+                        scale_dtype=block_format.scale_dtype,
+                    )
+                elif is_kimi_modulelist_experts(experts):
+                    moe_block = get_moe_routing_parent(layer, name)
+                    if moe_block is None:
+                        raise RuntimeError(
+                            f"could not locate Kimi MoE routing parent for {name}"
+                        )
+                    act_fn = getattr(
+                        experts[0],
+                        "act_fn",
+                        getattr(moe_block, "act_fn", None),
+                    )
+                    if act_fn is None:
+                        from transformers.activations import ACT2FN
+
+                        act_fn = ACT2FN[
+                            str(getattr(adapter.text_config, "hidden_act", "silu"))
+                        ]
+                    result = quantize_kimi_modulelist_experts(
+                        experts,
+                        expert_batches[name],
+                        tensor_prefix=tensor_prefix,
+                        act_fn=act_fn,
+                        lazy_block_size=128,
+                        damp_percent=0.01,
+                        packed_only=packed_only,
+                        hessian_weighting=expert_hessian_weighting,
+                        format_name=block_format.name,
+                        scale_dtype=block_format.scale_dtype,
+                    )
+                else:
+                    raise TypeError(
+                        f"unsupported routed expert module at layer {layer_index}.{name}"
+                    )
                 layer_tensor_data.update(result.tensor_data)
                 fixed_point_ok = fixed_point_ok and result.fixed_point_ok
                 current_stats["routed_experts"][name] = result.stats

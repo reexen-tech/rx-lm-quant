@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export physical Q64 GPTQ artifacts for supported Qwen models."""
+"""Export physical Q64 GPTQ artifacts for supported model families."""
 
 from __future__ import annotations
 
@@ -16,13 +16,33 @@ from transformers import (
     AutoTokenizer,
 )
 
-from llm_quant.adapters import resolve_model_adapter
+from llm_quant.adapters import needs_trust_remote_code, resolve_model_adapter
 from llm_quant.artifacts import build_source_signature
+from llm_quant.models.kimi_linear import ensure_kimi_remote_code
 from llm_quant.gptq.formats import format_for_bits, format_for_name
 from llm_quant.gptq.layer_runner import run_gptq
 from llm_quant.gptq.metadata import fixed_gptq_config
 from llm_quant.gptq.scale import DEFAULT_SCALE_DTYPE, ScaleDTypeName
 from llm_quant.gptq.sidecar import SidecarShardWriter
+
+
+def _export_family_label(adapter, source: Path) -> str:
+    name = source.name
+    if adapter.model_family == "kimi_linear":
+        return name
+    if adapter.model_type == "qwen3_5":
+        lowered = name.lower()
+        if "3.8" in name or name.startswith("Qwen3.8") or "27b" in lowered:
+            return "Qwen3.8-27B"
+        if "35b" in lowered:
+            return "Qwen3.5-35B-A3B"
+        if "9b" in lowered:
+            return "Qwen3.5-9B"
+    return {
+        "qwen3_5_moe": "Qwen3.5-35B-A3B",
+        "qwen3_5": "Qwen3.5-9B",
+        "qwen3": "Qwen3-8B",
+    }.get(adapter.model_type, name)
 
 
 def export_gptq_hf(
@@ -60,14 +80,21 @@ def export_gptq_hf(
         raise ValueError(f"{block_format.name} requires --bits {block_format.bits}")
     destination.mkdir(parents=True, exist_ok=True)
 
-    config = AutoConfig.from_pretrained(source, trust_remote_code=False)
+    raw_config = (
+        json.loads((source / "config.json").read_text())
+        if (source / "config.json").is_file()
+        else {}
+    )
+    trust_remote_code = needs_trust_remote_code(raw_config)
+    if trust_remote_code:
+        ensure_kimi_remote_code(source)
+    config = AutoConfig.from_pretrained(
+        source,
+        trust_remote_code=trust_remote_code,
+    )
     adapter = resolve_model_adapter(source, config=config)
     dtype = adapter.dtype
-    family = {
-        "qwen3_5_moe": "Qwen3.5-35B-A3B",
-        "qwen3_5": "Qwen3.5-9B",
-        "qwen3": "Qwen3-8B",
-    }.get(adapter.model_type, source.name)
+    family = _export_family_label(adapter, source)
     metadata = fixed_gptq_config(
         model_family=family,
         fake_quant_dtype=(
@@ -89,14 +116,15 @@ def export_gptq_hf(
         "gptq_seq_len": seq_len,
         "gptq_calib_data": calib_data,
     }
+    trust_remote_code = needs_trust_remote_code(config)
     tokenizer = AutoTokenizer.from_pretrained(
-        source, use_fast=False, trust_remote_code=False
+        source, use_fast=False, trust_remote_code=trust_remote_code
     )
     model = adapter.auto_model_cls.from_pretrained(
         source,
         dtype=dtype,
         low_cpu_mem_usage=True,
-        trust_remote_code=False,
+        trust_remote_code=trust_remote_code,
     )
     # transformers can silently ignore dtype= (Qwen3.5 checkpoints arrive in
     # native bf16 even when fp16 is requested).  Force the adapter dtype so
@@ -172,9 +200,9 @@ def export_gptq_hf(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Export fixed Qwen GPTQ W4A8 or W8A8/G64 artifacts"
+        description="Export fixed GPTQ W4A8 or W8A8/G64 artifacts"
     )
-    parser.add_argument("--model_path", required=True, help="Supported Qwen HF path")
+    parser.add_argument("--model_path", required=True, help="Supported HF model path")
     parser.add_argument("--output_dir", required=True, help="Output HF directory")
     parser.add_argument(
         "--device",

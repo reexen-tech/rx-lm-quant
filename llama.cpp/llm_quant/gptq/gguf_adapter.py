@@ -76,11 +76,14 @@ class GPTQGGUFAdapter:
             )
 
         model_type = hparams.get("model_type")
-        if model_type not in {"qwen2", "qwen3"} and not str(model_type).startswith(
-            "qwen3_5"
-        ):
+        if model_type not in {
+            "qwen2",
+            "qwen3",
+            "kimi_linear",
+        } and not str(model_type).startswith("qwen3_5"):
             raise ValueError(
-                "GPTQ Q64 sidecars support only Qwen2, Qwen3, and Qwen3.5"
+                "GPTQ Q64 sidecars support only Qwen2, Qwen3, Qwen3.5, "
+                "and Kimi-Linear"
             )
         reader = SidecarShardReader(paths[0])
         logger.info(
