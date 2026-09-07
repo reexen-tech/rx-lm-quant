@@ -23,6 +23,16 @@ if (GGML_USE_REEX)
     target_compile_definitions(test-reex-lut PRIVATE GGML_CUDA)
   endif()
 
+  if (GGML_REEX_LUT_SFU_TANH)
+    add_executable(test-reex-sfu-tanh src/test-reex-sfu-tanh.cpp)
+    target_compile_definitions(test-reex-sfu-tanh PRIVATE
+      GGML_REEX_LUT_SFU
+      GGML_REEX_LUT_SFU_TANH)
+    target_include_directories(test-reex-sfu-tanh PRIVATE
+      ${PROJECT_SOURCE_DIR}/ggml/include)
+    add_test(NAME test-reex-sfu-tanh COMMAND test-reex-sfu-tanh)
+  endif()
+
   # 该程序只输出聚合精度指标，因此不注册为 CTest pass/fail 门禁。
   add_executable(test-reex-div-precision src/test-reex-div-precision.cpp)
   target_link_libraries(test-reex-div-precision PRIVATE ggml)

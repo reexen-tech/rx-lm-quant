@@ -217,7 +217,7 @@ CUDA：
 - `fwht.cu`：`rsqrt(n)`
 - `ggml-cuda.cu`：`ggml_backend_cuda_init` 时 `ggml_cuda_init_trigonometric_lut_REEX(device)`
 
-硬件 LUT 只有 sin/cos、exp、log、reciprocal、rsqrt、sqrt。其余函数在调用点用这六张表组合：sigmoid/silu = exp+reciprocal；tanh = 2·sigmoid(2x)−1；expm1 = exp−1；softplus = log(1+exp)；pow(a,b) = exp(b·log(a))；默认 fast div = mul·reciprocal。DSP SFU 的可选高精度 DIV 见下一节。
+硬件 LUT 只有 sin/cos、exp、log、reciprocal、rsqrt、sqrt。其余函数在调用点用这六张表组合：sigmoid/silu = exp+reciprocal；tanh = 2·sigmoid(2x)−1；expm1 = exp−1；softplus = log(1+exp)；pow(a,b) = exp(b·log(a))；默认 fast div = mul·reciprocal。DSP SFU 的可选专用 tanh 表见「DSP SFU 专用 tanh LUT」；可选高精度 DIV 见「DSP SFU 高精度 FP32 除法」。
 
 **不能组合、保持 native：** `erf` / GELU-erf（不是这六张表能拼出来的）。ALiBi 的 `get_alibi_slope` 仍是 device `powf`（`common.cuh` 不能 include LUT，会循环依赖）；Qwen3.5 的 `max_bias=0` 会直接返回 1。CUDA RoPE 启动器里一次算出来的 `theta_scale = freq_base^(-2/d)` 仍是 host IEEE；kernel 里按 dim 的 `theta_scale^p` 已走 exp/log。建图立即数 `kq_scale = 1/sqrt(d_head)` 仍是 host 常量。TurboQuant WHT 仍按 golden 用 `1/sqrtf`。
 
@@ -225,7 +225,7 @@ CUDA：
 
 ## DSP SFU LUT
 
-**做什么。** 同一套 REEX LUT 入口上的**另一套**六原语实现：把 `Program/sfu` 的定点二次插值器（Oberman/Siu，硬件 DSP SFU）接到 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`。官方热路径的调用点**不改**；sigmoid / silu / tanh / softplus 等仍用上面那节的组合。关 `GGML_REEX_LUT_SFU` 时走上一节的多项式 LUT。
+**做什么。** 同一套 REEX LUT 入口上的**另一套**六原语实现：把 `Program/sfu` 的定点二次插值器（Oberman/Siu，硬件 DSP SFU）接到 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`。官方热路径的调用点**不改**。sigmoid / silu / tanh / softplus 默认仍用上一节的组合（exp+rcp）。专用 tanh 表见下一节。关 `GGML_REEX_LUT_SFU` 时走上一节的多项式 LUT。
 
 硬件表：exp2 / log2 / sqrt / rsqrt / sin 各 64 项，rcp 128 项。自然 `exp`/`log` 和弧度 `sin`/`cos` 在包装函数里换底（`exp(x)=exp2(x·log2e)`，`log(x)=log2(x)·ln2`，`sin/cos` 先乘 `2/π` 再查 `sin(π/2·x)` 表）。sqrt / rsqrt 按指数奇偶分 even/odd 两张表。
 
@@ -243,9 +243,75 @@ CUDA：
 - CPU：`ggml/src/ggml-cpu/reex/reex_lut.cpp`（sin/cos）、`reex_lut_direct.cpp`（exp）、`reex_lut_normalized.cpp`（sqrt/log/rcp/rsqrt）
 - CUDA：`ggml/src/ggml-cuda/reex/reex_lut.cuh`（同样六个包装）
 - 表定义与上传：`ggml/src/ggml-cuda/unary.cu` 在 `GGML_REEX_SFU_LUT_DEFINE` 下实例化 `__constant__` 表；`ggml_cuda_init_trigonometric_lut_REEX` 里 `cudaMemcpyToSymbol` 拷 exp2/log2/rcp/sqrt_{even,odd}/rsqrt_{even,odd}/sin。开 SFU 时跳过多项式 `GGML_CUDA_REEX_COPY_TABLE`
-- CMake：`ggml/CMakeLists.txt` 登记选项与 `GGML_USE_REEX` 依赖；`ggml-cpu/CMakeLists.txt`、`ggml-cuda/CMakeLists.txt` 给对应 target 加 `GGML_REEX_LUT_SFU`
+- CMake：`ggml/CMakeLists.txt` 登记选项与 `GGML_USE_REEX` / `GGML_REEX_LUT_SFU` 依赖；CPU/CUDA CMake 给对应 target 加宏
 
 编译：`-DGGML_USE_REEX=ON -DGGML_REEX_LUT_SFU=ON`。
+
+---
+
+## DSP SFU 专用 tanh LUT
+
+**做什么。** 在已开 DSP SFU LUT 的前提下，给 tanh 加近/远两张定点二次表；sigmoid 由 tanh 仿射得到，不再走 exp+rcp 组合。关本开关时 SFU 路径仍用上一节的组合，可直接做 compose vs dedicated 对照。多项式 LUT 路径没有这张表。
+
+数据通路对齐 `Program/sfu`：
+
+- 硬件原语只有 tanh；`sigmoid(x)=(tanh(x/2)+1)/2`。Filter 把指数减 1 得到 `x/2`；Compose 在定点做 `Y = sign ? (1−P)>>1 : (1+P)>>1`，`1_fix=1<<26`。
+- 奇函数：`tanh(-x)=-tanh(x)`。`|x|≥8` 饱和到 ±1；sigmoid `|x|≥16` 饱和到 0/1。
+- Bank A tanh-near：`[0, 0.5)`，64 段线性，编码 `2z∈[0,1)`，与 SIN 分数相同。
+- Bank B tanh-far：`[0.5, 8)`，4 octaves × 32 = 128 段。`index_B = 0x80 | ((exp-126)<<5) | mant[22:18]`，`xl=mant[17:1]`。
+- 插值参数与 SIN 相同：`{m=6, signs=+ + −, exps=0,1,1}`。
+- 系数来自 `Program/sfu/lut/tanh-near-coeffs.txt`（64）和 `tanh-far-coeffs.txt`（128），LS fit `SCALE=1<<26`。
+
+开关 `GGML_REEX_LUT_SFU_TANH`，默认 OFF。要求 `GGML_USE_REEX=ON`、`GGML_REEX_LUT_SFU=ON`。只开本开关、不开 SFU 会 cmake 报错。
+
+**自有文件。**
+
+不新增独立 `.cu/.cpp`。求值与六原语共用同一份头，整段包在 `#ifdef GGML_REEX_LUT_SFU_TANH`：
+
+- 求值：`ggml/include/reex/ggml-reex-sfu-lut.h`（`TANH=7` / `SIGMOID=8`、filter / range-reduce / LUT / compose、`ggml_reex_sfu_tanhf` / `sigmoidf`）
+- 系数表：`ggml/include/reex/ggml-reex-sfu-lut-data.h` 的 `ggml_reex_sfu_tanh_near_lut[64]`、`ggml_reex_sfu_tanh_far_lut[128]`
+- Host smoke：`tests/reex/src/test-reex-sfu-tanh.cpp`（仅本开关打开时编译）
+
+**官方接缝。**
+
+不新增 op 分发。CPU/CUDA 已有 sigmoid/tanh helper 在宏下改调专用表；silu 仍是 `x*sigmoid`。GELU-quick / GELU-tanh / FlashAttention `logit_softcap` / `softcap` 已走同一对 helper，会一起切。
+
+- CPU：`ggml/src/ggml-cpu/reex/reex_lut_direct.cpp` 的 `ggml_sigmoid_lut_*` / `ggml_tanh_lut_*`
+- CUDA：`ggml/src/ggml-cuda/reex/reex_lut.cuh` 同样改 helper；`unary.cu` 在 `ggml_cuda_init_trigonometric_lut_REEX` 里 `cudaMemcpyToSymbol` 拷 tanh_near / tanh_far
+- CMake：`ggml/CMakeLists.txt` 选项与依赖检查；CPU/CUDA CMake 给 target 加 `GGML_REEX_LUT_SFU_TANH`；`tests/reex/CMakeLists.txt` 登记 smoke
+
+**用法。** 换表必须重编。CPU 与 CUDA 同一套开关。三档对照：
+
+```bash
+# 1) native（关 LUT）
+cmake -B build_nolut -DGGML_CUDA=ON -DGGML_USE_REEX_Q64=ON -DGGML_USE_REEX=OFF
+cmake --build build_nolut --config Release -j
+
+# 2) DSP SFU，sigmoid/silu/tanh 仍是 exp+rcp 组合（对照臂）
+cmake -B build_sfu -DGGML_CUDA=ON \
+  -DGGML_USE_REEX_Q64=ON \
+  -DGGML_USE_REEX=ON \
+  -DGGML_REEX_LUT_SFU=ON
+cmake --build build_sfu --config Release -j
+
+# 3) DSP SFU + 专用 tanh 表
+cmake -B build_sfu_tanh -DGGML_CUDA=ON \
+  -DGGML_USE_REEX_Q64=ON \
+  -DGGML_USE_REEX=ON \
+  -DGGML_REEX_LUT_SFU=ON \
+  -DGGML_REEX_LUT_SFU_TANH=ON \
+  -DLLAMA_BUILD_TESTS=ON
+cmake --build build_sfu_tanh --config Release -j
+```
+
+打开 `-DGGML_REEX_LUT_SFU_TANH=ON` 之后：
+
+- `tanh` 查近/远表；`sigmoid(x)=(tanh(x/2)+1)/2`；`silu(x)=x*sigmoid(x)`。
+- GELU-quick、GELU-tanh、FlashAttention `logit_softcap` / `softcap` 共用 helper，一并切到专用表。
+- 只开 `GGML_USE_REEX`、不开 `GGML_REEX_LUT_SFU` 时没有这张表，仍是多项式 LUT 的 exp+rcp 组合。
+- Host smoke：`./build_sfu_tanh/bin/test-reex-sfu-tanh`。
+
+Qwen3.5-35B-A3B 的 FFN/GDN 用 silu + sigmoid，不走 GELU / logit_softcap。
 
 ---
 
@@ -591,6 +657,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | `GGML_REEX_*_NO_LUT`                                          | OFF       | 单算子退回 native                                       |
 | `GGML_REEX_LUT_FP32_OUTPUT` / `GGML_REEX_LUT_QUADRATIC_FIT` | OFF       | LUT 数值形态                                            |
 | `GGML_REEX_LUT_SFU`                                           | OFF       | DSP SFU 定点 LUT；要求`GGML_USE_REEX`                 |
+| `GGML_REEX_LUT_SFU_TANH`                                      | OFF       | 专用 tanh LUT（sigmoid/silu 跟）；要求 SFU LUT         |
 | `GGML_REEX_DIV_HIGH_PRECISION`                                | OFF       | DSP SFU RCP + NR1 + exact-select RN DIV；要求 SFU LUT   |
 | `GGML_REEX_GEMM` / `GGML_REEX_GEMM_ACTIVATION`              | OFF / Q16 | GEMM                                                    |
 | `GGML_REEX_BF16_PIPELINE`                                     | OFF       | 层间 BF16 总线                                          |
@@ -626,4 +693,4 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
 11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
 
-更新日期：2026-09-01。
+更新日期：2026-09-07。

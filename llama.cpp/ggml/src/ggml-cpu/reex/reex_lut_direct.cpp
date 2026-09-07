@@ -61,9 +61,13 @@ float ggml_exp_lut_mixed_fp16_f32_REEX(float x) {
 }
 
 float ggml_sigmoid_lut_mixed_fp16_f32_REEX(float x) {
+#ifdef GGML_REEX_LUT_SFU_TANH
+    return ggml_reex_sfu_sigmoidf(x);
+#else
     const float exp_neg = ggml_exp_lut_mixed_fp16_f32_REEX(-x);
     const float denominator = 1.0f + exp_neg;
     return ggml_div_lut_f32_REEX(1.0f, denominator);
+#endif
 }
 
 float ggml_silu_lut_mixed_fp16_f32_REEX(float x) {
@@ -71,7 +75,11 @@ float ggml_silu_lut_mixed_fp16_f32_REEX(float x) {
 }
 
 float ggml_tanh_lut_mixed_fp16_f32_REEX(float x) {
+#ifdef GGML_REEX_LUT_SFU_TANH
+    return ggml_reex_sfu_tanhf(x);
+#else
     return 2.0f * ggml_sigmoid_lut_mixed_fp16_f32_REEX(2.0f * x) - 1.0f;
+#endif
 }
 
 #endif /* GGML_USE_REEX */

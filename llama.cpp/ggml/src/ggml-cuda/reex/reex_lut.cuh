@@ -365,9 +365,13 @@ static __device__ __forceinline__ float ggml_cuda_log_lut_mixed_fp16_reex(float 
 }
 
 static __device__ __forceinline__ float ggml_cuda_sigmoid_lut_mixed_fp16_reex(float x) {
+#ifdef GGML_REEX_LUT_SFU_TANH
+    return ggml_reex_sfu_sigmoidf(x);
+#else
     const float exp_neg = ggml_cuda_exp_lut_mixed_fp16_reex(-x);
     const float denominator = ggml_cuda_fadd_rn_ieee_reex(1.0f, exp_neg);
     return ggml_cuda_div_reex(1.0f, denominator);
+#endif
 }
 
 static __device__ __forceinline__ float ggml_cuda_silu_lut_mixed_fp16_reex(float x) {
@@ -375,9 +379,13 @@ static __device__ __forceinline__ float ggml_cuda_silu_lut_mixed_fp16_reex(float
 }
 
 static __device__ __forceinline__ float ggml_cuda_tanh_lut_mixed_fp16_reex(float x) {
+#ifdef GGML_REEX_LUT_SFU_TANH
+    return ggml_reex_sfu_tanhf(x);
+#else
     return ggml_cuda_fadd_rn_ieee_reex(
         ggml_cuda_fmul_rn_ieee_reex(2.0f, ggml_cuda_sigmoid_lut_mixed_fp16_reex(ggml_cuda_fmul_rn_ieee_reex(2.0f, x))),
         -1.0f);
+#endif
 }
 
 static __device__ __forceinline__ float ggml_cuda_exp_for_softmax(float x) {

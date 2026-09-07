@@ -21,6 +21,10 @@ GGML_REEX_SFU_LUT_DECL uint32_t ggml_reex_sfu_sqrt_odd_lut[64][3];
 GGML_REEX_SFU_LUT_DECL uint32_t ggml_reex_sfu_rsqrt_even_lut[64][3];
 GGML_REEX_SFU_LUT_DECL uint32_t ggml_reex_sfu_rsqrt_odd_lut[64][3];
 GGML_REEX_SFU_LUT_DECL uint32_t ggml_reex_sfu_sin_lut[64][3];
+#ifdef GGML_REEX_LUT_SFU_TANH
+GGML_REEX_SFU_LUT_DECL uint32_t ggml_reex_sfu_tanh_near_lut[64][3];
+GGML_REEX_SFU_LUT_DECL uint32_t ggml_reex_sfu_tanh_far_lut[128][3];
+#endif
 #undef GGML_REEX_SFU_LUT_DECL
 #else
 #include "ggml-reex-sfu-lut-data.h"
@@ -40,6 +44,10 @@ enum ggml_reex_sfu_op {
     GGML_REEX_SFU_RSQRT = 4,
     GGML_REEX_SFU_SIN   = 5,
     GGML_REEX_SFU_COS   = 6,
+#ifdef GGML_REEX_LUT_SFU_TANH
+    GGML_REEX_SFU_TANH    = 7,
+    GGML_REEX_SFU_SIGMOID = 8,
+#endif
 };
 
 struct ggml_reex_sfu_params {
@@ -58,6 +66,10 @@ GGML_REEX_SFU_FN ggml_reex_sfu_params ggml_reex_sfu_function_params(ggml_reex_sf
         case GGML_REEX_SFU_RSQRT: return { 6,  1, -1,  1,  0, -1, -1 };
         case GGML_REEX_SFU_SIN:
         case GGML_REEX_SFU_COS:   return { 6,  1,  1, -1,  0,  1,  1 };
+#ifdef GGML_REEX_LUT_SFU_TANH
+        case GGML_REEX_SFU_TANH:
+        case GGML_REEX_SFU_SIGMOID: return { 6,  1,  1, -1,  0,  1,  1 };
+#endif
     }
     return { 6, 1, 1, 1, 1, 1, -1 };
 }
@@ -110,6 +122,21 @@ GGML_REEX_SFU_FN int ggml_reex_sfu_clz64(uint64_t x) {
     return __builtin_clzll(x);
 #endif
 }
+
+#ifdef GGML_REEX_LUT_SFU_TANH
+GGML_REEX_SFU_FN uint32_t ggml_reex_sfu_compose_unit_interval(uint32_t poly_result, uint8_t sign) {
+    if (poly_result == 0u) {
+        return (uint32_t) sign << 31;
+    }
+    if ((poly_result >> 26) & 1u) {
+        return ((uint32_t) sign << 31) | (0x7fu << 23);
+    }
+    const int      lzd = ggml_reex_sfu_clz64((uint64_t) poly_result << 38);
+    const uint8_t  exp_out = (uint8_t) ((126 - lzd) & 0xff);
+    const uint32_t mant_out = ((poly_result << lzd) >> 2) & 0x7fffffu;
+    return ((uint32_t) sign << 31) | ((uint32_t) exp_out << 23) | mant_out;
+}
+#endif
 
 GGML_REEX_SFU_FN uint32_t ggml_reex_sfu_eval_bits(uint32_t input_bits, ggml_reex_sfu_op op) {
     const uint8_t  sign = (uint8_t) ((input_bits >> 31) & 1u);
@@ -201,10 +228,37 @@ GGML_REEX_SFU_FN uint32_t ggml_reex_sfu_eval_bits(uint32_t input_bits, ggml_reex
                 bypass_val = 0x3f800000u;
             }
             break;
+#ifdef GGML_REEX_LUT_SFU_TANH
+        case GGML_REEX_SFU_TANH:
+            if (is_inf || exp >= 130u) {
+                bypass = true;
+                bypass_val = sign ? 0xbf800000u : 0x3f800000u;
+            } else if (exp == 0u) {
+                bypass = true;
+                bypass_val = sign ? 0x80000000u : 0x00000000u;
+            }
+            break;
+        case GGML_REEX_SFU_SIGMOID:
+            if (is_inf || exp >= 131u) {
+                bypass = true;
+                bypass_val = sign ? 0x00000000u : 0x3f800000u;
+            } else if (exp == 0u) {
+                bypass = true;
+                bypass_val = 0x3f000000u;
+            }
+            break;
+#endif
     }
     if (bypass) {
         return bypass_val;
     }
+
+#ifdef GGML_REEX_LUT_SFU_TANH
+    uint8_t rr_exp = exp;
+    if (op == GGML_REEX_SFU_SIGMOID && rr_exp >= 1u) {
+        rr_exp = (uint8_t) (rr_exp - 1u);
+    }
+#endif
 
     const uint32_t sig = (1u << 23) | mant;
     const int8_t exp_signed = (int8_t) (exp - 127);
@@ -305,6 +359,27 @@ GGML_REEX_SFU_FN uint32_t ggml_reex_sfu_eval_bits(uint32_t input_bits, ggml_reex
                     break;
             }
             break;
+#ifdef GGML_REEX_LUT_SFU_TANH
+        case GGML_REEX_SFU_TANH:
+        case GGML_REEX_SFU_SIGMOID:
+            out_sign = sign;
+            out_exp = 0;
+            if (rr_exp < 126u) {
+                const int shift_2z = (int) rr_exp - 126;
+                uint32_t u = 0;
+                if (shift_2z >= -23) {
+                    u = sig >> (-shift_2z);
+                }
+                index = (uint8_t) ((u >> 17) & 0x3fu);
+                xl = u & 0x1ffffu;
+            } else {
+                const uint8_t oct = (uint8_t) (rr_exp - 126u);
+                const uint8_t seg = (uint8_t) ((mant >> 18) & 0x1fu);
+                index = (uint8_t) (0x80u | ((oct << 5) | seg));
+                xl = (mant >> 1) & 0x1ffffu;
+            }
+            break;
+#endif
     }
 
     // Index __constant__ tables directly. Taking a pointer into constant
@@ -359,6 +434,21 @@ GGML_REEX_SFU_FN uint32_t ggml_reex_sfu_eval_bits(uint32_t input_bits, ggml_reex
             c1u = ggml_reex_sfu_sin_lut[lut_index][1];
             c2u = ggml_reex_sfu_sin_lut[lut_index][2];
             break;
+#ifdef GGML_REEX_LUT_SFU_TANH
+        case GGML_REEX_SFU_TANH:
+        case GGML_REEX_SFU_SIGMOID:
+            if (index & 0x80u) {
+                const uint8_t far_index = (uint8_t) (index & 0x7fu);
+                c0u = ggml_reex_sfu_tanh_far_lut[far_index][0];
+                c1u = ggml_reex_sfu_tanh_far_lut[far_index][1];
+                c2u = ggml_reex_sfu_tanh_far_lut[far_index][2];
+            } else {
+                c0u = ggml_reex_sfu_tanh_near_lut[lut_index][0];
+                c1u = ggml_reex_sfu_tanh_near_lut[lut_index][1];
+                c2u = ggml_reex_sfu_tanh_near_lut[lut_index][2];
+            }
+            break;
+#endif
     }
 
     const ggml_reex_sfu_params params = ggml_reex_sfu_function_params(op);
@@ -427,6 +517,19 @@ GGML_REEX_SFU_FN uint32_t ggml_reex_sfu_eval_bits(uint32_t input_bits, ggml_reex
                 const uint32_t mant_out = ((poly_result << lzd) >> 2) & 0x7fffffu;
                 return ((uint32_t) out_sign << 31) | ((uint32_t) exp_out << 23) | mant_out;
             }
+#ifdef GGML_REEX_LUT_SFU_TANH
+        case GGML_REEX_SFU_TANH:
+            return ggml_reex_sfu_compose_unit_interval(poly_result, out_sign);
+        case GGML_REEX_SFU_SIGMOID: {
+            const uint32_t one = 1u << 26;
+            uint32_t p = ((poly_result >> 26) & 1u) ? one : poly_result;
+            if (p > one) {
+                p = one;
+            }
+            const uint32_t y = out_sign ? ((one - p) >> 1) : ((one + p) >> 1);
+            return ggml_reex_sfu_compose_unit_interval(y, 0);
+        }
+#endif
     }
     return 0x7fffffffu;
 }
@@ -474,5 +577,15 @@ GGML_REEX_SFU_FN float ggml_reex_sfu_cosf(float x) {
     const float inv_pi_2 = 0.636619772367581382256f;
     return ggml_reex_sfu_eval(x * inv_pi_2, GGML_REEX_SFU_COS);
 }
+
+#ifdef GGML_REEX_LUT_SFU_TANH
+GGML_REEX_SFU_FN float ggml_reex_sfu_tanhf(float x) {
+    return ggml_reex_sfu_eval(x, GGML_REEX_SFU_TANH);
+}
+
+GGML_REEX_SFU_FN float ggml_reex_sfu_sigmoidf(float x) {
+    return ggml_reex_sfu_eval(x, GGML_REEX_SFU_SIGMOID);
+}
+#endif
 
 #undef GGML_REEX_SFU_FN

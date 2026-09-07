@@ -43,6 +43,10 @@ void ggml_cuda_init_trigonometric_lut_REEX(int device_id) {
     GGML_CUDA_REEX_COPY_SFU_TABLE(rsqrt_even);
     GGML_CUDA_REEX_COPY_SFU_TABLE(rsqrt_odd);
     GGML_CUDA_REEX_COPY_SFU_TABLE(sin);
+#ifdef GGML_REEX_LUT_SFU_TANH
+    GGML_CUDA_REEX_COPY_SFU_TABLE(tanh_near);
+    GGML_CUDA_REEX_COPY_SFU_TABLE(tanh_far);
+#endif
 #endif
 #ifndef GGML_REEX_LUT_SFU
 #ifndef GGML_REEX_SIN_COS_NO_LUT

@@ -176,6 +176,10 @@ option(GGML_REEX_LUT_SFU "ggml: use Program/sfu fixed-point quadratic LUT (exp2/
 if (GGML_REEX_LUT_SFU AND NOT GGML_USE_REEX)
     message(FATAL_ERROR "GGML_REEX_LUT_SFU requires GGML_USE_REEX=ON")
 endif()
+option(GGML_REEX_LUT_SFU_TANH "ggml: DSP SFU dedicated tanh LUT for tanh/sigmoid/silu (near[0,0.5)+far[0.5,8)); requires GGML_REEX_LUT_SFU" OFF)
+if (GGML_REEX_LUT_SFU_TANH AND NOT GGML_REEX_LUT_SFU)
+    message(FATAL_ERROR "GGML_REEX_LUT_SFU_TANH requires GGML_REEX_LUT_SFU=ON")
+endif()
 # === REEX BEGIN: 配置 DSP SFU 高精度除法 ===
 option(GGML_REEX_DIV_HIGH_PRECISION "ggml: correctly-rounded FP32 division from DSP SFU reciprocal + NR1 + exact neighbor select" OFF)
 if (GGML_REEX_DIV_HIGH_PRECISION AND NOT GGML_USE_REEX)
