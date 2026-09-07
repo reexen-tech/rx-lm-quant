@@ -1,4 +1,4 @@
-"""Duck-typed access to the supported Qwen text towers."""
+"""Duck-typed access to supported text towers for GPTQ."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from llm_quant.adapters import resolve_model_adapter
 
 
 @dataclass(frozen=True)
-class QwenGPTQAdapter:
+class GPTQAdapter:
     """The text-only pieces needed by layer-sequential GPTQ."""
 
     model: nn.Module
@@ -46,15 +46,23 @@ class QwenGPTQAdapter:
         return changed
 
 
-def get_model_adapter(model: nn.Module) -> QwenGPTQAdapter:
+QwenGPTQAdapter = GPTQAdapter
+
+
+_SUPPORTED_FAMILIES = frozenset(
+    {"qwen2", "qwen3", "qwen3_5", "qwen3_5_moe", "kimi_linear"}
+)
+
+
+def get_model_adapter(model: nn.Module) -> GPTQAdapter:
     """Build the GPTQ view from the shared model topology adapter."""
 
     topology = resolve_model_adapter(model)
-    if topology.model_family not in {"qwen2", "qwen3", "qwen3_5", "qwen3_5_moe"}:
+    if topology.model_family not in _SUPPORTED_FAMILIES:
         raise NotImplementedError(
             f"unsupported GPTQ model: {type(model).__name__}"
         )
-    return QwenGPTQAdapter(
+    return GPTQAdapter(
         model=model,
         text_model=topology.text_model(model),
         text_config=topology.text_config(model=model),

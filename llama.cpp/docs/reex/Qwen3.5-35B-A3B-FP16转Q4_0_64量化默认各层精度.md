@@ -78,14 +78,15 @@ GGUF 中层号从 0 开始。模型包含 40 层，其中有 30 个 SSM/Gated-De
 | `ssm_beta.weight` | F16 | Q4_0_64 | 量化 |
 | `ssm_out.weight` | F16 | Q4_0_64 | 量化 |
 | `ssm_a` | F32 | F32 | 不变 |
-| `ssm_conv1d.weight` | F32 | F32 | 不变 |
+| `ssm_conv1d.weight` | F32 | Q8_0_64 | 沿 channel 维打包 `{C, d_conv}` |
 | `ssm_dt.bias` | F32 | F32 | 不变 |
 | `ssm_norm.weight` | F32 | F32 | 不变 |
 
 将这 9 个 SSM 特有张量与每层共有的 10 个张量相加，每个 SSM 层共有 19 个张量：
 
 - 11 个张量由 F16 转换为 `Q4_0_64`。
-- 8 个张量保持 F32。
+- 1 个张量（`ssm_conv1d.weight`）转换为 `Q8_0_64`。
+- 7 个张量保持 F32。
 
 ## 6. 全注意力层特有部分
 
