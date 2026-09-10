@@ -1,4 +1,4 @@
-"""Minimal self-checks for rx_lm_quant. Run: ``python -m rx_lm_quant.tests``"""
+"""Minimal self-checks for quant_pipeline. Run: ``python -m quant_pipeline.tests``"""
 
 from __future__ import annotations
 
@@ -12,22 +12,22 @@ from typing import Dict
 _here = Path(__file__).resolve().parent
 sys.path.insert(0, str(_here.parent))
 
-import rx_lm_quant.paths as paths_mod
-from rx_lm_quant import LLMQuantPipeline
-from rx_lm_quant.schema import (
+import quant_pipeline.paths as paths_mod
+from quant_pipeline import LLMQuantPipeline
+from quant_pipeline.schema import (
     ConfigError,
     LEGACY_SCHEMA_VERSION,
     SCHEMA_VERSION,
     resolve_config,
     _deep_merge,
 )
-from rx_lm_quant.cli import (
+from quant_pipeline.cli import (
     build_hw_export_cmd,
     build_imatrix_cmd,
     build_perplexity_cmd,
     build_quantize_cmd,
 )
-from rx_lm_quant.schema import hw_export_output_gguf, quantized_path
+from quant_pipeline.schema import hw_export_output_gguf, quantized_path
 
 _FAKE_BIN = None
 

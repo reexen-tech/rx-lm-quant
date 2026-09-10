@@ -1,4 +1,4 @@
-# rx_lm_quant 运行时（编排层只用标准库；HF→GGUF 需要下列包）
+# quant_pipeline 运行时（编排层只用标准库；HF→GGUF 需要下列包）
 tqdm>=4.66
 PyYAML>=6.0
 sentencepiece>=0.2.0

@@ -1,4 +1,4 @@
-# rx_lm_quant
+# quant_pipeline
 
 JSON 驱动的大模型量化流水线。一份配置串起 `llama-imatrix` → `llama-quantize` → `llama-perplexity` → 可选 `reex-hw-convert`，并写出带指纹的 manifest 与 Markdown 报告。
 
@@ -9,7 +9,7 @@ JSON 驱动的大模型量化流水线。一份配置串起 `llama-imatrix` → 
 ```bash
 rx-lm-quant --dry-run examples/config/llm_quant.json
 rx-lm-quant examples/config/llm_quant.json
-python -m rx_lm_quant examples/config/llm_quant.json
+python -m quant_pipeline examples/config/llm_quant.json
 python examples/llm_quick_start.py examples/config/llm_quant.json --dry-run
 ```
 

@@ -1,4 +1,4 @@
-"""rx_lm_quant: JSON-driven LLM quantization for rx-lm-quant."""
+"""quant_pipeline: JSON-driven LLM quantization pipeline for rx-lm-quant."""
 
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path

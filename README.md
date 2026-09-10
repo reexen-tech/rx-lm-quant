@@ -1,6 +1,6 @@
 # rx-lm-quant
 
-大模型量化仓库：JSON 驱动的 `rx_lm_quant` 流水线 + 内嵌 REEX 定制 `llama.cpp`。
+大模型量化仓库：JSON 驱动的 `quant_pipeline` 流水线 + 内嵌 REEX 定制 `llama.cpp`。
 
 ## 核心能力
 
@@ -19,7 +19,7 @@
 
 ## 主要目录
 
-- `rx_lm_quant/`：JSON 驱动的大模型量化流水线和 CLI
+- `quant_pipeline/`：JSON 驱动的大模型量化流水线和 CLI
 - `llama.cpp/`：GGUF 转换、量化和硬件导出工具
 - `examples/`：客户示例与配置
 - `docker/`：CUDA 12.8 与 CPU 多阶段镜像
@@ -35,7 +35,7 @@ RX_LM_QUANT_ENABLE_CUDA=1 RX_LM_QUANT_CUDA_VERSION=12.8 ./scripts/package_native
 ```
 
 开发态二进制默认落在 `llama.cpp/build_release/`，也可自行 cmake 到 `llama.cpp/build_cuda/`。
-`rx_lm_quant` 会按 `$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` → `llama.cpp/build_cuda|build_cpu` 查找工具。
+`quant_pipeline` 会按 `$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` → `llama.cpp/build_cuda|build_cpu` 查找工具。
 
 仅构建 Python 包：
 
@@ -47,6 +47,7 @@ pip install -e .
 
 ```bash
 rx-lm-quant --dry-run examples/config/llm_quant.json
+python -m quant_pipeline --dry-run examples/config/llm_quant.json
 python examples/llm_quick_start.py examples/config/llm_quant.json --dry-run
 ```
 

@@ -25,7 +25,7 @@ classifiers = [
 dynamic = ["version", "dependencies"]
 
 [project.scripts]
-rx-lm-quant = "rx_lm_quant.pipeline:_cli"
+rx-lm-quant = "quant_pipeline.pipeline:_cli"
 
 [tool.setuptools]
 include-package-data = true
@@ -37,9 +37,9 @@ dependencies = { file = ["requirements.txt"] }
 
 [tool.setuptools.packages.find]
 include = [
-    "rx_lm_quant",
-    "rx_lm_quant.*",
+    "quant_pipeline",
+    "quant_pipeline.*",
 ]
 
 [tool.setuptools.package-data]
-rx_lm_quant = ["*.md"]
+quant_pipeline = ["*.md"]
