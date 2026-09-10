@@ -23,15 +23,15 @@ fi
 log "rx-lm-quant --help"
 docker run --rm "${IMAGE}" rx-lm-quant --help
 
-log "torch + rx_lm_quant imports"
+log "torch + quant_pipeline imports"
 docker run --rm "${IMAGE}" python3 -c "
 import torch
-import rx_lm_quant
+import quant_pipeline
 import gguf
 import transformers
-assert rx_lm_quant.__version__ == '${VERSION}', (rx_lm_quant.__version__, '${VERSION}')
+assert quant_pipeline.__version__ == '${VERSION}', (quant_pipeline.__version__, '${VERSION}')
 print('torch', torch.__version__, 'cuda', torch.cuda.is_available())
-print('rx_lm_quant', rx_lm_quant.__version__)
+print('quant_pipeline', quant_pipeline.__version__)
 "
 
 log "llm_quick_start.py import with host UID"

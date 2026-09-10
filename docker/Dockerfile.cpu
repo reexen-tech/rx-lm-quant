@@ -50,7 +50,7 @@ RUN --mount=type=cache,id=rx-lm-quant-pip-cpu,target=/root/.cache/pip,sharing=lo
     ./scripts/build_wheel.sh
 
 # ---------------------------------------------------------------------------
-# Runtime: CPU PyTorch + rx_lm_quant wheel + llama.cpp CPU natives.
+# Runtime: CPU PyTorch + rx-lm-quant wheel + llama.cpp CPU natives.
 # ---------------------------------------------------------------------------
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
 

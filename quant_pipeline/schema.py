@@ -1,4 +1,4 @@
-"""JSON schema, defaults and validation for rx_lm_quant configs.
+"""JSON schema, defaults and validation for quant_pipeline configs.
 
 User-facing config (v2) is minimal::
 
@@ -144,7 +144,7 @@ DEFAULT_CONFIG = _pipeline_defaults()
 
 
 class ConfigError(ValueError):
-    """Raised when an rx_lm_quant config is invalid."""
+    """Raised when a quant_pipeline config is invalid."""
 
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:

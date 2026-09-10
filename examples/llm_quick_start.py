@@ -2,7 +2,7 @@
 
 This script is a thin orchestrator:
 
-    1. import ``rx_lm_quant``
+    1. import ``quant_pipeline``
     2. point at a JSON config
     3. one call kicks off the whole pipeline
 
@@ -24,10 +24,10 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
-# examples/ -> repo root (contains the rx_lm_quant package)
+# examples/ -> repo root (contains the quant_pipeline package)
 sys.path.insert(0, str(HERE.parent))
 
-from rx_lm_quant import LLMQuantPipeline  # noqa: E402
+from quant_pipeline import LLMQuantPipeline  # noqa: E402
 
 
 def main() -> None:
