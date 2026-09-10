@@ -17,7 +17,7 @@
 ## 官方等价与开关
 
 - 关闭全部 REEX 开关时，行为与目标官方 SHA 等价；内部行为必须受开关隔离。
-- 保持 `GGML_USE_REEX_Q64` 默认 ON。「官方等价」门禁必须显式关掉它以及所有其他 REEX/TurboQuant 开关。普通默认构建 ≠ 官方构建。
+- 保持产品默认 ON：`GGML_USE_REEX_Q64`、`GGML_USE_REEX`、`GGML_REEX_LUT_SFU`、`GGML_REEX_BF16_PIPELINE`、`GGML_REEX_GDN_STEP_BF16`、`GGML_REEX_BF16_SCALE`、`REEX_SAGE_A8W8`。「官方等价」门禁必须显式关掉它们以及所有其他 REEX/TurboQuant 开关。普通默认构建 ≠ 官方构建。
 - REEX 开启时保留内部功能意图和既有质量门限；允许按新官方架构重写并重新建立数值基线，不强行保留旧实现或逐 bit 输出。
 - FATTN、MMQ、KV cache 等高风险区域以新版官方架构为底，REEX 抽成适配层和薄钩子；删除旧 WMMA/MMQ/KV 双轨。
 - 16/31/63 段 LUT 都是正式支持能力；同步时修订任何「production 只允许 16 段」的文档或编译限制。
