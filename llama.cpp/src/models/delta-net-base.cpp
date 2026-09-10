@@ -530,6 +530,14 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state(
 
     const size_t row_size  = ggml_row_size(conv_states_all->type, row_count);
 
+    // Destination slots are 2D { (d_conv-1)*C, n_seqs }. The rolling window
+    // view is {d_conv-1, C, n_seqs}; flatten before cpy so F32→BF16 (and any
+    // leftover quantized type) sees a contiguous row.
+    auto copy_conv_state = [&](ggml_tensor * src_view, ggml_tensor * dst_view) {
+        src_view = ggml_reshape_2d(ctx0, ggml_cont(ctx0, src_view), row_count, n_seqs);
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, src_view, dst_view));
+    };
+
     if (cparams.n_rs_seq == 0) {
         const int64_t s_idx  = conv_input->ne[0] - conv_states->ne[0];
         const int64_t s_slot = 0;
@@ -547,7 +555,7 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state(
                     (s_slot * mem_size + kv_head) * row_size);
         cb(conv_state_update, "conv_state_update", il);
 
-        ggml_build_forward_expand(gf, ggml_cpy(ctx0, conv_state_last, conv_state_update));
+        copy_conv_state(conv_state_last, conv_state_update);
     } else {
         // [TAG_RECURRENT_ROLLBACK_SPLITS]
         // this logic assumes that the last (n_rs_seq + 1) tokens of a sequence in a batch are inside
@@ -571,7 +579,7 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state(
                         conv_states_all->nb[1],
                         (s_slot * mem_size + kv_head) * row_size);
 
-            ggml_build_forward_expand(gf, ggml_cpy(ctx0, conv_state_last, conv_state_update));
+            copy_conv_state(conv_state_last, conv_state_update);
         }
     }
 

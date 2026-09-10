@@ -6,15 +6,13 @@
 
 ```bash
 # 1) 编译(先做)
+# 产品默认已开：Q64、DSP SFU LUT、BF16 pipeline/GDN/scale、Sage A8W8。
 # CPU
 cd /path/to/llama.cpp
-cmake -B build_cpu -DGGML_USE_REEX_Q64=ON
+cmake -B build_cpu
 cmake --build build_cpu --config Release -j
-# GPU(Q64 + 多项式 LUT) — 默认 F32 层间激活(与 BF16 总线互斥,见下)
-# GGML_USE_REEX=ON 才开 LUT; 默认多项式表、16 段。DSP SFU 见本节末「LUT / DSP SFU」。
-cmake -B build_cuda -DGGML_CUDA=ON \
-  -DGGML_USE_REEX_Q64=ON \
-  -DGGML_USE_REEX=ON
+# GPU
+cmake -B build_cuda -DGGML_CUDA=ON
 cmake --build build_cuda --config Release -j
 
 
@@ -28,8 +26,8 @@ cmake --build build_cuda --config Release -j
 
 ### LUT / DSP SFU（编译期，换表必须重编）
 
-LUT 与 Q64 正交：Q64 默认 ON；LUT 总开关 `GGML_USE_REEX` 默认 OFF。
-开 LUT 后二选一：**多项式表**（默认）或 **DSP SFU 定点表**（`GGML_REEX_LUT_SFU`）。
+LUT 与 Q64 正交：Q64 默认 ON；LUT 总开关 `GGML_USE_REEX` 默认 ON，LUT 形态默认 **DSP SFU**（`GGML_REEX_LUT_SFU=ON`）。
+要多项式表时显式 `-DGGML_REEX_LUT_SFU=OFF`。
 同一 binary 不能两种并存；SFU 开了之后段数 / 二次拟合 / FP32 输出宏都不起作用。
 接缝与实现见 [OUR_CHANGES.md](OUR_CHANGES.md)「LUT 激活近似」「DSP SFU LUT」「DSP SFU 专用 tanh LUT」。专用 tanh 表的 cmake 用法也写在那一节。
 
@@ -58,15 +56,11 @@ cmake -B build_sfu_tanh -DGGML_CUDA=ON \
   -DGGML_REEX_LUT_SFU=ON \
   -DGGML_REEX_LUT_SFU_TANH=ON
 
-# fullstack：SFU LUT + BF16 pipeline/GDN/scale + SAGE + Q64
-cmake -B build_all -DGGML_CUDA=ON \
-  -DGGML_USE_REEX=ON \
-  -DGGML_REEX_LUT_SFU=ON \
-  -DGGML_REEX_BF16_PIPELINE=ON \
-  -DGGML_REEX_GDN_STEP_BF16=ON \
-  -DGGML_REEX_BF16_SCALE=ON \
-  -DREEX_SAGE_A8W8=ON \
-  -DGGML_USE_REEX_Q64=ON
+# fullstack（与产品默认相同，可省略下列 -D）：
+#   GGML_USE_REEX / GGML_REEX_LUT_SFU / GGML_REEX_BF16_PIPELINE /
+#   GGML_REEX_GDN_STEP_BF16 / GGML_REEX_BF16_SCALE / REEX_SAGE_A8W8 /
+#   GGML_USE_REEX_Q64 均默认 ON
+cmake -B build_all -DGGML_CUDA=ON
 cmake --build build_all --config Release -j
 
 # 可选：LUT 核心输出保持 FP32（仅多项式路径）
@@ -156,14 +150,14 @@ REEX_Q64_PSUM_BITS=8 \
 
 ## 要点
 
-- **`GGML_USE_REEX` / `GGML_REEX_LUT_SFU` / `GGML_REEX_LUT_SFU_TANH`**: LUT 编译期开关，见上面「LUT / DSP SFU」。默认关 LUT。只开 SFU、不开 `GGML_USE_REEX` 会 cmake 报错。`GGML_REEX_LUT_SFU_TANH` 要求已开 SFU；打开后 tanh/sigmoid/silu 改走 0–8 分段 tanh 表，不再用 exp+rcp 组合。
-- **`GGML_REEX_BF16_PIPELINE`**: 默认 **OFF**; 开启后编译独立二进制(建议 `build_cuda_bf16`)。关闭时图/CUDA 走原 F32 路径,无 BF16 cast 节点;开启时在 Qwen3.5（`qwen35` dense / `qwen35moe` MoE）每一步计算后插入 F32→BF16→F32 roundtrip（与 `GGML_REEX_GDN_STEP_BF16` 同一数值边界），并编译对应 CUDA kernel。
-- **`GGML_REEX_GDN_STEP_BF16`**: 默认 **OFF**。开启后 Qwen GDN（Qwen3-Next / 3.5 / 3.5-MoE）的 **canonical SSM state 存 BF16**，**conv recurrent `type_r` 为 `Q8_0`**（`n_embd_r` 须整除 32；`get_rows` 读出 F32，写回 `ggml_cpy` F32→Q8_0）。Prefill chunk-local GEMM 的 **W 端（K/V tile）在线动态 `Q8_0`（INT8 + per-32 scale）**，**Q/P 保持 BF16**；当前无原生 Q8×BF16 kernel，Q8 tile 反量化后再走 **BF16×BF16**（`reex_gdn_mul_mat_w8bf16`）。CUDA 上 `reex_gdn_mul_mat` / `w8bf16` 的 MAC 与 `GGML_REEX_BF16_FMA` 相同：packed `__hfma2`（`HFMA2.BF16_V2`），dst 仍 F32；kernel 在 `reex/reex_gdn_bf16_mm.cu`，支持 batched `ne[2]/ne[3]`。命中失败时回退 cuBLAS BF16×BF16。decay/`add`/`solve_tri` 仍用 F32 工作副本（CUDA elementwise 无 BF16）。`get_rows` 从 BF16 state cache 读出为 F32，写回 `ggml_cpy` F32→BF16。仍保留算子边界 F32→BF16→F32 roundtrip。可与 `GGML_REEX_BF16_PIPELINE` 独立或同时开启。Qwen GDN `ssm_conv1d.weight` 在量化 GGUF 中为 **`Q8_0_64`**（沿 channel 维 `{C, d_conv}`）；图里 `ggml_cast`+转置回 F32 `{d_conv, C}` 再进 `ggml_ssm_conv`。
+- **`GGML_USE_REEX` / `GGML_REEX_LUT_SFU` / `GGML_REEX_LUT_SFU_TANH`**: LUT 编译期开关，见上面「LUT / DSP SFU」。`GGML_USE_REEX` 与 `GGML_REEX_LUT_SFU` 默认 **ON**（产品默认走 DSP SFU LUT）。`GGML_REEX_LUT_SFU_TANH` 默认 **OFF**，要求已开 SFU；打开后 tanh/sigmoid/silu 改走 0–8 分段 tanh 表，不再用 exp+rcp 组合。只开 SFU、不开 `GGML_USE_REEX` 会 cmake 报错。
+- **`GGML_REEX_BF16_PIPELINE`**: 默认 **ON**。关闭时图/CUDA 走原 F32 路径,无 BF16 cast 节点;开启时在 Qwen3.5（`qwen35` dense / `qwen35moe` MoE）每一步计算后插入 F32→BF16→F32 roundtrip（与 `GGML_REEX_GDN_STEP_BF16` 同一数值边界），并编译对应 CUDA kernel。对照 F32 路径用 `-DGGML_REEX_BF16_PIPELINE=OFF`。
+- **`GGML_REEX_GDN_STEP_BF16`**: 默认 **ON**。开启后 Qwen GDN（Qwen3-Next / 3.5 / 3.5-MoE）的 **canonical SSM state 和 conv cache `type_r` 都存 BF16**（`get_rows` 读出 F32，写回 `ggml_cpy` F32→BF16）。卷积乘加时再对当前 4 拍窗口在线量化为 INT16。Prefill chunk-local GEMM 的 **W 端（K/V tile）在线动态 `Q8_0`（INT8 + per-32 scale）**，**Q/P 保持 BF16**；当前无原生 Q8×BF16 kernel，Q8 tile 反量化后再走 **BF16×BF16**（`reex_gdn_mul_mat_w8bf16`）。CUDA 上 `reex_gdn_mul_mat` / `w8bf16` 的 MAC 与 `GGML_REEX_BF16_FMA` 相同：packed `__hfma2`（`HFMA2.BF16_V2`），dst 仍 F32；kernel 在 `reex/reex_gdn_bf16_mm.cu`，支持 batched `ne[2]/ne[3]`。命中失败时回退 cuBLAS BF16×BF16。decay/`add`/`solve_tri` 仍用 F32 工作副本（CUDA elementwise 无 BF16）。`get_rows` 从 BF16 state cache 读出为 F32，写回 `ggml_cpy` F32→BF16。仍保留算子边界 F32→BF16→F32 roundtrip。可与 `GGML_REEX_BF16_PIPELINE` 独立或同时开启。Qwen GDN `ssm_conv1d.weight` 在量化 GGUF 中为 **`Q8_0_64`**（沿 channel 维 `{C, d_conv}`）；图里 `ggml_cast`+转置回 F32 `{d_conv, C}` 再进 `ggml_ssm_conv`。
 - **`GGML_REEX_GDN_STATE_QUANT`**: 取值为 `OFF` 或 `Q8_0_64`。`Q8_0_64` 在每 token 的 F32 state update 后，沿每个 state column 的连续 64 个元素执行带 FP16/BF16 scale（由 `GGML_REEX_BF16_SCALE` 控制）的 Fake Quant roundtrip；量化 state 立即参与当前 token 输出并写回 cache。state 仍以 F32 tensor 存储，未 pack，也未使用整数 GEMV。`Q4_0_64` 取值已删除。
 - **`GGML_REEX_LINEAR_ATTN_FIXED_SIM`**: 默认 **OFF**；仅覆盖 CUDA 上 Qwen3.5 dense/MoE 的 Linear Attention。投影、SSM Conv、L2/RMSNorm reduction 和 fused GDN 在每个 MAC 边界执行 INT16×INT8/Q4/Q8 数值仿真，数据仍保存在 F32 tensor 中，目的为先验证定点边界的精度，不代表已使用最终整数 CUDA 指令或 bit-exact accumulator。该开关要求同时启用 `GGML_CUDA=ON` 和 `GGML_REEX_BF16_SCALE=ON`，否则 CMake 直接报错；non-fused GDN 不在本阶段范围内。原生量化投影/Conv 仅接受对称 `Q4_0_64`、`Q8_0_64`；其他 quantized GGUF 类型会被显式拒绝。
-- **`GGML_REEX_BF16_SCALE`**: 控制 Legacy Q64 权重、CUDA MMVQ 激活 staging 的 `d/s`，以及 Linear Attention fixed-sim 的 16-bit scale 解释。关闭时激活 staging 保持官方 `block_q8_1` 的 FP16 位模式；开启时 `d/s` 均经过 BF16 RNE，两个 32 元素 block 继续共享一个 64 元素 `d`。fixed-sim 必须为 **ON**。切换该选项会改变 Legacy Q64 权重 scale 的解释，GGUF 必须与构建配置匹配。
+- **`GGML_REEX_BF16_SCALE`**: 默认 **ON**。控制 Legacy Q64 权重、CUDA MMVQ 激活 staging 的 `d/s`，以及 Linear Attention fixed-sim 的 16-bit scale 解释。关闭时激活 staging 保持官方 `block_q8_1` 的 FP16 位模式；开启时 `d/s` 均经过 BF16 RNE，两个 32 元素 block 继续共享一个 64 元素 `d`。fixed-sim 必须为 **ON**。切换该选项会改变 Legacy Q64 权重 scale 的解释，GGUF 必须与构建配置匹配。
 - **`GGML_REEX_LINEAR_ATTN_FIXED_SIM`**: 默认 **OFF**；仅覆盖 CUDA 上 Qwen3.5 dense/MoE 的 Linear Attention。**不覆盖** `in_proj_qkv` / `in_proj_z` / gate/decay / `out_proj`（这些投影始终走 Q64 `build_lora_mm`，即 W4/W8 × 动态 A8）。SSM Conv、L2/RMSNorm reduction 和 fused GDN 在每个 MAC 边界执行 INT16×INT8/Q4/Q8 数值仿真，数据仍保存在 F32 tensor 中，目的为先验证定点边界的精度，不代表已使用最终整数 CUDA 指令或 bit-exact accumulator。该开关要求同时启用 `GGML_CUDA=ON` 和 `GGML_REEX_BF16_SCALE=ON`，否则 CMake 直接报错；non-fused GDN 不在本阶段范围内。原生量化 Conv 仅接受对称 `Q4_0_64`、`Q8_0_64`；其他 quantized GGUF 类型会被显式拒绝。
-- **`GGML_REEX_BF16_SCALE`**: 控制 Legacy Q64 以及 Linear Attention fixed-sim 的 16-bit scale 解释。fixed-sim 必须为 **ON**，scale 经过 BF16 RNE roundtrip。切换该选项会改变 Legacy Q64 scale 的解释，GGUF 必须与构建配置匹配。
+- **`GGML_REEX_BF16_SCALE`**: 默认 **ON**。控制 Legacy Q64 以及 Linear Attention fixed-sim 的 16-bit scale 解释。fixed-sim 必须为 **ON**，scale 经过 BF16 RNE roundtrip。切换该选项会改变 Legacy Q64 scale 的解释，GGUF 必须与构建配置匹配。
 - `-ngl 99` 走 GPU,`-ngl 0` 走 CPU,二者数值对齐(截断也对齐)。
 - `B` 粒度统一为 **64 元素 Psum**;只截断整数 Psum,min 修正项不截断。
 - 截断对所有类型、CPU 与 GPU(decode + prefill)同时生效;改 `B` 无需重新量化或重编译。

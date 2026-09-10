@@ -2343,14 +2343,12 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
 #else
                     const ggml_type recr_s = GGML_TYPE_F32;
 #endif
-                    // Conv cache slots are Q8_0 for Qwen GDN (CUDA cpy F32↔Q8_0).
-                    // n_embd_r = (d_conv-1)*C must be divisible by Q8_0 block 32.
-                    ggml_type recr_r = recr_s;
-                    if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE) {
-                        if (hparams.n_embd_r() % ggml_blck_size(GGML_TYPE_Q8_0) == 0) {
-                            recr_r = GGML_TYPE_Q8_0;
-                        }
-                    }
+                    // Conv cache holds the last (d_conv-1) projection taps.
+                    // Same dtype as canonical GDN state (BF16 when GDN_STEP_BF16).
+                    // Do not pack Q8_0: projection is already BF16-truncated, and
+                    // conv online INT16 uses a per-window scale that cannot be
+                    // reused across decode steps.
+                    const ggml_type recr_r = recr_s;
                     if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
                         // Use hybrid-iswa for hybrid models with SWA
                         res = new llama_memory_hybrid_iswa(

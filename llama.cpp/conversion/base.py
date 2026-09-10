@@ -756,6 +756,11 @@ class ModelBase:
     def _reex_pack_ssm_conv1d_q8(self, data: np.ndarray) -> tuple[np.ndarray, gguf.GGMLQuantizationType]:
         # HF/numpy after squeeze is (C, d_conv); ggml F32 stores {d_conv, C}.
         # Q8_0_64 quantizes along ne[0], so transpose to numpy (d_conv, C) → ggml {C, d_conv}.
+        # Must to_eager first: np.ascontiguousarray on a LazyNumpyTensor meta view
+        # (0-stride zeros) materializes an all-zero weight and silently packs Q8 zeros.
+        if isinstance(data, gguf.LazyNumpyTensor):
+            data = gguf.LazyNumpyTensor.to_eager(data)
+        data = np.squeeze(np.asarray(data))
         if data.ndim != 2:
             raise ValueError(f"ssm_conv1d expected 2D (channels, d_conv), got shape {tuple(data.shape)}")
         channels, _d_conv = data.shape
@@ -766,6 +771,11 @@ class ModelBase:
         else:
             raise ValueError(
                 f"ssm_conv1d channels {channels} not divisible by 32, cannot pack Q8"
+            )
+        if not np.any(data):
+            raise ValueError(
+                "ssm_conv1d is all zeros after load; refusing to pack Q8 "
+                "(lazy tensor was probably materialized from its meta view)"
             )
         packed = np.ascontiguousarray(np.transpose(data))
         return packed, qtype
@@ -1220,8 +1230,19 @@ class ModelBase:
                 # === REEX_VISION_QUANT END ===
 
                 try:
+                    # === REEX BEGIN: Qwen GDN conv Q8_0_64 uses BF16 scales (GGML_REEX_BF16_SCALE) ===
+                    # Default Python Q8_0_64 keeps historical FP16 scales; runtime dequant
+                    # of leftover conv must match GPTQ sidecar / build_all (BF16).
+                    if (
+                        data_qtype == gguf.GGMLQuantizationType.Q8_0_64
+                        and self.match_model_tensor_name(
+                            new_name, gguf.MODEL_TENSOR.SSM_CONV1D, bid
+                        )
+                    ):
+                        data = gguf.quants.quantize_q8_0_64_bf16(data)
+                    # === REEX END ===
                     # === REEX_VISION_QUANT BEGIN: use BF16 scales for strict RTN Q8_0_64 ===
-                    if self.vision_w8a8_bf16 and data_qtype == gguf.GGMLQuantizationType.Q8_0_64:
+                    elif self.vision_w8a8_bf16 and data_qtype == gguf.GGMLQuantizationType.Q8_0_64:
                         data = gguf.quants.quantize_q8_0_64_bf16(data)
                     else:
                         data = gguf.quants.quantize(data, data_qtype)
