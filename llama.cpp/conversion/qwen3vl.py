@@ -15,12 +15,17 @@ from .base import MmprojModel, ModelBase, gguf, logger
 from .qwen import Qwen3Model, Qwen3MoeModel
 from .qwenvl import Qwen25AudioModel
 
-
 @ModelBase.register("Qwen3VLForConditionalGeneration", "Qwen3VLMoeForConditionalGeneration", "Qwen3_5ForConditionalGeneration", "Qwen3_5MoeForConditionalGeneration")
 class Qwen3VLVisionModel(MmprojModel):
+    supports_vision_quant_plan = True
     # === REEX_VISION_QUANT BEGIN: strict group-64 Linear allowlist ===
-    _RTN_W8A8_WEIGHT_RE = re.compile(
-        r"^(?:v\.blk\.\d+\.(?:attn_qkv|attn_out|ffn_up)|mm\.(?:0|2))\.weight$"
+    _MIXED_Q4_WEIGHT_RE = re.compile(r"^v\.blk\.\d+\.ffn_up\.weight$")
+    _LINEAR_WEIGHT_RE = re.compile(
+        r"^(?:"
+        r"v\.blk\.\d+\.(?:attn_qkv|attn_out|ffn_up|ffn_down)|"
+        r"v\.deepstack\.\d+\.fc[12]|"
+        r"mm\.(?:0|2)"
+        r")\.weight$"
     )
     # === REEX_VISION_QUANT END ===
 
@@ -67,72 +72,31 @@ class Qwen3VLVisionModel(MmprojModel):
         if self.is_deepstack_layers:
             self.gguf_writer.add_vision_is_deepstack_layers(self.is_deepstack_layers)
 
-        if self.ftype == gguf.LlamaFileType.MOSTLY_BF16 and self.reex_outtype_all:
-            # bf16-v1 is a Qwen3.5-specific legacy precision contract.
-            hf_archs = self.global_config.get("architectures") or []
-            if any(
-                a in ("Qwen3_5ForConditionalGeneration", "Qwen3_5MoeForConditionalGeneration")
-                for a in hf_archs
-            ):
-                self.gguf_writer.add_string("reex.vision.precision_contract", "bf16-v1")
+    # === REEX_VISION_QUANT BEGIN: resolve the Qwen architecture policy ===
+    def prepare_vision_quant_tensor(self, name, new_name, bid, data):
+        del name, bid
+        assert self.vision_quant_policy is not None
+        if data.ndim != 2 or not self._LINEAR_WEIGHT_RE.fullmatch(new_name):
+            return data, None, self._vision_quant_fallback_type()
 
-        # === REEX_VISION_QUANT BEGIN: write the verified W8A8 BF16 GGUF contract ===
-        if self.vision_w8a8_bf16:
-            self.gguf_writer.add_string("reex.q8_0_64.scale_dtype", "bf16")
-            weight_quantization = (
-                "gptq"
-                if self.vision_gptq_w8a8_bf16
-                else "ptq4vit"
-                if self.vision_ptq4vit_w8a8_bf16
-                else "rtn"
-            )
-            self.gguf_writer.add_string(
-                "reex.vision.weight_quantization", weight_quantization
-            )
-            self.gguf_writer.add_string("reex.vision.activation_quantization", "dynamic_symmetric_int8")
-            self.gguf_writer.add_uint32("reex.vision.activation_group_size", 64)
-            self.gguf_writer.add_string("reex.vision.activation_scale_dtype", "bf16")
-            # Unified precision contract for all W8A8 BF16 exports.
-            self.gguf_writer.add_string("reex.vision.precision_contract", "w8a8-bf16-v1")
-        # === REEX_VISION_QUANT END ===
+        role = self.vision_tensor_role(new_name)
+        return self._prepare_selected_vision_linear(data, role)
 
-    # === REEX_VISION_QUANT BEGIN: force the strict 83 Q8_0_64 / 251 BF16 split ===
-    def tensor_force_quant(self, name, new_name, bid, n_dims):
-        if self.vision_w8a8_bf16:
-            if self._RTN_W8A8_WEIGHT_RE.fullmatch(new_name):
-                if n_dims != 2:
-                    raise ValueError(f"target W8 tensor must be 2D: {new_name}")
-                return gguf.GGMLQuantizationType.Q8_0_64
-            return gguf.GGMLQuantizationType.BF16
-        return super().tensor_force_quant(name, new_name, bid, n_dims)
+    def vision_tensor_role(self, name: str) -> str:
+        if self._MIXED_Q4_WEIGHT_RE.fullmatch(name) or re.fullmatch(
+            r"^v\.deepstack\.\d+\.fc1\.weight$", name
+        ):
+            return "mlp_expand"
+        if re.fullmatch(r"^v\.blk\.\d+\.ffn_down\.weight$", name) or re.fullmatch(
+            r"^v\.deepstack\.\d+\.fc2\.weight$", name
+        ):
+            return "mlp_reduce"
+        if "attn" in name:
+            return "attention"
+        if name.startswith("mm."):
+            return "projection"
+        return "other"
 
-    @staticmethod
-    def _expected_w8a8_weight_names() -> set[str]:
-        return {
-            *(f"v.blk.{bid}.{suffix}.weight" for bid in range(27)
-              for suffix in ("attn_qkv", "attn_out", "ffn_up")),
-            "mm.0.weight",
-            "mm.2.weight",
-        }
-
-    def validate_vision_w8a8_tensor_contract(self, tensor_types) -> None:
-        expected_q8 = self._expected_w8a8_weight_names()
-        actual_q8 = {
-            name for name, qtype in tensor_types.items()
-            if qtype == gguf.GGMLQuantizationType.Q8_0_64
-        }
-        non_bf16 = {
-            name: qtype.name for name, qtype in tensor_types.items()
-            if name not in expected_q8 and qtype != gguf.GGMLQuantizationType.BF16
-        }
-        if len(tensor_types) != 334 or actual_q8 != expected_q8 or non_bf16:
-            missing = sorted(expected_q8 - actual_q8)
-            unexpected = sorted(actual_q8 - expected_q8)
-            raise ValueError(
-                "strict Qwen3.5 vision W8A8 BF16 tensor assignment mismatch: "
-                f"total={len(tensor_types)} missing_q8={missing} "
-                f"unexpected_q8={unexpected} non_bf16={non_bf16}"
-            )
     # === REEX_VISION_QUANT END ===
 
     @classmethod
@@ -222,6 +186,7 @@ class Qwen3VLVisionModel(MmprojModel):
 
 @ModelBase.register("Qwen3OmniMoeForConditionalGeneration")
 class Qwen3OmniMmprojModel(Qwen3VLVisionModel, Qwen25AudioModel):
+    supports_vision_quant_plan = False
     has_audio_encoder = True
     has_vision_encoder = True
 
@@ -295,6 +260,7 @@ class Qwen3OmniMmprojModel(Qwen3VLVisionModel, Qwen25AudioModel):
 
 @ModelBase.register("Qwen3ASRForConditionalGeneration")
 class Qwen3ASRMmprojModel(Qwen3OmniMmprojModel):
+    supports_vision_quant_plan = False
     has_audio_encoder = True
     has_vision_encoder = False
 

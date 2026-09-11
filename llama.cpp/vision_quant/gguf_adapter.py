@@ -7,71 +7,16 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from llm_quant.gptq.q4_0_64 import pack_q4_0_64 as pack_q4_0_64_codes
 
 from llm_quant.artifacts import build_source_signature, canonical_digest
 
-from .q8_0 import fake_quantize_q8_0
+from .q4_0_64 import fake_quantize_q4_0_64
 from .q8_0_64 import fake_quantize_q8_0_64, pack_q8_0_64
-from .sidecar import (
-    FORMAT_GPTQ_Q8_0_64_BF16,
-    FORMAT_Q8_0,
-    FORMAT_Q8_0_64,
-    FORMAT_Q8_0_64_BF16,
-    FORMAT_SCALE_DTYPES,
-    VisionSidecar,
-    load_vision_sidecar,
-)
+from .plan import VisionQuantPolicy
+from .sidecar import FORMAT_VISION_QUANT_PLAN, VisionSidecar, load_vision_sidecar
 
 logger = logging.getLogger("hf-to-gguf")
-
-FORMAT_TO_OUTTYPE = {
-    FORMAT_Q8_0: "q8_0",
-    FORMAT_Q8_0_64: "q8_0_64",
-    FORMAT_Q8_0_64_BF16: "q8_0_64",
-    FORMAT_GPTQ_Q8_0_64_BF16: "q8_0_64",
-}
-
-_BF16_Q8_0_64_FORMATS = {
-    FORMAT_Q8_0_64_BF16,
-    FORMAT_GPTQ_Q8_0_64_BF16,
-}
-
-# Known vision quant contracts.
-CONTRACT_W8A8_BF16_V1 = "w8a8-bf16-v1"
-
-
-def classify_contract(
-    contract: str | None,
-    sidecar: VisionSidecar | None,
-) -> tuple[bool, bool, bool]:
-    """Derive (rtn, ptq4vit, gptq) bools from a contract and optional sidecar.
-
-    When *contract* is ``None`` the three algorithm bools are all ``False``,
-    meaning no strict W8A8 contract is active.
-
-    Raises ``ValueError`` if the combination is invalid.
-    """
-    if contract is None:
-        return False, False, False
-
-    if contract != CONTRACT_W8A8_BF16_V1:
-        raise ValueError(f"unknown vision quant contract: {contract!r}")
-
-    if sidecar is None:
-        # No sidecar → RTN.
-        return True, False, False
-
-    fmt = sidecar.manifest["format"]
-    if fmt == FORMAT_Q8_0_64_BF16:
-        return False, True, False
-    if fmt == FORMAT_GPTQ_Q8_0_64_BF16:
-        return False, False, True
-
-    # Any other sidecar format is incompatible with w8a8-bf16-v1.
-    raise ValueError(
-        f"vision quant contract {contract!r} does not support "
-        f"sidecar format {fmt!r}"
-    )
 
 
 class VisionQuantGGUFAdapter:
@@ -79,19 +24,18 @@ class VisionQuantGGUFAdapter:
         self.sidecar = sidecar
         self._remaining = set(sidecar.weights)
         fmt = sidecar.manifest["format"]
-        if fmt not in FORMAT_TO_OUTTYPE:
+        if fmt != FORMAT_VISION_QUANT_PLAN:
             raise ValueError(
                 f"vision sidecar format {fmt!r} is not supported for GGUF export; "
-                "use a Q8_0_64 BF16 sidecar (vision-ptq4vit-q8_0_64-bf16 "
-                "or vision-gptq-q8_0_64-bf16)"
+                f"recalibrate with {FORMAT_VISION_QUANT_PLAN}"
             )
-        self._fake_quantize = (
-            fake_quantize_q8_0_64
-            if fmt in {FORMAT_Q8_0_64, *_BF16_Q8_0_64_FORMATS}
-            else fake_quantize_q8_0
+        self.policy = VisionQuantPolicy.from_dict(
+            sidecar.manifest.get("vision_policy", {})
         )
-        self.scale_dtype = FORMAT_SCALE_DTYPES[fmt]
-        self.expected_outtype = FORMAT_TO_OUTTYPE[fmt]
+        self.source_plan = sidecar.manifest["source_tensor_plan"]
+        self._remaining_plan = set(self.source_plan)
+        self.scale_dtype = self.policy.scale_dtype
+        self.expected_outtype = "q8_0_64"
 
     @classmethod
     def load(
@@ -126,13 +70,20 @@ class VisionQuantGGUFAdapter:
                 f"requires --outtype {self.expected_outtype}, got {outtype}"
             )
 
-    def require_contract_requested(self, contract_active: bool) -> None:
-        """Reject BF16-scale sidecars when no contract was requested."""
-        fmt = self.sidecar.manifest["format"]
-        if fmt in _BF16_Q8_0_64_FORMATS and not contract_active:
-            raise ValueError(
-                f"{fmt} sidecar requires --vision-quant-contract w8a8-bf16-v1"
-            )
+    def plan_entry(self, source_name: str) -> dict[str, object] | None:
+        candidates = [source_name]
+        if source_name.startswith("visual."):
+            candidates.append(f"model.{source_name}")
+        elif source_name.startswith("model.visual."):
+            candidates.append(source_name.removeprefix("model."))
+        plan_name = next(
+            (candidate for candidate in candidates if candidate in self.source_plan),
+            None,
+        )
+        if plan_name is None:
+            return None
+        self._remaining_plan.discard(plan_name)
+        return self.source_plan[plan_name]
 
     def _resolve_sidecar_name(self, source_name: str) -> str | None:
         if source_name in self.sidecar.weights:
@@ -154,20 +105,29 @@ class VisionQuantGGUFAdapter:
         if sidecar_name is None:
             return source_weight
         replacement = self.sidecar.weights[sidecar_name]
-        if tuple(replacement.shape) != tuple(source_weight.shape):
+        plan_entry = self.source_plan[sidecar_name]
+        expected_logical_shape = tuple(plan_entry["logical_shape"])
+        if tuple(source_weight.shape) not in {
+            expected_logical_shape,
+            tuple(replacement.shape),
+        }:
             raise ValueError(
                 f"vision sidecar shape mismatch for {source_name}: "
                 f"{tuple(replacement.shape)} != {tuple(source_weight.shape)}"
             )
         scales = self.sidecar.scales[sidecar_name]
-        reproduced = self._fake_quantize(
-            replacement.float(), scales, scale_dtype=self.scale_dtype
+        tensor_format = self.tensor_format(sidecar_name)
+        fake_quantize = (
+            fake_quantize_q4_0_64
+            if tensor_format == "Q4_0_64"
+            else fake_quantize_q8_0_64
         )
+        reproduced = fake_quantize(replacement.float(), scales, scale_dtype=self.scale_dtype)
         if not torch.equal(reproduced.float(), replacement.float()):
             max_error = float((reproduced.float() - replacement.float()).abs().max())
             raise ValueError(
                 f"vision sidecar tensor is not representable by its "
-                f"{self.expected_outtype.upper()} scales: "
+                f"{tensor_format} scales: "
                 f"{source_name}, max_error={max_error}"
             )
         self._remaining.remove(sidecar_name)
@@ -177,27 +137,47 @@ class VisionQuantGGUFAdapter:
     def pack_if_present(
         self, source_name: str, source_weight: torch.Tensor
     ) -> np.ndarray | None:
-        if self.sidecar.manifest["format"] not in _BF16_Q8_0_64_FORMATS:
-            return None
         sidecar_name = self._resolve_sidecar_name(source_name)
         if sidecar_name is None:
             return None
         replacement = self.sidecar.weights[sidecar_name]
-        if tuple(source_weight.shape) != tuple(replacement.shape):
+        plan_entry = self.source_plan[sidecar_name]
+        expected_source_shape = tuple(plan_entry["logical_shape"])
+        if tuple(source_weight.shape) not in {
+            tuple(expected_source_shape), tuple(replacement.shape)
+        }:
             raise ValueError(
                 f"vision sidecar packed shape mismatch for {source_name}: "
                 f"{tuple(source_weight.shape)} != {tuple(replacement.shape)}"
             )
         scales = self.sidecar.scales[sidecar_name]
-        packed = pack_q8_0_64(
-            replacement.float(), scales, scale_dtype="bf16"
-        )
+        tensor_format = self.tensor_format(sidecar_name)
+        if tensor_format == "Q4_0_64":
+            _dequant, codes, stored_scales = fake_quantize_q4_0_64(
+                replacement.float(), scales, return_codes=True, scale_dtype=self.scale_dtype
+            )
+            packed = pack_q4_0_64_codes(
+                codes, stored_scales, scale_dtype=self.scale_dtype
+            )
+        else:
+            packed = pack_q8_0_64(
+                replacement.float(), scales, scale_dtype=self.scale_dtype
+            )
         return packed.cpu().numpy()
+
+    def tensor_format(self, sidecar_name: str) -> str:
+        return self.sidecar.manifest["tensors"][sidecar_name]["format"]
 
     def finish(self) -> None:
         if self._remaining:
             missing = ", ".join(sorted(self._remaining)[:8])
             raise ValueError(
                 "vision sidecar tensors were not found in the HF model: "
+                f"{missing}"
+            )
+        if self._remaining_plan:
+            missing = ", ".join(sorted(self._remaining_plan)[:8])
+            raise ValueError(
+                "vision tensor plan entries were not found in the HF model: "
                 f"{missing}"
             )

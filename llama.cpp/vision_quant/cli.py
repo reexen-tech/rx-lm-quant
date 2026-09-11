@@ -28,11 +28,11 @@ from .qwen3vl import (
     load_qwen35_vision_model,
     prepare_calibration_batches,
 )
+from .plan import VisionQuantPolicy
 from .sidecar import (
     FORMAT_GPTQ_Q4_0_64_BF16,
-    FORMAT_GPTQ_Q8_0_64_BF16,
+    FORMAT_VISION_QUANT_PLAN,
     load_vision_sidecar,
-    sidecar_format,
     write_vision_sidecar,
 )
 
@@ -49,7 +49,23 @@ def _dtype(value: str) -> torch.dtype:
         raise argparse.ArgumentTypeError(f"unsupported dtype: {value}") from error
 
 
+def _vision_quant_pad(args: argparse.Namespace) -> bool:
+    return bool(args.vision_quant_pad)
+
+
+def _calibrated_sidecar_format(config: PTQ4ViTWeightConfig) -> str:
+    del config
+    return FORMAT_VISION_QUANT_PLAN
+
+
 def _calibrate(args: argparse.Namespace) -> None:
+    policy = VisionQuantPolicy(
+        mode=args.vision_quant_mode,
+        scale_dtype=args.vision_scale_dtype,
+        fallback_dtype=args.vision_fallback_dtype,
+        pad=_vision_quant_pad(args),
+        weight_quantization="ptq4vit",
+    )
     calibration_config = CalibrationConfig(
         max_samples=args.max_samples,
         max_tokens_per_module=args.max_tokens,
@@ -64,8 +80,11 @@ def _calibrate(args: argparse.Namespace) -> None:
         eq_n=args.eq_n,
         candidate_chunk_size=args.candidate_chunk_size,
         row_chunk_size=args.row_chunk_size,
-        block_size=args.block_size,
-        scale_dtype=args.scale_dtype,
+        block_size=policy.block_size,
+        scale_dtype=policy.scale_dtype,
+        mode=policy.mode,
+        fallback_dtype=policy.fallback_dtype,
+        pad=policy.pad,
     )
     records = load_calibration_manifest(
         args.manifest, max_samples=calibration_config.max_samples
@@ -108,10 +127,15 @@ def _calibrate(args: argparse.Namespace) -> None:
                 **method_config.to_dict(),
                 "hessian_mode": "per_weight_diagonal",
             },
+            "vision_policy": policy.to_dict(),
             "calibration": calibration_config.to_dict(),
             "objective": args.objective,
             "deployment": {
-                "format": "Q8_0_64" if method_config.block_size == 64 else "Q8_0",
+                "format": (
+                    "mixed Q8_0_64/Q4_0_64"
+                    if method_config.mode == "w8w4a8"
+                    else "Q8_0_64" if method_config.block_size == 64 else "Q8_0"
+                ),
                 "activation_dtype": "floating-point",
                 "block_size": method_config.block_size,
                 "weight_scale_dtype": method_config.scale_dtype,
@@ -121,9 +145,8 @@ def _calibrate(args: argparse.Namespace) -> None:
         tensor_stats=result.tensor_stats,
         skipped_tensors=result.skipped_tensors,
         feature_metrics=metrics,
-        format=sidecar_format(
-            method_config.block_size, method_config.scale_dtype
-        ),
+        format=_calibrated_sidecar_format(method_config),
+        tensor_formats=result.formats,
     )
     print(json.dumps({"sidecar": str(manifest_path), "metrics": metrics}, indent=2))
 
@@ -143,13 +166,21 @@ def _gptq_calibrate(args: argparse.Namespace) -> None:
         max_tokens_per_image=args.max_tokens_per_image,
         hessian_input=args.hessian_input,
         normalize_per_image=not args.no_normalize_per_image,
+        scale_dtype=args.vision_scale_dtype,
+        fallback_dtype=args.vision_fallback_dtype,
     )
     result = VisionGPTQRunner(model, config).calibrate(batches)
     metrics = asdict(result.objective_metrics)
+    deployable_q8 = config.format_name == "Q8_0_64"
+    policy = VisionQuantPolicy(
+        mode="w8a8",
+        scale_dtype=config.scale_dtype,
+        fallback_dtype=config.fallback_dtype,
+        pad=False,
+        weight_quantization="gptq",
+    )
     sidecar_output_format = (
-        FORMAT_GPTQ_Q4_0_64_BF16
-        if config.format_name == "Q4_0_64"
-        else FORMAT_GPTQ_Q8_0_64_BF16
+        FORMAT_VISION_QUANT_PLAN if deployable_q8 else FORMAT_GPTQ_Q4_0_64_BF16
     )
     manifest_path = write_vision_sidecar(
         args.output,
@@ -161,9 +192,10 @@ def _gptq_calibrate(args: argparse.Namespace) -> None:
                 "algorithm": "gptq",
                 "format": config.format_name,
                 "group_size": 64,
-                "scale_dtype": "bf16",
+                "scale_dtype": config.scale_dtype,
                 **config.to_dict(),
             },
+            **({"vision_policy": policy.to_dict()} if deployable_q8 else {}),
             "calibration": {
                 "max_samples": args.max_samples,
                 "sample_weighting": (
@@ -175,10 +207,10 @@ def _gptq_calibrate(args: argparse.Namespace) -> None:
                 "weight_quantization": "gptq",
                 "weight_format": config.format_name,
                 "weight_group_size": 64,
-                "weight_scale_dtype": "bf16",
+                "weight_scale_dtype": config.scale_dtype,
                 "activation_quantization": "dynamic_symmetric_int8",
                 "activation_group_size": 64,
-                "activation_scale_dtype": "bf16",
+                "activation_scale_dtype": config.scale_dtype,
             },
         },
         calibration_samples=sample_metadata,
@@ -186,6 +218,7 @@ def _gptq_calibrate(args: argparse.Namespace) -> None:
         skipped_tensors=result.skipped_tensors,
         feature_metrics=metrics,
         format=sidecar_output_format,
+        tensor_formats=result.formats if deployable_q8 else None,
     )
     print(json.dumps({"sidecar": str(manifest_path), "metrics": metrics}, indent=2))
 
@@ -211,6 +244,9 @@ def _compare(args: argparse.Namespace) -> None:
         args.model, device=args.device, dtype=args.dtype
     )
     sidecar = load_vision_sidecar(args.sidecar)
+    policy_data = sidecar.manifest.get("vision_policy")
+    if policy_data is not None and VisionQuantPolicy.from_dict(policy_data).mode == "w8w4a8":
+        raise ValueError("compare does not support mixed Q8/Q4 vision sidecars")
     method_config = sidecar.manifest.get("quantization_config", {}).get("method", {})
     calibrated_label = (
         "gptq"
@@ -228,6 +264,12 @@ def _compare(args: argparse.Namespace) -> None:
                     )
                 ),
                 scale_dtype=str(method_config.get("scale_dtype", "fp16")),
+                fallback_dtype=str(method_config.get("fallback_dtype", "bf16")),
+                pad=(
+                    VisionQuantPolicy.from_dict(policy_data).pad
+                    if policy_data is not None
+                    else False
+                ),
             )
         ),
         batches,
@@ -255,7 +297,9 @@ def _compare_rtn_blocks(args: argparse.Namespace) -> None:
     )
     results = compare_rtn_q8_blocks(
         model,
-        PTQ4ViTWeightMethod(PTQ4ViTWeightConfig(metric="mse")),
+        PTQ4ViTWeightMethod(
+            PTQ4ViTWeightConfig(metric="mse", pad=False)
+        ),
         batches,
         latency_repeats=args.latency_repeats,
     )
@@ -314,10 +358,28 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--candidate-chunk-size", type=int, default=10)
     calibrate.add_argument("--row-chunk-size", type=int, default=128)
     calibrate.add_argument(
-        "--block-size", type=int, choices=[32, 64], default=32
+        "--vision-scale-dtype", choices=["fp16", "bf16"], default="fp16"
     )
     calibrate.add_argument(
-        "--scale-dtype", choices=["fp16", "bf16"], default="fp16"
+        "--vision-quant-mode",
+        choices=["w8a8", "w8w4a8"],
+        default="w8a8",
+        help="vision weight strategy: w8a8 (default) or w8w4a8",
+    )
+    calibrate.add_argument(
+        "--vision-fallback-dtype",
+        choices=["f16", "bf16", "f32"],
+        default="bf16",
+        help="storage dtype for vision tensors not selected for Q4/Q8 (default: bf16)",
+    )
+    calibrate.add_argument(
+        "--vision-quant-pad",
+        dest="vision_quant_pad",
+        action="store_true",
+        help=(
+            "pad non-aligned inputs selected by the vision quantization adapter "
+            "to the block size; disabled by default"
+        ),
     )
     calibrate.add_argument("--cosine-weight", type=float, default=1.0)
     calibrate.add_argument("--relative-mse-weight", type=float, default=1.0)
@@ -341,6 +403,14 @@ def build_parser() -> argparse.ArgumentParser:
     gptq.add_argument("--max-samples", type=int, default=32)
     gptq.add_argument(
         "--format", choices=["Q4_0_64", "Q8_0_64"], default="Q8_0_64"
+    )
+    gptq.add_argument(
+        "--vision-scale-dtype", choices=["fp16", "bf16"], default="fp16"
+    )
+    gptq.add_argument(
+        "--vision-fallback-dtype",
+        choices=["f16", "bf16", "f32"],
+        default="bf16",
     )
     gptq.add_argument("--max-tokens-per-image", type=int, default=4096)
     gptq.add_argument("--lazy-block-size", type=int, default=128)

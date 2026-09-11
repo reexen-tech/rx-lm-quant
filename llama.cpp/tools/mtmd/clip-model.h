@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <vector>
+#include <unordered_map>
 #include <unordered_set>
 #include <cstdint>
 #include <cmath>
@@ -544,9 +545,10 @@ struct clip_model {
     clip_modality modality = CLIP_MODALITY_VISION;
     projector_type proj_type = PROJECTOR_TYPE_MLP;
     clip_hparams hparams;
-    // Verified GGUF precision contract for Qwen3.5 vision BF16 pipelines.
-    // Graph builders use this to insert BF16 semantic boundaries.
+    // Resolved per-tensor vision precision plan.
     bool vision_bf16_pipeline = false;
+    std::unordered_map<std::string, std::array<int32_t, 2>> vision_quant_input_dims;
+    std::unordered_set<std::string> vision_quant_weight_names;
 
     // embeddings
     ggml_tensor * class_embedding = nullptr;

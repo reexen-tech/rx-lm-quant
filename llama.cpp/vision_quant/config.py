@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 @dataclass(frozen=True)
 class PTQ4ViTWeightConfig:
-    """PTQSL search settings for GGUF-compatible weight-only Q8."""
+    """PTQSL search settings for deployment-compatible vision weights."""
 
     metric: Literal["hessian", "mse"] = "hessian"
     eq_alpha: float = 0.01
@@ -16,8 +16,11 @@ class PTQ4ViTWeightConfig:
     eq_n: int = 100
     candidate_chunk_size: int = 10
     row_chunk_size: int = 128
-    block_size: Literal[32, 64] = 32
+    block_size: Literal[64] = 64
     scale_dtype: Literal["fp16", "bf16"] = "fp16"
+    mode: Literal["w8a8", "w8w4a8"] = "w8a8"
+    fallback_dtype: Literal["f16", "bf16", "f32"] = "bf16"
+    pad: bool = False
 
     def __post_init__(self) -> None:
         if self.eq_alpha <= 0 or self.eq_beta < self.eq_alpha:
@@ -26,12 +29,14 @@ class PTQ4ViTWeightConfig:
             raise ValueError("eq_n must be positive")
         if self.candidate_chunk_size < 1 or self.row_chunk_size < 1:
             raise ValueError("search chunk sizes must be positive")
-        if self.block_size not in (32, 64):
-            raise ValueError("block_size must be 32 or 64")
+        if self.block_size != 64:
+            raise ValueError("vision quant block_size must be 64")
         if self.scale_dtype not in {"fp16", "bf16"}:
             raise ValueError("scale_dtype must be fp16 or bf16")
-        if self.scale_dtype == "bf16" and self.block_size != 64:
-            raise ValueError("BF16 scale storage is only supported for block_size=64")
+        if self.mode not in {"w8a8", "w8w4a8"}:
+            raise ValueError("unsupported vision quant mode")
+        if self.fallback_dtype not in {"f16", "bf16", "f32"}:
+            raise ValueError("fallback_dtype must be f16, bf16 or f32")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
