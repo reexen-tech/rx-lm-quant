@@ -52,6 +52,8 @@ if (GGML_USE_REEX_Q64)
   llama_build(src/dump_moe_prefill.cpp)
 
   llama_build_and_test(src/test-reex-q64-strict-dispatch.cpp)
+  target_compile_definitions(test-reex-q64-strict-dispatch PRIVATE
+    GGML_USE_REEX_Q64)
   target_include_directories(test-reex-q64-strict-dispatch PRIVATE
     ${PROJECT_SOURCE_DIR}/ggml/src
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda/reex)
@@ -63,7 +65,6 @@ if (GGML_USE_REEX_Q64)
     if (GGML_REEX_BF16_SCALE)
       target_link_libraries(test-reex-q64-strict-dispatch PRIVATE ggml-cuda)
       target_compile_definitions(test-reex-q64-strict-dispatch PRIVATE
-        GGML_USE_REEX_Q64
         GGML_REEX_BF16_SCALE)
     endif()
   endif()

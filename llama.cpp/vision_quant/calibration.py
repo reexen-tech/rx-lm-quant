@@ -12,7 +12,9 @@ import torch
 import torch.nn as nn
 
 from .config import CalibrationConfig
-from .methods.ptq4vit import PTQ4ViTWeightMethod, classify_qwen_weight
+from .methods.ptq4vit import (
+    PTQ4ViTWeightMethod,
+)
 from .objectives import (
     DecoderKLObjective,
     DecoderMetrics,
@@ -39,6 +41,7 @@ class CalibrationRecord:
 class CalibrationResult:
     weights: dict[str, torch.Tensor]
     scales: dict[str, torch.Tensor]
+    formats: dict[str, str]
     tensor_stats: list[dict[str, Any]]
     skipped_tensors: list[dict[str, Any]]
     objective_metrics: FeatureMetrics | DecoderMetrics
@@ -192,18 +195,22 @@ class FeatureCalibrationRunner:
 
     def _collect_moments(
         self,
+        name: str,
         module: nn.Linear,
         batches: Sequence[dict[str, torch.Tensor]],
         teachers: Sequence[torch.Tensor],
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         device = module.weight.device
-        input_sum = torch.zeros(
-            module.in_features, dtype=torch.float64, device=device
+        weight_name = f"{name}.weight"
+        deployment_weight = self.method._deployment_weight(
+            weight_name, module.weight
         )
+        input_dim = deployment_weight.shape[-1]
+        input_sum = torch.zeros(input_dim, dtype=torch.float64, device=device)
         grad_sum = torch.zeros(
             module.out_features, dtype=torch.float64, device=device
         )
-        hessian_sum = torch.zeros_like(module.weight, dtype=torch.float32)
+        hessian_sum = torch.zeros((module.out_features, input_dim), dtype=torch.float32, device=device)
         token_count = 0
         captured_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
 
@@ -217,10 +224,14 @@ class FeatureCalibrationRunner:
 
         forward_hook = module.register_forward_hook(capture_output)
         original_weight = module.weight.detach().clone()
-        baseline_weight = self.method.fake_quantize(original_weight)
+        search_weight = self.method._deployment_weight(weight_name, original_weight)
+        format_name = self.method._classify(weight_name, original_weight).target_dtype
+        baseline_weight = self.method.fake_quantize(
+            search_weight, format_name=format_name
+        )
         try:
             with torch.no_grad():
-                module.weight.copy_(baseline_weight)
+                module.weight.copy_(baseline_weight[..., :module.in_features])
             for batch, teacher in zip(batches, teachers):
                 self.model.zero_grad(set_to_none=True)
                 captured_pairs.clear()
@@ -248,12 +259,13 @@ class FeatureCalibrationRunner:
                     )
                     flat_input = flat_input[:count]
                     flat_grad = flat_grad[:count]
-                    input_sum.add_(
-                        flat_input.square().sum(dim=0, dtype=torch.float64)
-                    )
-                    grad_sum.add_(
-                        flat_grad.square().sum(dim=0, dtype=torch.float64)
-                    )
+                    if input_dim > module.in_features:
+                        flat_input = torch.nn.functional.pad(
+                            flat_input,
+                            (0, input_dim - module.in_features),
+                        )
+                    input_sum.add_(flat_input.square().sum(dim=0, dtype=torch.float64))
+                    grad_sum.add_(flat_grad.square().sum(dim=0, dtype=torch.float64))
                     hessian_sum.add_(
                         flat_grad.square().transpose(0, 1)
                         @ flat_input.square()
@@ -311,11 +323,12 @@ class FeatureCalibrationRunner:
 
         quantized_weights: dict[str, torch.Tensor] = {}
         scales: dict[str, torch.Tensor] = {}
+        formats: dict[str, str] = {}
         tensor_stats: list[dict[str, Any]] = []
         for index, (name, module) in enumerate(targets.items(), start=1):
             print(f"calibrating {index}/{len(targets)} {name}", flush=True)
             input_moment, grad_moment, weight_hessian = self._collect_moments(
-                module, materialized, teachers
+                name, module, materialized, teachers
             )
             result, stats = self.method.quantize(
                 name,
@@ -327,6 +340,7 @@ class FeatureCalibrationRunner:
             source_name = f"{self.source_prefix}{name}.weight"
             quantized_weights[source_name] = result.weight.detach().cpu()
             scales[source_name] = result.scales.detach().cpu()
+            formats[source_name] = stats["target_dtype"]
             tensor_stats.append({**stats, "source_name": source_name})
             print(
                 f"  weighted_error_ratio={stats['error_ratio']:.6f}",
@@ -339,9 +353,10 @@ class FeatureCalibrationRunner:
                 for name, module in targets.items():
                     source_name = f"{self.source_prefix}{name}.weight"
                     originals[name] = module.weight.detach().clone()
-                    module.weight.copy_(
-                        quantized_weights[source_name].to(module.weight)
-                    )
+                    quantized = quantized_weights[source_name]
+                    if quantized.shape[-1] != module.in_features:
+                        quantized = quantized[..., : module.in_features]
+                    module.weight.copy_(quantized.to(module.weight))
             objective_metrics = self._evaluate(materialized, teachers)
         finally:
             with torch.no_grad():
@@ -349,22 +364,29 @@ class FeatureCalibrationRunner:
                     targets[name].weight.copy_(original)
 
         skipped = []
+        target_weight_names = {f"{name}.weight" for name in targets}
         for name, tensor in self.model.state_dict().items():
-            decision = classify_qwen_weight(
-                name, tensor, block_size=self.method.config.block_size
-            )
-            if name.endswith(("weight", "bias")) and not decision.quantize:
+            if not name.endswith(("weight", "bias")) or name in target_weight_names:
+                continue
+            decision = self.method._classify(name, tensor)
+            if name not in target_weight_names:
                 skipped.append(
                     {
                         "source_name": f"{self.source_prefix}{name}",
                         "shape": list(tensor.shape),
-                        "target_dtype": decision.target_dtype,
-                        "reason": decision.reason,
+                        "target_dtype": self.method.config.fallback_dtype.upper(),
+                        "reason": (
+                            decision.reason
+                            if not decision.quantize
+                            else "not_linear_module"
+                        ),
+                        "role": decision.role,
                     }
                 )
         return CalibrationResult(
             weights=quantized_weights,
             scales=scales,
+            formats=formats,
             tensor_stats=tensor_stats,
             skipped_tensors=skipped,
             objective_metrics=objective_metrics,

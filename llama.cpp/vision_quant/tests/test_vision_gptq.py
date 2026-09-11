@@ -9,17 +9,15 @@ import pytest
 import torch
 import torch.nn as nn
 
-import gguf
 import convert_hf_to_gguf as converter
-from conversion.base import ModelBase
 from llm_quant.artifacts import build_source_signature
 from vision_quant.benchmark import compare_weight_sets
-from vision_quant.gguf_adapter import CONTRACT_W8A8_BF16_V1, VisionQuantGGUFAdapter
+from vision_quant.gguf_adapter import VisionQuantGGUFAdapter
 from vision_quant.gptq import VisionGPTQConfig, VisionGPTQRunner
 from vision_quant.q8_0_64 import pack_q8_0_64
 from vision_quant.sidecar import (
     FORMAT_GPTQ_Q4_0_64_BF16,
-    FORMAT_GPTQ_Q8_0_64_BF16,
+    FORMAT_VISION_QUANT_PLAN,
     load_vision_sidecar,
     write_vision_sidecar,
 )
@@ -95,6 +93,23 @@ def _batches() -> list[dict[str, torch.Tensor]]:
     ]
 
 
+def test_gptq_target_method_does_not_pad_unaligned_linear() -> None:
+    model = nn.Module()
+    model.blocks = nn.ModuleList([nn.Module()])
+    model.blocks[0].mlp = nn.Module()
+    model.blocks[0].mlp.linear_fc2 = nn.Linear(4304, 3, bias=False)
+
+    runner = VisionGPTQRunner(model, VisionGPTQConfig(lazy_block_size=64))
+
+    assert runner.target_method.config.pad is False
+    assert "blocks.0.mlp.linear_fc2" not in runner.target_method.target_modules(model)
+
+
+def test_analysis_q4_gptq_rejects_fp16_scales() -> None:
+    with pytest.raises(ValueError, match="requires bf16 scales"):
+        VisionGPTQConfig(format_name="Q4_0_64", scale_dtype="fp16")
+
+
 def test_vision_gptq_quantizes_targets_and_restores_model() -> None:
     torch.manual_seed(3)
     model = _TinyVision().eval()
@@ -113,15 +128,16 @@ def test_vision_gptq_quantizes_targets_and_restores_model() -> None:
 
     result = runner.calibrate(_batches())
 
-    assert len(result.weights) == 5
+    assert len(result.weights) == 6
     assert set(result.weights) == {
         "model.visual.blocks.0.attn.qkv.weight",
         "model.visual.blocks.0.attn.proj.weight",
         "model.visual.blocks.0.mlp.linear_fc1.weight",
+        "model.visual.blocks.0.mlp.linear_fc2.weight",
         "model.visual.merger.linear_fc1.weight",
         "model.visual.merger.linear_fc2.weight",
     }
-    assert all(scale.dtype == torch.bfloat16 for scale in result.scales.values())
+    assert all(scale.dtype == torch.float16 for scale in result.scales.values())
     assert all(item["observed_images"] == 2 for item in result.tensor_stats)
     assert all(item["observed_rows"] == 13 for item in result.tensor_stats)
     assert all(item["method"] == "gptq" for item in result.tensor_stats)
@@ -143,10 +159,15 @@ def test_vision_gptq_quantizes_targets_and_restores_model() -> None:
         assert torch.equal(parameter, originals[name])
 
 
-def test_gptq_sidecar_preserves_bf16_q8_packed_blocks(tmp_path: Path) -> None:
+def test_gptq_sidecar_uses_plan_policy_and_preserves_q8_blocks(tmp_path: Path) -> None:
     torch.manual_seed(11)
     model = _TinyVision().eval()
-    config = VisionGPTQConfig(lazy_block_size=64, hessian_input="bf16")
+    config = VisionGPTQConfig(
+        lazy_block_size=64,
+        hessian_input="bf16",
+        scale_dtype="bf16",
+        fallback_dtype="f32",
+    )
     result = VisionGPTQRunner(model, config).calibrate(_batches())
     source = tmp_path / "model"
     source.mkdir()
@@ -156,21 +177,31 @@ def test_gptq_sidecar_preserves_bf16_q8_packed_blocks(tmp_path: Path) -> None:
         weights=result.weights,
         scales=result.scales,
         source_signature=build_source_signature(source),
-        quantization_config={"method": config.to_dict()},
+        quantization_config={
+            "method": config.to_dict(),
+            "vision_policy": {
+                "mode": "w8a8",
+                "scale_dtype": "bf16",
+                "fallback_dtype": "f32",
+                "pad": False,
+                "weight_quantization": "gptq",
+                "block_size": 64,
+            },
+        },
         calibration_samples=[],
         tensor_stats=result.tensor_stats,
         skipped_tensors=result.skipped_tensors,
         feature_metrics=asdict(result.feature_metrics),
-        format=FORMAT_GPTQ_Q8_0_64_BF16,
+        format=FORMAT_VISION_QUANT_PLAN,
+        tensor_formats=result.formats,
     )
 
     loaded = load_vision_sidecar(manifest)
-    assert loaded.manifest["method"] == "gptq-q8_0_64-bf16-weight-only"
+    assert loaded.manifest["method"] == "gptq-w8a8-weight-only"
     adapter = VisionQuantGGUFAdapter.load(
         manifest, source, expected_outtype="q8_0_64"
     )
     assert adapter is not None
-    adapter.require_contract_requested(contract_active=True)
     for source_name, weight in result.weights.items():
         replacement = adapter.replace_if_present(source_name, torch.zeros_like(weight))
         packed = adapter.pack_if_present(source_name, replacement)
@@ -183,6 +214,9 @@ def test_gptq_sidecar_preserves_bf16_q8_packed_blocks(tmp_path: Path) -> None:
                 scale_dtype="bf16",
             ),
         )
+        adapter.plan_entry(source_name)
+    for entry in result.skipped_tensors:
+        adapter.plan_entry(entry["source_name"])
     adapter.finish()
 
 
@@ -193,9 +227,10 @@ def test_vision_gptq_q4_calibration_sidecar(tmp_path: Path) -> None:
         format_name="Q4_0_64",
         lazy_block_size=64,
         hessian_input="a8",
+        scale_dtype="bf16",
     )
     result = VisionGPTQRunner(model, config).calibrate(_batches())
-    assert len(result.weights) == 5
+    assert len(result.weights) == 6
     assert all(
         item["target_dtype"] == "Q4_0_64" for item in result.tensor_stats
     )
@@ -242,57 +277,6 @@ def test_converter_rejects_old_gptq_flag(
     with pytest.raises(SystemExit) as exc:
         converter.parse_args()
     assert exc.value.code == 2
-
-
-def test_gptq_bf16_sidecar_without_contract_is_rejected(tmp_path: Path) -> None:
-    """GPTQ BF16 sidecar without --vision-quant-contract raises in __init__."""
-    torch.manual_seed(11)
-    model = _TinyVision().eval()
-    config = VisionGPTQConfig(lazy_block_size=64, hessian_input="a8")
-    result = VisionGPTQRunner(model, config).calibrate(_batches())
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights=result.weights,
-        scales=result.scales,
-        source_signature=build_source_signature(source),
-        quantization_config={"method": config.to_dict()},
-        calibration_samples=[],
-        tensor_stats=result.tensor_stats,
-        skipped_tensors=result.skipped_tensors,
-        feature_metrics=asdict(result.feature_metrics),
-        format=FORMAT_GPTQ_Q8_0_64_BF16,
-    )
-
-    class _StrictGateModel(ModelBase):
-        model_arch = gguf.MODEL_ARCH.MMPROJ
-
-    # No contract → ValueError from require_contract_requested in __init__.
-    with pytest.raises(ValueError, match="requires --vision-quant-contract"):
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=None,
-        )
-
-    # With contract, __init__ should not raise from the gate.
-    try:
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out2.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-        )
-    except ValueError as exc:
-        assert "83 sidecar weights" in str(exc), f"unexpected error: {exc}"
-        assert "requires --vision-quant-contract" not in str(exc)
 
 
 def test_converter_rejects_gptq_without_sidecar(

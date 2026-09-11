@@ -6,6 +6,8 @@
 #include "clip-impl.h"
 #include "clip-model.h"
 
+#include <string>
+#include <unordered_set>
 #include <vector>
 #include <functional>
 
@@ -64,7 +66,11 @@ struct clip_graph {
     ggml_tensor * build_bf16_add(ggml_tensor * lhs, ggml_tensor * rhs) const;
     ggml_tensor * build_bf16_mul(ggml_tensor * lhs, ggml_tensor * rhs) const;
 
-    virtual ~clip_graph() = default;
+    mutable int reex_pad_trace_count = 0;
+    mutable std::unordered_set<std::string> reex_pad_trace_names;
+    void reex_pad_trace_emit_summary() const;
+
+    virtual ~clip_graph();
     virtual ggml_cgraph * build() = 0;
 
     // wrapper around ggml_mul_mat, allow hooking (e.g. LoRA, clamping) depending on the model

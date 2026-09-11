@@ -95,9 +95,19 @@ C/`ggml_type`、私有 `llama_ftype`、Python `GGMLQuantizationType` / `LlamaFil
 
 **做什么。** 对齐硬件的 block-64 权重量化。Legacy 每块 64 元素；K-quant 超块 256、子块 64。对称类型按二进制补码存权重（不再 `q − mid`）。CUDA 上这些类型不走官方 MMQ，而是强制 MMVQ，并让激活 scale 与 CPU 对齐（legacy 每 64、K-quant 每 256），换吞吐换数值一致。`GGML_REEX_BF16_SCALE` 同时控制 Legacy 权重 scale 和 CUDA MMVQ 激活 staging 的 `d/s`：关时均按 FP16，开时均按 BF16 RNE；两个官方布局兼容的 `block_q8_1` 继续共享一个 64 元素 `d`，不增加类型或改变缓冲区 / GGUF ABI。
 
-Qwen3.5 视觉 W8A8 strict enforcement 只识别固定 83 个 `Q8_0_64` 权重：`mm.0.weight`、`mm.2.weight`，以及 block 0–26 的 `v.blk.<id>.{attn_qkv,attn_out,ffn_up}.weight`。这些张量正常时必须走 MMVQ；padding 清理冲突、激活非 F32 或输出非 F32 时记录 fallback 后立即 abort，禁止静默退到 cuBLAS。其他普通 `Q8_0_64` 不计入 strict 统计或 activation trace。
+Qwen3.5 视觉 strict enforcement 按 GGUF contract 识别固定 tensor 集合：
+`w8a8-bf16-v1` 为 83 个 `Q8_0_64`；`w8a8-bf16-v2` 再加入 27 个
+padded `ffn_down`，共 110 个 Q8；`w8w4a8-bf16-v1` 为 56 个 Q8 和
+27 个 `ffn_up` Q4；`w8w4a8-bf16-v2` 再加入 27 个 padded `ffn_down`，
+共 83 个 Q8 和 27 个 Q4。其他 tensor 分别为 251/224 个 BF16。
+CUDA strict classifier 是四套 contract 的 typed 并集：精确接受 110 个 Q8 名称
+（包含 27 个 `ffn_down`）和仅限 `ffn_up` 的 27 个 Q4 名称；每个 GGUF 的实际
+子集与计数仍由 loader contract 校验。
+这些 strict Q64 张量正常时必须走 MMVQ；padding 清理冲突、激活非 F32 或
+输出非 F32 时记录 fallback 后立即 abort，禁止静默退到 cuBLAS。其他普通
+Q64 tensor 不计入 strict 统计或 activation trace。
 
-门禁：`Q4_0_64`、`Q8_0_64`。可选环境变量 `REEX_Q64_PSUM_BITS` 截断整数 Psum，模拟有限位宽。`LLAMA_REEX_Q64_TRACE` 只控制 strict dispatch/fallback 日志和一次 activation sample；strict hit 的 hits/unique/fallbacks 统计不依赖该变量。统计 API 为 `ggml_reex_cuda_reset_q64_w8a8_stats`、`ggml_reex_cuda_get_q64_w8a8_{hits,unique_hits,fallbacks}`；hit/fallback 计数、unique/log 集合、activation sample claim 和 reset 在同一 mutex 下更新，reset 同时清除日志去重和 activation sampled 状态。hits/fallbacks getter 是无锁 atomic 瞬时读，和并发 reset 之间不承诺跨 getter 的线性一致快照。activation sample 仅为 host diagnostic，BF16 RNE/NaN quieting 和 `roundf` 语义镜像 CUDA staging kernel，不参与计算结果。
+门禁：`Q4_0_64`、`Q8_0_64`。可选环境变量 `REEX_Q64_PSUM_BITS` 截断整数 Psum，模拟有限位宽。`LLAMA_REEX_Q64_TRACE` 只控制 typed strict dispatch/fallback 日志和一次 activation sample；Q8/Q4 strict hit 的 hits/unique/fallbacks 统计不依赖该变量。统计 API 为 `ggml_reex_cuda_reset_q64_w8a8_stats`、`ggml_reex_cuda_get_q64_w8a8_{hits,unique_hits,fallbacks}`；这些旧 `w8a8` 名称为 ABI 兼容保留，实际同时统计 typed Q8 与 Q4。hit/fallback 计数、unique/log 集合、activation sample claim 和 reset 在同一 mutex 下更新，reset 同时清除日志去重和 activation sampled 状态。hits/fallbacks getter 是无锁 atomic 瞬时读，和并发 reset 之间不承诺跨 getter 的线性一致快照。activation sample 仅为 host diagnostic，BF16 RNE/NaN quieting 和 `roundf` 语义镜像 CUDA staging kernel，不参与计算结果。
 
 **自有文件。**
 
@@ -108,7 +118,7 @@ Qwen3.5 视觉 W8A8 strict enforcement 只识别固定 83 个 `Q8_0_64` 权重�
 - MMQ 模板实例仍编译、热路径不用：`ggml/src/ggml-cuda/template-instances/mmq-instance-q*_64.cu`
 - HW dump（默认关）：`ggml/include/reex/ggml-reex-q64-hw-dump.h`、`ggml/src/ggml-reex-q64-hw-dump.c`、`ggml/src/ggml-cuda/reex/reex_q64_hw_dump.*`
 - 回归测试：`tests/reex/src/test-reex-q64-activation-scale.cpp`（公开 `ggml_mul_mat`，CPU Q64 路径对照 CUDA decode / prefill）
-- Strict host 测试：`tests/reex/src/test-reex-q64-strict-dispatch.cpp`（83 个精确正例、关键反例、普通 Q8 排除、trace 环境变量与 reset/unique 统计）
+- Strict host 测试：`tests/reex/src/test-reex-q64-strict-dispatch.cpp`（110 个 Q8 + 27 个 Q4 typed 精确正例、关键反例、普通 Q64 排除、trace 环境变量与 reset/unique 统计）
 
 逐文件职责见 [REEX_Q64_CHANGES.md](REEX_Q64_CHANGES.md)。
 
@@ -125,8 +135,8 @@ Qwen3.5 视觉 W8A8 strict enforcement 只识别固定 83 个 `Q8_0_64` 权重�
 | CUDA gather     | `ggml/src/ggml-cuda/getrows.cu`                                                                                                                                                            | `get_rows` 分发                                                               |
 | CUDA MMVQ       | `ggml/src/ggml-cuda/mmvq.cu`                                                                                                                                                               | kernel 表、激活量化器、大 batch 按 ≤8 列切块；strict activation diagnostic；可选 HW dump |
 | CUDA MMQ        | `ggml/src/ggml-cuda/mmq.cu`、`mmq.cuh`                                                                                                                                                   | 表项仍在；Q64 热路径被`ggml-cuda.cu` 挡住                                     |
-| CUDA 调度       | `ggml/src/ggml-cuda/ggml-cuda.cu`                                                                                                                                                          | `supports_op`、`mul_mat` 强制 MMVQ、strict Vision W8A8 abort/统计接缝、`mul_mat_id` 分块、fusion 对 Q64 关闭 |
-| 测试登记        | `tests/reex/CMakeLists.txt`                                                                                                                                                                 | Q64 host classifier；Q64 + CUDA 时激活 scale 回归；Q64 + BF16 scale + CUDA 时 strict stats |
+| CUDA 调度       | `ggml/src/ggml-cuda/ggml-cuda.cu`                                                                                                                                                          | `supports_op`、`mul_mat` 强制 MMVQ、typed strict Vision Q64 abort/统计接缝、`mul_mat_id` 分块、fusion 对 Q64 关闭 |
+| 测试登记        | `tests/reex/CMakeLists.txt`                                                                                                                                                                 | Q64 host classifier；Q64 + CUDA 时激活 scale 回归；Q64 + BF16 scale + CUDA 时 typed strict stats |
 | 量化            | `src/llama-quant.cpp`                                                                                                                                                                      | ftype→ggml_type、张量回退仍落在 block-64                                       |
 | 加载            | `src/llama-model-loader.cpp`                                                                                                                                                               | ftype 名称与类型映射                                                            |
 | CLI             | `tools/quantize/quantize.cpp`                                                                                                                                                              | `llama-quantize` 注册 Q64 格式名                                              |
@@ -539,20 +549,38 @@ Serving：只改路由存储 0.0038；gate + 当前 decode 2D/3D FMA 0.0075；�
 带 SHA256 的 calibration JSONL，作为视觉量化校准数据辅助工具，不生成
 vision-perplexity dataset。
 
+视觉导出公开模式为 `w8a8` 和 `w8w4a8`。默认校准是
+block-64/FP16-scale/W8A8/BF16-fallback/no-padding；block size 固定为 64。可选
+`--vision-quant-pad` 对架构 adapter 选中的所有未对齐视觉 Linear 补输入列，mtmd 根据
+逐 tensor plan 对对应 MatMul 激活补零。不传 flag 时未对齐目标使用 fallback dtype。
+
+新部署 sidecar format 为 `vision-quant-plan`；GGUF 使用 `reex.vision.quant.*`
+policy 和完整 tensor arrays，不再写四个固定 contract。calibration/sidecar 只量化权重；
+strict Q64 Linear runtime 对激活做动态 A8，Attention MatMul 仍为浮点（独立 Sage 视觉
+开关的行为见上一节）。FP16-scale/BF16-scale plan 分别要求
+`GGML_REEX_BF16_SCALE=OFF/ON` build，错配会被 loader 拒绝。
+
 | 方法        | 产物                            | 之后                                                       |
 | ----------- | ------------------------------- | ---------------------------------------------------------- |
 | GPTQ        | HF staging + packed Q64 sidecar | 转换器**直接写** Q64 GGUF，禁止再 `llama-quantize` |
 | AWQ         | 融了 scale/clip 的浮点 HF       | F16 GGUF →`llama-quantize`                              |
 | SmoothQuant | 平滑后的浮点 HF                 | 同上                                                       |
 | SpinQuant   | R1/R2/R4 旋转（可再接 GPTQ）    | 视是否 GPTQ                                                |
-| Vision PTQ  | 校准视觉权重与 scale 的 sidecar | 转换器覆盖 mmproj 权重后写 Q8_0 / Q8_0_64 GGUF             |
+| Vision PTQ  | 校准视觉权重与 scale 的 sidecar | 转换器直接写 Q8_0 / Q8_0_64 / Q4_0_64 mmproj GGUF          |
+
+Vision GPTQ 的 Q8 sidecar 可写新 plan 并导出；Q4 GPTQ sidecar 当前仅供离线分析，
+只允许 BF16 scale，Vision converter 明确拒绝导出。mixed GGUF 的 Q4 来自 PTQ4ViT
+W8W4A8 plan sidecar，不是 GPTQ Q4 sidecar。
 
 算法细节在 `llm_quant/README.md`、`llm_quant/docs/` 和 `vision_quant/README.md`。
 
 **自有文件。**
 
 - 包：`llm_quant/`（`gptq/`、`awq/`、`smoothquant/`、`spinquant/`、`adapters/`）
-- 视觉包：`vision_quant/`（校准、PTQ4ViT、Q8_0/Q8_0_64、sidecar、GGUF adapter、测试与文档）；其中 `scripts/generate_image_data.py` 及 `tests/test_generate_image_data.py` 是校准图片导出辅助工具及其离线测试
+- 视觉包：`vision_quant/`（校准、PTQ4ViT、Q8_0_64、`q4_0_64.py`、`plan.py`、sidecar、GGUF adapter、测试与文档）；`sidecar.py` 校验 policy、source-plan digest/coverage、logical/stored shape 和每 tensor format
+- 配对消融：`derive_paired_sidecar.py` 按 semantic role 把量化 tensor 移到 fallback；`check_ab_identity.py` 从 sidecar/GGUF plan 推导允许差异；`paired_bootstrap.py` 分析 VLPPL002 配对 delta；测试位于 `vision_quant/tests/test_ablation_tools.py`
+- strict tensor-flag 回归位于 `tests/reex/src/test-reex-q64-strict-dispatch.cpp`；旧固定 contract helper 已删除
+- 校准图片工具：`vision_quant/scripts/generate_image_data.py`；离线测试位于 `vision_quant/tests/test_generate_image_data.py`
 - 根脚本：`export_gptq_hf.py`、`export_awq_hf.py`、`export_nvfp4_hf.py`、`export_spinquant_hf.py`、`export_awq_r1learned_qwen35.py`、`optimize_spinquant_r1.py`、`validate_gptq_gguf.py`
 
 **官方接缝。**
@@ -569,11 +597,16 @@ vision-perplexity dataset。
 
   - 接收并加载 `VisionQuantGGUFAdapter`，校验模型来源和目标 outtype
   - 在官方 tensor 映射与量化前覆盖校准后的 HF 视觉权重
-  - 增加 `MOSTLY_Q8_0_64` 的 Python 量化分支，并要求 sidecar 被完整消费
+  - 增加 `MOSTLY_Q8_0_64` 分支，按 source plan 直接写 Q8/Q4 packed bytes，要求 sidecar/source plan 被完整消费，并为最终 GGUF tensor 重新生成 resolved plan
+- `conversion/qwen3vl.py` 的 `REEX_VISION_QUANT` 接缝：识别本架构的 attention/MLP/projector/deepstack Linear 和 semantic role；RTN 对任意未对齐目标 Linear 按 policy fallback 或补零
+- `conversion/youtuvl.py`：第二个 vision plan adapter，复用共享 selected-Linear mode/fallback/padding helper，证明 converter 不依赖 Qwen name allowlist
 - `convert_hf_to_gguf.py` 的 `REEX_VISION_QUANT` 接缝：
 
   - 官方 `--outtype` 增加 `q8_0_64`（整段参数包在 `REEX_VISION_QUANT BEGIN/END`）
-  - CLI 增加 `--vision-quant-sidecar`；sidecar 仅允许本地 `--mmproj` 的 Q8_0 / Q8_0_64 导出，并传入 `ModelBase`
+  - CLI 增加 `--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype` 和 `--vision-quant-pad`；旧 vision contract/precision/pad-ffn 参数已删除，不兼容
+- `tools/mtmd/clip.cpp`、`clip-graph.h`、`clip-model.h` 和 `tools/mtmd/CMakeLists.txt`：校验 plan 数组覆盖实际 GGUF tensor set/type/shape；按 `(logical K, stored K)` 动态补 activation；在实际 weight tensor 上设置 strict Q64 flag
+- `ggml/include/ggml.h`、CUDA strict dispatch/trace：增加 `GGML_TENSOR_FLAG_REEX_VISION_Q64`；不再按 Qwen name 或全局 registry 分类
+- `tests/reex/CMakeLists.txt`：登记 Q4/Q8 tensor-flag strict dispatch 与 stats 回归
 - `convert_hf_to_gguf.py` 的 MTP CLI 接缝：`--no-mtp` 为 help/error 中的 canonical spelling，`--no-nextn` 保留为写入同一 `no_mtp` dest 的兼容 alias。
 - `gguf-py/gguf/constants.py`：`Q8_0_64` / `MOSTLY_Q8_0_64 = 517`（500–529 私有号段）
 
@@ -673,7 +706,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | `REEX_Q64_HW_DUMP`                                            | 关        | 编译期 MMVQ dump                                        |
 | `GGML_REEX_KV_EXPERIMENTAL`                                   | OFF       | 目前无源码引用                                          |
 
-运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`。
+运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`LLAMA_REEX_PAD_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype`、`--vision-quant-pad`。
 
 ---
 
@@ -693,4 +726,4 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
 11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
 
-更新日期：2026-09-07。
+更新日期：2026-09-09。

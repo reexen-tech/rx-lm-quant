@@ -1378,7 +1378,7 @@ void ggml_cuda_mul_mat_vec_q(
     }
 // === REEX BEGIN: activation sampling is diagnostic-only and strict-vision-only ===
 #if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
-    if (src0->type == GGML_TYPE_Q8_0_64 && reex_q64_is_strict_vision_w8a8_name(src0->name)) {
+    if (src0->type == GGML_TYPE_Q8_0_64 && reex_q64_is_strict_vision_weight(src0)) {
         ggml_reex_cuda_trace_q64_activation(src0, src1_d, src1_q8_1.get(), ne10, stream);
     }
 #endif

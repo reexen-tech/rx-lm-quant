@@ -38,6 +38,8 @@ class VisionGPTQConfig:
     max_tokens_per_image: int = 4096
     hessian_input: str = "a8"
     normalize_per_image: bool = True
+    scale_dtype: str = "fp16"
+    fallback_dtype: str = "bf16"
 
     def __post_init__(self) -> None:
         if self.format_name not in {"Q4_0_64", "Q8_0_64"}:
@@ -50,6 +52,12 @@ class VisionGPTQConfig:
             raise ValueError("max_tokens_per_image must be positive")
         if self.hessian_input not in {"bf16", "a8"}:
             raise ValueError("hessian_input must be bf16 or a8")
+        if self.scale_dtype not in {"fp16", "bf16"}:
+            raise ValueError("scale_dtype must be fp16 or bf16")
+        if self.format_name == "Q4_0_64" and self.scale_dtype != "bf16":
+            raise ValueError("analysis-only Q4_0_64 GPTQ requires bf16 scales")
+        if self.fallback_dtype not in {"f16", "bf16", "f32"}:
+            raise ValueError("fallback_dtype must be f16, bf16 or f32")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -86,11 +94,13 @@ class VisionGPTQRunner:
             PTQ4ViTWeightConfig(
                 metric="mse",
                 block_size=64,
-                scale_dtype="bf16",
+                scale_dtype=self.config.scale_dtype,
+                fallback_dtype=self.config.fallback_dtype,
+                pad=False,
             )
         )
         self.block_format = format_for_name(
-            self.config.format_name, scale_dtype="bf16"
+            self.config.format_name, scale_dtype=self.config.scale_dtype
         )
 
     @staticmethod
@@ -136,12 +146,14 @@ class VisionGPTQRunner:
             rows = rows.index_select(0, indices)
         if self.config.hessian_input == "a8":
             grouped = rows.reshape(rows.shape[0], -1, 64)
-            _scale_f32, scales = find_scales(grouped, scale_dtype="bf16")
+            _scale_f32, scales = find_scales(
+                grouped, scale_dtype=self.config.scale_dtype
+            )
             codes = quantize_with_scales(
-                grouped, scales, scale_dtype="bf16"
+                grouped, scales, scale_dtype=self.config.scale_dtype
             )
             rows = dequantize_with_scales(
-                codes, scales, scale_dtype="bf16"
+                codes, scales, scale_dtype=self.config.scale_dtype
             ).reshape_as(rows)
         if self.config.normalize_per_image:
             rows = rows / math.sqrt(rows.shape[0])
@@ -172,7 +184,12 @@ class VisionGPTQRunner:
     def _skipped_tensors(self) -> list[dict[str, Any]]:
         skipped = []
         for name, tensor in self.model.state_dict().items():
-            decision = classify_qwen_weight(name, tensor, block_size=64)
+            decision = classify_qwen_weight(
+                name,
+                tensor,
+                block_size=64,
+                fallback_dtype=self.config.fallback_dtype,
+            )
             if name.endswith(("weight", "bias")) and not decision.quantize:
                 skipped.append(
                     {
@@ -180,6 +197,7 @@ class VisionGPTQRunner:
                         "shape": list(tensor.shape),
                         "target_dtype": decision.target_dtype,
                         "reason": decision.reason,
+                        "role": decision.role,
                     }
                 )
         return skipped
@@ -299,6 +317,12 @@ class VisionGPTQRunner:
                         result = quantizer.rtn_fallback(reason=str(error))
 
                     source_name = f"{self.source_prefix}{name}.weight"
+                    decision = classify_qwen_weight(
+                        f"{name}.weight",
+                        module.weight,
+                        block_size=64,
+                        fallback_dtype=self.config.fallback_dtype,
+                    )
                     quantized_weights[source_name] = result.dequant.detach().cpu()
                     scales[source_name] = result.scales.detach().cpu()
                     fixed_blocks = int(result.fixed_point.sum().item())
@@ -310,6 +334,7 @@ class VisionGPTQRunner:
                             "source_name": source_name,
                             "shape": list(module.weight.shape),
                             "target_dtype": self.config.format_name,
+                            "role": decision.role,
                             "method": result.method,
                             "fallback_reason": result.fallback_reason,
                             "loss": result.loss,
@@ -335,6 +360,7 @@ class VisionGPTQRunner:
         return CalibrationResult(
             weights=quantized_weights,
             scales=scales,
+            formats={name: self.config.format_name for name in quantized_weights},
             tensor_stats=tensor_stats,
             skipped_tensors=self._skipped_tensors(),
             objective_metrics=objective_metrics,

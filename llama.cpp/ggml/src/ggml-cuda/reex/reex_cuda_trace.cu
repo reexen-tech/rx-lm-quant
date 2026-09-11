@@ -1,6 +1,6 @@
 #include "reex_cuda_trace.cuh"
 
-#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+#ifdef GGML_USE_REEX_Q64
 #include "reex_q64_strict_dispatch.h"
 
 #include <array>
@@ -18,10 +18,12 @@
 namespace {
 std::atomic<int> g_reex_cuda_q8_mul_mat_hits{0};
 std::atomic<int> g_reex_cuda_q8_mul_mat_id_hits{0};
-#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+#ifdef GGML_USE_REEX_Q64
 std::atomic<int> g_reex_cuda_q64_w8a8_hits{0};
 std::atomic<int> g_reex_cuda_q64_w8a8_fallbacks{0};
+#ifdef GGML_REEX_BF16_SCALE
 std::atomic<bool> g_reex_cuda_q64_activation_sampled{false};
+#endif
 std::mutex g_reex_cuda_q64_w8a8_sets_mutex;
 std::unordered_set<std::string> g_reex_cuda_q64_w8a8_unique_names;
 std::unordered_set<std::string> g_reex_cuda_q64_w8a8_logged_names;
@@ -31,6 +33,7 @@ static bool reex_q64_trace_enabled() {
     return value != nullptr && value[0] != '\0' && value[0] != '0';
 }
 
+#ifdef GGML_REEX_BF16_SCALE
 static uint16_t reex_q64_bf16_rne_bits(float value) {
     uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -47,6 +50,7 @@ static float reex_q64_bf16_bits_to_f32(uint16_t bits) {
     return value;
 }
 #endif
+#endif
 }
 
 extern "C" void ggml_reex_cuda_reset_q8_stats(void) {
@@ -62,12 +66,14 @@ extern "C" int ggml_reex_cuda_get_q8_mul_mat_id_hits(void) {
     return g_reex_cuda_q8_mul_mat_id_hits.load(std::memory_order_relaxed);
 }
 
-#if defined(GGML_USE_REEX_Q64) && defined(GGML_REEX_BF16_SCALE)
+#ifdef GGML_USE_REEX_Q64
 extern "C" void ggml_reex_cuda_reset_q64_w8a8_stats(void) {
     std::lock_guard<std::mutex> lock(g_reex_cuda_q64_w8a8_sets_mutex);
     g_reex_cuda_q64_w8a8_hits.store(0, std::memory_order_relaxed);
     g_reex_cuda_q64_w8a8_fallbacks.store(0, std::memory_order_relaxed);
+#ifdef GGML_REEX_BF16_SCALE
     g_reex_cuda_q64_activation_sampled.store(false, std::memory_order_relaxed);
+#endif
     g_reex_cuda_q64_w8a8_unique_names.clear();
     g_reex_cuda_q64_w8a8_logged_names.clear();
 }
@@ -87,8 +93,7 @@ extern "C" int ggml_reex_cuda_get_q64_w8a8_fallbacks(void) {
 
 void ggml_reex_cuda_note_q64_w8a8_hit(
         const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst) {
-    if (src0 == nullptr || src0->type != GGML_TYPE_Q8_0_64 ||
-        !reex_q64_is_strict_vision_w8a8_name(src0->name)) {
+    if (!reex_q64_is_strict_vision_weight(src0)) {
         return;
     }
 
@@ -105,19 +110,24 @@ void ggml_reex_cuda_note_q64_w8a8_hit(
         return;
     }
 
+#ifdef GGML_REEX_BF16_SCALE
     constexpr const char * scale_dtype = "bf16";
+#else
+    constexpr const char * scale_dtype = "fp16";
+#endif
+    const char * multiply = src0->type == GGML_TYPE_Q4_0_64 ? "int4xint8" : "int8xint8";
     std::fprintf(stderr,
-        "REEX_Q64_W8A8 dispatch=mmvq tensor=%s group=64 weight_scale=%s activation_scale=%s "
-        "multiply=int8xint8 accumulate=int32 src1_type=%s dst_type=%s ncols=%lld\n",
-        src0->name, scale_dtype, scale_dtype,
+        "REEX_Q64_STRICT dispatch=mmvq tensor=%s weight_type=%s group=64 weight_scale=%s activation_scale=%s "
+        "multiply=%s accumulate=int32 src1_type=%s dst_type=%s ncols=%lld\n",
+        src0->name, ggml_type_name(src0->type), scale_dtype, scale_dtype,
+        multiply,
         src1 ? ggml_type_name(src1->type) : "null",
         dst ? ggml_type_name(dst->type) : "null",
         (long long) (src1 ? src1->ne[1] : 0));
 }
 
 void ggml_reex_cuda_note_q64_w8a8_fallback(const ggml_tensor * src0, const char * reason) {
-    if (src0 == nullptr || src0->type != GGML_TYPE_Q8_0_64 ||
-        !reex_q64_is_strict_vision_w8a8_name(src0->name)) {
+    if (!reex_q64_is_strict_vision_weight(src0)) {
         return;
     }
     bool should_log = false;
@@ -127,8 +137,8 @@ void ggml_reex_cuda_note_q64_w8a8_fallback(const ggml_tensor * src0, const char 
         should_log = reex_q64_trace_enabled();
     }
     if (should_log) {
-        std::fprintf(stderr, "REEX_Q64_W8A8 dispatch=fallback tensor=%s reason=%s\n",
-            src0->name, reason ? reason : "unknown");
+        std::fprintf(stderr, "REEX_Q64_STRICT dispatch=fallback tensor=%s weight_type=%s reason=%s\n",
+            src0->name, ggml_type_name(src0->type), reason ? reason : "unknown");
     }
 }
 #endif
@@ -153,7 +163,7 @@ void ggml_reex_cuda_trace_q64_activation(
         int64_t ne10,
         cudaStream_t stream) {
     if (src0 == nullptr || src0->type != GGML_TYPE_Q8_0_64 ||
-        !reex_q64_is_strict_vision_w8a8_name(src0->name) ||
+        !reex_q64_is_strict_vision_weight(src0) ||
         src1_d == nullptr || src1_q8_1 == nullptr || ne10 < 64 ||
         !reex_q64_trace_enabled()) {
         return;
