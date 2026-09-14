@@ -460,7 +460,8 @@ Serving：只改路由存储 0.0038；gate + 当前 decode 2D/3D FMA 0.0075；�
 `[-127,127]` / `[-32767,32767]` 饱和，再反量化为 F32。
 
 开关 `GGML_REEX_LINEAR_ATTN_FIXED_SIM`，默认 OFF；开启时要求
-`GGML_REEX_BF16_SCALE=ON`。
+`GGML_REEX_BF16_SCALE=ON`。开启后内部 MAC 配方固化为 S / V / conv / Q / K = INT8、
+Decode `kδᵀ` 的 δ = INT16，无运行时位宽环境变量。
 
 **自有文件。**
 
@@ -468,9 +469,9 @@ Serving：只改路由存储 0.0038；gate + 当前 decode 2D/3D FMA 0.0075；�
 - CUDA：`ggml/src/ggml-cuda/reex/reex_fixed_quant_roundtrip.*`；
   `reex_gated_delta_net_fixed.*` 为 tagged fused GDN；
   `reex_gdn_fixed_mm.*` 为 chunking/AR 图上的 F32 定点 GEMM 与 AR `kδᵀ`；
-  `reex_ssm_conv_fixed.cuh` 为 Conv INT16×INT8 helper。fused kernel 保持 fused operator，不拆图；每个 block 拥有完整列向量，
-  Q/K/gate/beta 按真实 ≤64 元素块做 INT8，state/V/KV reduction/prediction/residual/delta
-  按真实 ≤64 元素块做 INT16，scale 均为 BF16 RNE。
+  `reex_ssm_conv_fixed.cuh` 为 Conv INT8×INT8 helper。fused kernel 保持 fused operator，不拆图；每个 block 拥有完整列向量。
+  编译期配方（Qwen3.5-9B 消融结论）：S / V / conv / Q / K / gate / beta 沿真实 ≤64 元素块做 INT8；
+  仅 Decode `kδᵀ` 的 δ 一侧为 INT16。scale 均为 BF16 RNE。无运行时位宽环境变量。
 - 测试：`tests/reex/src/test-reex-fixed-quant-roundtrip.cpp`
 
 **官方接缝。**
@@ -481,7 +482,7 @@ Serving：只改路由存储 0.0038；gate + 当前 decode 2D/3D FMA 0.0075；�
 - `ggml/src/ggml-cuda/ggml-cuda.cu`：CUDA dispatch：roundtrip op；tagged `MUL_MAT`/`MUL` 转 `reex_gdn_fixed_mm`；`supports_op`。
 - `ggml/src/ggml-cuda/gated_delta_net.cu`：读标签后 **tagged** fused 节点转给 `ggml_cuda_op_reex_gated_delta_net_fixed` 后 return；untagged 仍走官方 fused kernel。
 - `ggml/src/ggml-cuda/reex/reex_gdn_fixed_mm.*`：chunking / AR 的 F32/BF16 容器定点 GEMM（BF16 先转 F32 再沿 K 每 64 元素 INT MAC）以及 AR `kδᵀ` = `matmul(S×1, 1×S)`（INT 乘再 × scale）。可与 `GGML_REEX_GDN_STEP_BF16` 同时开。
-- `ggml/src/ggml-cuda/reex/reex_ssm_conv_fixed.cuh`：Conv INT16×INT8 device helper；官方 `ssm-conv.cu` 只留 tagged 接缝。
+- `ggml/src/ggml-cuda/reex/reex_ssm_conv_fixed.cuh`：Conv INT8×INT8 device helper；官方 `ssm-conv.cu` 只留 tagged 接缝。
 - `src/models/delta-net-base.cpp`：`build_delta_net_chunking` / `build_delta_net_autoregressive` 的 tensor×tensor MAC 走 `reex_gdn_mul_mat_fixed`（FIXED_SIM 时压过 `GDN_STEP_BF16` 的 BF16 GEMM）。
 - `src/models/qwen35.cpp`、`qwen35moe.cpp`：投影始终 `build_lora_mm`；Conv 打标（权重 F32/BF16，仿真 INT8）；fused GDN 仍可打标。不覆盖 L2 / gated RMSNorm。
 - CMake：`ggml/CMakeLists.txt` 选项（要求 `GGML_REEX_BF16_SCALE` + `GGML_CUDA`）；CPU/CUDA/`ggml-base` 源文件与宏；`tests/reex/CMakeLists.txt` 登记 `test-reex-fixed-quant-roundtrip`。
@@ -697,7 +698,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | `GGML_REEX_BF16_FMA`                                          | OFF       | BF16`__hfma2`（decode mmvf + 2D/3D SIMT GEMM）     |
 | `GGML_REEX_GDN_STEP_BF16`                                     | ON        | GDN state BF16；BF16×BF16 走 `reex_gdn_bf16_mm`（HFMA2） |
 | `GGML_REEX_BF16_MMVF`                                         | OFF       | decode mmvf 的 BF16`__hfma2`                          |
-| `GGML_REEX_LINEAR_ATTN_FIXED_SIM`                             | OFF       | Linear Attention INT8/INT16 fake quant；要求 BF16 scale |
+| `GGML_REEX_LINEAR_ATTN_FIXED_SIM`                             | OFF       | Linear Attention 定点仿真：S/V/conv/QK INT8，Decode δ INT16；要求 BF16 scale |
 | `REEX_TURBOQUANT`                                             | OFF       | TurboQuant                                              |
 | `REEX_SAGE_A8W8`                                              | ON        | SageAttention A8W8                                      |
 | `REEX_SAGE_VISION`                                            | OFF       | 视觉 SageAttention                                      |

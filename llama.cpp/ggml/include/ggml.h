@@ -2515,6 +2515,8 @@ extern "C" {
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
             int                   quant_bits);
+    // Tag SSM_CONV or fused GATED_DELTA_NET. Recipe is compile-time only:
+    // conv / S / V / Q / K = INT8; Decode δ (kδᵀ) = INT16.
     GGML_API void ggml_reex_mark_linear_attn_fixed_sim(
             struct ggml_tensor * node,
             int                  weight_bits);
