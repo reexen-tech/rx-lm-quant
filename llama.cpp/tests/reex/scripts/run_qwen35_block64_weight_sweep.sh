@@ -20,7 +20,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN="$SCRIPT_DIR/run_qwen35_block64_gpu_docker.sh"
-OUT="${BLOCK64_OUT:-/mnt/data8t/zcx/aimet_rx/llama.cpp/tests/reex/results/qwen35b_a3b_block64_tensor}"
+OUT="${BLOCK64_OUT:-/mnt/data8t/zcx/rx-lm-quant/llama.cpp/tests/reex/results/qwen35b_a3b_block64_tensor}"
 MODEL_DIR="${SWEEP_MODEL_DIR:-/mnt/data8t/share/models/Qwen/Qwen3.5-35B-A3B}"
 MODEL_F16="${MODEL_F16:-$MODEL_DIR/Qwen3.5-35B-A3B-f16.gguf}"
 SWEEP_TYPES="${SWEEP_TYPES:-Q8_0_64 Q2_K_64 Q3_K_64 Q4_K_64 Q5_K_64 Q6_K_64}"

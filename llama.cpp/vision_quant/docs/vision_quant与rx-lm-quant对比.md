@@ -1,4 +1,4 @@
-# vision_quant：aimet_rx 与 rx-lm-quant Git 差异及迁移规格
+# vision_quant：迁移源工作树与 rx-lm-quant Git 差异及迁移规格
 
 首次对比日期：2026-09-09；plan-driven 实现与验证更新：2026-09-11。
 
@@ -54,7 +54,7 @@ Q8。新增其他视觉编码器时必须实现对应 adapter，不能把结构�
 
 ### 0.3 迁移结果对比
 
-| 维度 | aimet_rx 迁移源/旧目标方案 | 当前 rx-lm-quant working tree |
+| 维度 | 迁移源/旧目标方案 | 当前 rx-lm-quant working tree |
 | --- | --- | --- |
 | 公开选择 | precision plan、算子专用 padding、固定 contract | mode、scale、fallback、通用 vision padding |
 | block size | 32/64 并存 | Vision 部署固定 64 |
@@ -229,7 +229,7 @@ metadata/runtime reader；旧 `--vision-quant-contract`、`--precision-plan` 和
   新公开接口的全矩阵状态写为 E2E 完成。
 - 本阶段不实现 `w4a4` 或 `w8a16`。
 
-本文以 Git 提交、工作树 diff 和源码行为为依据，说明 `aimet_rx` 当前未提交的 ViT
+本文以 Git 提交、工作树 diff 和源码行为为依据，说明迁移源工作树当时未提交的 ViT
 mixed precision / `ffn_down` padding / v2 contract 实现，相对 `rx-lm-quant` 当前主线多了
 什么，以及如何在不覆盖 rx 后续演进的前提下完成迁移。
 
@@ -237,7 +237,7 @@ mixed precision / `ffn_down` padding / v2 contract 实现，相对 `rx-lm-quant`
 
 | 角色 | 仓库与分支 | 基线 | 工作树状态 |
 | --- | --- | --- | --- |
-| 源端 | `aimet_rx` / `zrk` | `965afe67623aa27e69c8fb9ad89c29f9d981241e` | dirty；本文范围内 22 个 tracked 文件修改（`+1563/-125`）和 7 个 untracked 文件 |
+| 源端 | `rx-lm-quant` / `zrk`（迁移源工作树） | `965afe67623aa27e69c8fb9ad89c29f9d981241e` | dirty；本文范围内 22 个 tracked 文件修改（`+1563/-125`）和 7 个 untracked 文件 |
 | 目标端 | `rx-lm-quant` / `main` | `8f1d8c4ccffd6cc8706ce56f19f55bcde1370e59` | tracked 文件干净；未跟踪构建目录 `cuda_bf16scale_fa_vision_q64/` 不参与比较 |
 
 重要限制：源端的 mixed/v2 能力还不属于一个可引用的 Git commit。本文比较的是

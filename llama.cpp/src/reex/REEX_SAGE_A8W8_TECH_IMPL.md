@@ -3,7 +3,7 @@
 > 只覆盖满足**自研 NPU Tensor A8W8 统一定点矩阵乘**的实现：Prefill 与 Decode 两阶段的
 > **KV cache 量化存取 → KQ A8W8 → PV A8W8**。Softmax 保持 FP。
 > 定点合同：`INT8 × INT8 → INT32 → × scale`，且 scale 必须能提出归约维（否则非 NPU 合同）。
-> MMQ 回退路径不满足该合同，本文不展开。目标仓库 `/mnt/data1/llq/aimet_rx_github/llama.cpp`。
+> MMQ 回退路径不满足该合同，本文不展开。目标仓库 `/mnt/data1/llq/rx-lm-quant/llama.cpp`。
 
 ## 如何打开（一宏全开，给使用者）
 

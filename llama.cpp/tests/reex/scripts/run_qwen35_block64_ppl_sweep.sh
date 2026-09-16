@@ -8,8 +8,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN="$SCRIPT_DIR/run_qwen35_block64_gpu_docker.sh"
 CONTAINER="${BLOCK64_CONTAINER:-quant-gru-cuda128}"
-WORKDIR="${BLOCK64_WORKDIR:-/mnt/data8t/zcx/aimet_rx/llama.cpp}"
-OUT="${BLOCK64_OUT:-/mnt/data8t/zcx/aimet_rx/llama.cpp/tests/reex/results/qwen35b_a3b_block64_tensor/ppl}"
+WORKDIR="${BLOCK64_WORKDIR:-/mnt/data8t/zcx/rx-lm-quant/llama.cpp}"
+OUT="${BLOCK64_OUT:-/mnt/data8t/zcx/rx-lm-quant/llama.cpp/tests/reex/results/qwen35b_a3b_block64_tensor/ppl}"
 LOG_DIR="${PPL_LOG_DIR:-/tmp/qwen35_block64_ppl_logs}"
 # B=8 七组 + Q4_0_64 B=off
 PPL_TYPES="${PPL_TYPES:-Q4_0_64 Q8_0_64 Q2_K_64 Q3_K_64 Q4_K_64 Q5_K_64 Q6_K_64}"

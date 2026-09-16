@@ -209,7 +209,7 @@ def process_case(case_dir, n_expert, keep_raw):
 
 def main():
     ap = argparse.ArgumentParser(description="MoE dump post-process (raw .bin -> .npy)")
-    ap.add_argument("--root", default="/mnt/data8t/zcx/aimet_rx/llama.cpp/output",
+    ap.add_argument("--root", default="/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output",
                     help="output root containing case_XX dirs and run_metadata.json")
     ap.add_argument("--keep-raw", action="store_true",
                     help="keep raw .bin intermediates (default: delete after conversion)")

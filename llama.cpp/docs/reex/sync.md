@@ -204,12 +204,12 @@ validate 仅接受已组装的 `candidate_complete_unvalidated` 候选。开始�
 
 ## 原目录快照入口
 
-1. 冻结旧官方 SHA、目标官方 SHA、`aimet_rx` SHA。
+1. 冻结旧官方 SHA、目标官方 SHA、`rx-lm-quant` SHA。
 2. 用 `scripts/reex/skills/reex-upstream-sync/scripts/sync_official_snapshot.py` 生成全量 JSON 和 copy/replace/delete 清单（清单不入库）。
 3. 在独立候选目录做机械同步；双方都改的文件以目标官方为底稿，再移植 REEX 增量（`=== REEX BEGIN/END ===` 或 `reex/`）。
 4. 审核内部独有文件；构建产物、日志、GGUF 不进源码树。
 5. 扫冲突标记、旧类型编号、无 REEX 标记的内部 diff。
-6. 通过官方等价、产品默认、REEX 构建矩阵和模型回归后，一次性覆盖 `aimet_rx/llama.cpp`。
+6. 通过官方等价、产品默认、REEX 构建矩阵和模型回归后，一次性覆盖 `rx-lm-quant/llama.cpp`。
 7. 在 `docs/reex/official-merge-log/` 新开一期日志，并更新 [OUR_CHANGES.md](OUR_CHANGES.md) 里过时的基线、接缝、类型号。
 
 在 `llama.cpp` 仓库根生成报告（不改源码）。官方对照树和清单用相对本仓根的路径，不写个人 home 或共享盘绝对路径：
@@ -221,7 +221,7 @@ python3 scripts/reex/skills/reex-upstream-sync/scripts/sync_official_snapshot.py
   --internal . \
   --base-commit <old-official-commit> \
   --official-commit <new-official-commit> \
-  --internal-commit <aimet-rx-commit> \
+  --internal-commit <rx-lm-quant-commit> \
   --report ../sync-work/three-way-inventory.json \
   --copy-list ../sync-work/copy.txt \
   --replace-list ../sync-work/replace.txt \

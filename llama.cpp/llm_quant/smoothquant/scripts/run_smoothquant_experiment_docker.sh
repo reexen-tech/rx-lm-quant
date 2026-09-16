@@ -16,7 +16,7 @@
 set -euo pipefail
 
 CONTAINER="${REEX_SQ_CONTAINER:-quant-gru-cuda128}"
-WORKDIR="${REEX_SQ_WORKDIR:-/workspace/aimet_rx/llama.cpp}"
+WORKDIR="${REEX_SQ_WORKDIR:-/workspace/rx-lm-quant/llama.cpp}"
 
 if ! docker info >/dev/null 2>&1; then
   echo "错误: 无法连接 Docker daemon。" >&2
