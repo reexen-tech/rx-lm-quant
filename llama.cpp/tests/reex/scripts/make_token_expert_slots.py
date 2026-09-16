@@ -24,7 +24,7 @@ import sys
 import numpy as np
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else \
-    "/mnt/data8t/zcx/aimet_rx/llama.cpp/output/case_00"
+    "/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output/case_00"
 
 
 def main():

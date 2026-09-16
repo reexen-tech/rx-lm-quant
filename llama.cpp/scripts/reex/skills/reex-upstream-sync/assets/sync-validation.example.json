@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "description": "CPU build example only. First pass the frozen-L baseline, then replace skipped gates with paired original-model/Q8_0_64 runs and metric comparisons. PPL increase <= 1 percent and Mean KL increase <= 0.001 for each case.",
+  "checks": [
+    {
+      "id": "configure-cpu",
+      "argv": ["cmake", "-S", "{subtree}", "-B", "{output}/cpu-build", "-DGGML_CUDA=OFF", "-DGGML_USE_REEX_Q64=ON"],
+      "timeout_seconds": 300
+    },
+    {
+      "id": "build-tools",
+      "argv": ["cmake", "--build", "{output}/cpu-build", "--target", "llama-cli", "llama-perplexity", "llama-quantize", "--parallel", "2"],
+      "timeout_seconds": 1800
+    },
+    {
+      "id": "original-model-regression",
+      "skip_reason": "Discover local model/data or ask the user. Configure smoke, PPL and KL against frozen pre-sync original-model logits, followed by compare_sync_metrics.py; pin baseline evidence and inputs."
+    },
+    {
+      "id": "q8-0-64-regression",
+      "skip_reason": "Quantize the same original model anew using candidate llama-quantize --pure Q8_0_64. Configure smoke, PPL, KL using the same pre-sync logits and compare_sync_metrics.py; do not reuse old quantized artifacts."
+    }
+  ]
+}

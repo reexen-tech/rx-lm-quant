@@ -1,0 +1,3 @@
+interface:
+  display_name: "REEX 上游同步"
+  short_description: "Sync upstream llama.cpp while preserving REEX behavior"

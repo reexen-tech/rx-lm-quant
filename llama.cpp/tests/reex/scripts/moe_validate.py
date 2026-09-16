@@ -125,7 +125,7 @@ def validate_layer(layer_dir, n_expert):
 
 def main():
     ap = argparse.ArgumentParser(description="MoE dump strict validation")
-    ap.add_argument("--root", default="/mnt/data8t/zcx/aimet_rx/llama.cpp/output")
+    ap.add_argument("--root", default="/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output")
     ap.add_argument("--n-expert", type=int, default=None)
     args = ap.parse_args()
 

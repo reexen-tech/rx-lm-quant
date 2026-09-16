@@ -44,7 +44,7 @@ AWQ 和 SmoothQuant 的 F16 文件是各自预处理后的 staging，只能用�
 Qwen3.5-9B 已完成 benchmark 的三类 F16 输入为独立产物：
 
 ```text
-baseline:     /mnt/data3/runke.zhong/research/projects/aimet_rx/results/2026-08-10_Qwen3.5-9B_Baseline/Qwen3.5-9B-f16.gguf
+baseline:     /mnt/data3/runke.zhong/research/projects/rx-lm-quant/results/2026-08-10_Qwen3.5-9B_Baseline/Qwen3.5-9B-f16.gguf
 AWQ staging:  /mnt/data2/yan.huang.srv/Qwen3.5-9B-AWQ-SQ/gguf/model-awq-f16.gguf
 SQ staging:   /mnt/data2/yan.huang.srv/Qwen3.5-9B-AWQ-SQ/gguf/model-smoothquant-f16.gguf
 ```

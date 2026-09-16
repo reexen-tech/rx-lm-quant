@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 
-REPO = Path("/home/chengxing.zou.srv/projects/aimet_rx/llama.cpp")
+REPO = Path("/home/chengxing.zou.srv/projects/rx-lm-quant/llama.cpp")
 RESULT_ROOT = REPO / "tests/reex/results/ada300_pwnl_lut_qwen35"
 GGUF_MANIFEST = RESULT_ROOT / "artifacts/gguf-manifest.json"
 CONTAINER = "rx-met-zcx"
@@ -663,7 +663,7 @@ def collect_metadata(preflight_result: dict[str, Any]) -> Path:
         "created_utc": utc_now(),
         "preflight": preflight_result,
         "repositories": {
-            "aimet_rx_llama_cpp": {"path": str(REPO), "head": git_head, "status_short": git_status},
+            "rx_lm_quant_llama_cpp": {"path": str(REPO), "head": git_head, "status_short": git_status},
             "abc_lut_read_only": {"path": str(abc_root), "head": abc_head, "status_short": abc_status},
         },
         "versions": versions,

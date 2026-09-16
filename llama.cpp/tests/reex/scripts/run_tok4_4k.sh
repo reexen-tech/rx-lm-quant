@@ -8,13 +8,13 @@
 #
 # Overridable env: MODEL, OUT, NTOK, TOPK, ARCH_KEY.
 set -euo pipefail
-cd /mnt/data8t/zcx/aimet_rx/llama.cpp
+cd /mnt/data8t/zcx/rx-lm-quant/llama.cpp
 export LD_LIBRARY_PATH="$PWD/build_cuda_q64/bin:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"
 export DUMP_MOE_CONTAINER="${DUMP_MOE_CONTAINER:-quant-gru-cuda128}"
 export DUMP_MOE_GIT_COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
 MODEL="${MODEL:-/mnt/data8t/share/models/Qwen/Qwen3.5-35B-A3B/Qwen3.5-35B-A3B-Q4_0_64.gguf}"
-OUT="${OUT:-/mnt/data8t/zcx/aimet_rx/llama.cpp/output_tok4_4k}"
+OUT="${OUT:-/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output_tok4_4k}"
 NTOK="${NTOK:-4096}"
 TOPK="${TOPK:-4}"
 ARCH_KEY="${ARCH_KEY:-qwen35moe.expert_used_count}"

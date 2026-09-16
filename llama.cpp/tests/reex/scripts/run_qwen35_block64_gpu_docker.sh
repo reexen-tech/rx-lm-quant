@@ -11,7 +11,7 @@
 set -euo pipefail
 
 CONTAINER="${BLOCK64_CONTAINER:-quant-gru-cuda128}"
-WORKDIR="${BLOCK64_WORKDIR:-/mnt/data8t/zcx/aimet_rx/llama.cpp}"
+WORKDIR="${BLOCK64_WORKDIR:-/mnt/data8t/zcx/rx-lm-quant/llama.cpp}"
 BUILD_DIR="${BLOCK64_BUILD_DIR:-build_cuda_q64}"
 OUT_ROOT="${BLOCK64_OUT:-$WORKDIR/tests/reex/results/qwen35b_a3b_block64_tensor}"
 MODEL_F16="${MODEL_F16:-/mnt/data8t/share/models/Qwen/Qwen3.5-35B-A3B/Qwen3.5-35B-A3B-f16.gguf}"
