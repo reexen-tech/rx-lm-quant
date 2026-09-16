@@ -58,6 +58,7 @@ llama_memory_hybrid::llama_memory_hybrid(
             : filter_attn,
         nullptr,
         nullptr,
+        "",
         cparams
     )),
     mem_recr(new llama_memory_recurrent(

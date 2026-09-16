@@ -8,7 +8,7 @@
 |----------|------|
 | **现在**相对官方多了哪些功能、接缝、类型号、开关 | [OUR_CHANGES.md](OUR_CHANGES.md) |
 | **某一次**官方快照怎么合进来的（冻结 SHA、分类、接缝处理） | [official-merge-log/](official-merge-log/README.md) |
-| 那一次合入的精度数字 | [official-merge-log/20260816-ece963f-quality-compare.md](official-merge-log/20260816-ece963f-quality-compare.md) |
+| 本期同步的精度数字与 KL 例外 | [official-merge-log/20260916-e13469a-quality-compare.md](official-merge-log/20260916-e13469a-quality-compare.md)；历史各期见合并日志索引 |
 | **以后怎么再合官方** | [sync.md](sync.md) |
 | 合官方已审核政策（兼容、门禁矩阵、停审） | [MERGE_CONSTRAINTS.md](MERGE_CONSTRAINTS.md) |
 | 合官方产品门禁评测（`--pure`、PPL 口径） | [MERGE_QUALITY.md](MERGE_QUALITY.md) |

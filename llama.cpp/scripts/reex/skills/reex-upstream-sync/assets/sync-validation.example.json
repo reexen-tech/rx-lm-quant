@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "CPU build example only. First pass the frozen-L baseline, then replace skipped gates with paired original-model/Q8_0_64 runs and metric comparisons. PPL increase <= 1 percent and Mean KL increase <= 0.001 for each case.",
+  "description": "CPU build example only. First pass the frozen-L baseline, then replace skipped gates with paired original-model/Q8_0_64 runs and metric comparisons. PPL increase <= 1 percent and candidate-versus-matched-baseline Mean KL <= 0.001 for each case. Save separate pre-sync BF16 and Q8_0_64 reference logits; no baseline self-KL is required.",
   "checks": [
     {
       "id": "configure-cpu",
@@ -18,7 +18,7 @@
     },
     {
       "id": "q8-0-64-regression",
-      "skip_reason": "Quantize the same original model anew using candidate llama-quantize --pure Q8_0_64. Configure smoke, PPL, KL using the same pre-sync logits and compare_sync_metrics.py; do not reuse old quantized artifacts."
+      "skip_reason": "Quantize the same original model anew using candidate llama-quantize --pure Q8_0_64. Configure smoke, PPL, KL using the pre-sync Q8_0_64 logits and compare_sync_metrics.py; do not reuse old quantized artifacts."
     }
   ]
 }

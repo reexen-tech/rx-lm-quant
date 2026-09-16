@@ -1,6 +1,8 @@
 # REEX 相对官方 llama.cpp 的变更清单
 
-当前官方基线：`ggml-org/llama.cpp@ece963f41b0b02d7a0d61436ae365762c073a4c8`。
+当前官方基线：`ggml-org/llama.cpp@e13469a323147aed0c93f5b4efde10fcc379e977`（与 manifest 一致）。
+
+本轮同步、验证及文档更新已完成。迁移及 GDN KL 本次例外放行见 [本期日志](official-merge-log/20260916-e13469a.md)；以下接缝描述当前源码。
 
 只记录**当前树**相对官方多了什么、改了什么。某次合入过程见 [official-merge-log/](official-merge-log/README.md)；以后怎么再合见 [sync.md](sync.md)。Q64 文件级清单和内核细节见 [REEX_Q64_CHANGES.md](REEX_Q64_CHANGES.md)，这里只讲模块职责和接缝。
 
@@ -59,7 +61,7 @@
 - **自有文件**：`reex/`、私有头、内部工具等，合官方时通常整目录保留。
 - **官方接缝**：改了哪些官方文件、改的是表项/分发/CLI 还是计算图。合官方时这些是必须手工移植的点。
 
-产品默认：`GGML_USE_REEX_Q64=ON`，LUT / GEMM / TurboQuant / 文本 SageAttention / 视觉 SageAttention / HW dump 关。门禁只覆盖对称 `Q4_0_64`、`Q8_0_64`（量化须 `--pure`）。其余 Q64 变体源码保留、不进发布门禁。
+当前 CMake 默认启用 Q64、REEX LUT、LUT_SFU、BF16_SCALE、BF16_PIPELINE、GDN_STEP_BF16 和文本 SageAttention 编译支持；文本 Sage 的运行时开关仍默认关闭。GEMM / TurboQuant / 视觉 SageAttention / HW dump 默认关闭。历史 Q4/Q8 产品门禁与当前 skill 小模型同步门禁分别见 [MERGE_QUALITY.md](MERGE_QUALITY.md)；本次同步仅评测 BF16 与 `Q8_0_64 --pure`，不代表其他量化类型已验证。
 
 ---
 
@@ -72,10 +74,12 @@
 | 段                  | ID                | 用途                                 |
 | ------------------- | ----------------- | ------------------------------------ |
 | 官方                | 用到`Q2_0 = 42` | 不得改号                             |
+| QServe              | `61–63`        | 内部量化格式                         |
 | TurboQuant          | `500–504`      | KV 缓存类型                          |
 | 空号                | `505–515`      | 给后续内部类型                       |
 | Q64                 | `516–529`      | 权重 block-64；门禁是`516`/`517` |
-| `GGML_TYPE_COUNT` | `530`           | 类型表长度                           |
+| Q16_0               | `530`          | 内部 A16W16 定点研究格式              |
+| `GGML_TYPE_COUNT` | `531`           | 类型表长度                           |
 
 C/`ggml_type`、私有 `llama_ftype`、Python `GGMLQuantizationType` / `LlamaFileType` 必须同号。旧 REEX 数字编号（曾用 240 段）不兼容，必须重生成 GGUF。
 
@@ -85,7 +89,7 @@ C/`ggml_type`、私有 `llama_ftype`、Python `GGMLQuantizationType` / `LlamaFil
 
 **官方接缝。**
 
-- `ggml/include/ggml.h`：`ggml_type` 写入 500–529，并把 `GGML_TYPE_COUNT` 扩到 530；`ggml_op` 增加 `GGML_OP_REEX_WHT`（WHT 图节点，实现由 `REEX_TURBOQUANT` 编译）。这两处枚举**不包 ifdef**，关开关时 ID 仍占位。
+- `ggml/include/ggml.h`：`ggml_type` 保留 TurboQuant 500–504、Q64 516–529 与 Q16_0 530，`GGML_TYPE_COUNT` 为 531；`ggml_op` 增加 `GGML_OP_REEX_WHT`（WHT 图节点，实现由 `REEX_TURBOQUANT` 编译）。这两处枚举**不包 ifdef**，关开关时 ID 仍占位。
 - `gguf-py/gguf/constants.py`、`gguf-py/gguf/quants.py`、`gguf-py/tests/test_quants.py`：Python 侧类型、块大小、Q4_0_64 参考量化。
 - `include/llama.h`：无 Q64 ftype。上层用私有头，不要把内部号写进公开 ABI。
 
@@ -182,6 +186,15 @@ Q64 tensor 不计入 strict 统计或 activation trace。
 `ggml_cuda_reex_can_use_fattn_vector_kernel`（`fattn-policy.h`）目前只被 `tests/reex/src/test-reex-fattn-policy.cpp` 引用，**还没接到** `fattn.cu`。
 
 ---
+
+## GDN Q/K 归一化的上游修正
+
+当前实现采用官方 #28068 的 `x / sqrt(sum(x*x) + eps)`，REEX 开启时也采用该语义。旧版 `ggml_l2_norm` 是 `x / max(sqrt(sum(x*x)), eps)`，不符合 GDN 的参考定义；通用 L2 算子的语义保持不变。
+
+- `src/models/models.h` 的 `build_gdn_l2_norm` 使用 `rms_norm(x, eps/n) / sqrt(n)`，GDN 模型调用该 helper。
+- CPU `ops.cpp` / CUDA `norm.cu` 的 RMSNorm 继续使用 REEX 除法与 rsqrt LUT；Qwen3.5 的 Q/K 在 F32 归一化完成后按原约定转换 BF16，再进入 GDN。
+- 精确算术下 RMS 表达式等价于上述新公式；REEX 近似除法、LUT 和舍入可能产生额外差异。没有为通过旧基线 KL 而恢复旧公式，也没有更改通用 L2 或默认同步门限。本期两项 KL 超限经用户授权单独放行，范围与依据见 [本期日志](official-merge-log/20260916-e13469a.md)；不适用于未来同步。
+- `tests/reex/src/test-reex-gdn-norm.cpp` 对真实模型 helper 和通用 L2 分别做独立数学参考检查，覆盖零/小幅值/普通幅值、不同宽度、非连续 Q/K 视图及归一化后 BF16 舍入。可运行 `test-reex-gdn-norm CPU` 或 `test-reex-gdn-norm CUDA0`；算子容差不替代模型 PPL/KL 门禁。
 
 ## LUT 激活近似
 
@@ -507,7 +520,7 @@ Decode `kδᵀ` 的 δ = INT16，无运行时位宽环境变量。
 
 **官方接缝。**
 
-- `ggml/include/ggml.h`、`ggml/src/ggml.c`：给 `FLASH_ATTN_EXT` op 参数增加视觉 Sage marker 的 set/get。
+- `ggml/include/ggml.h`、`ggml/src/ggml.c`：给 `FLASH_ATTN_EXT` op 参数增加视觉 Sage marker 的 set/get；marker 使用槽 5，避开官方 `n_kv_max` 的槽 4。
 - `ggml/src/ggml-cuda/fattn.cu`：文本 fused decode（含 1a per-channel V）/ prefill 与视觉 Sage 各自按编译宏抢官方 FA；视觉路径还提供独立 scratch 大小，include 与 dispatch 均有 `REEX BEGIN/END`。
 - `ggml/src/ggml-cuda/set-rows.cu`：官方 `ggml_cuda_op_set_rows` 末尾调用 `reex_sage_v_pc_on_set_rows`（F32 V 行镜像进 INT8 side-store）。
 - `ggml/src/ggml-cuda/cpy.cu`、`ggml-cuda.cu`：INT8 KV copy 与 full_mm。
@@ -535,7 +548,7 @@ Decode `kδᵀ` 的 δ = INT16，无运行时位宽环境变量。
 
 ## 其他上层接缝
 
-`REEX_CUSTOM_UNIFIED_SPLIT`**。** `src/llama-reex-custom.h` 解析环境变量；`src/llama-model.cpp` 在 recurrent/hybrid 多 sequence 时决定是否走自定义 unified split。与 TurboQuant 无关，合官方时跟 `llama-model.cpp` 的 memory 构造一起看。
+`REEX_CUSTOM_UNIFIED_SPLIT`**。** `src/llama-reex-custom.h` 解析环境变量；`src/llama-model.cpp` 在 recurrent/hybrid 多 sequence 时决定是否走自定义 unified split。与 TurboQuant 无关，合官方时跟 `llama-model.cpp` 的 memory 构造一起看。`llama-kv-cache` 在官方 `name_tag` 后追加可选 REEX `cparams`；hybrid、hybrid-ISWA、hybrid-idx 均透传配置，indexed-hybrid 同时保留自定义 split 策略。
 
 `GGML_REEX_KV_EXPERIMENTAL`**。** `ggml/CMakeLists.txt` / `src/CMakeLists.txt` 会定义宏，**源码里目前没有引用**。不要当成已接线的 KV 功能。
 
@@ -722,7 +735,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 3. `ggml/src/ggml-cpu/ggml-cpu.c`、`ggml-cpu.cpp`、`ops.cpp`
 4. `ggml/src/ggml-cuda/ggml-cuda.cu`、`mmvq.cu`、`mmvf.cu`、`common.cuh`、`mmq.cu`/`mmq.cuh`、`convert.cu`、`getrows.cu`、`cpy.cu`、`set-rows.cu`、`fattn.cu`/`fattn-*.cuh`、`gated_delta_net.cu`、`ssm-conv.cu`、`unary.cu`/`unary.cuh`、`rope.cu`、`norm.cu`、`mean.cu`、`reduce_rows.cuh`、`softmax.cu`、`topk-moe.cu`
 5. `src/llama-quant.cpp`、`llama-model-loader.cpp`、`llama-kv-cache.cpp`、`llama-graph.cpp`、`llama-graph.h`、`llama-context.cpp`、`llama-model.cpp`
-6. `src/models/qwen35.cpp`、`qwen35moe.cpp`、`qwen3moe.cpp`、`delta-net-base.cpp`
+6. `src/models/models.h`（GDN 归一化 helper）、`qwen35.cpp`、`qwen35moe.cpp`、`qwen3next.cpp`、`qwen3moe.cpp`、`delta-net-base.cpp`
 7. `common/arg.cpp`、`common/common.cpp`、`common/debug.cpp`、`common/common.h`
 8. `tools/CMakeLists.txt`、`tools/quantize/quantize.cpp`、`tools/perplexity/perplexity.cpp`、`tools/perplexity/CMakeLists.txt`
 9. `conversion/base.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
@@ -730,3 +743,14 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
 
 更新日期：2026-09-16。
+
+## 2026-09-16 上游同步的接口迁移
+
+已同步官方 `e13469a323147aed0c93f5b4efde10fcc379e977`；[manifest](official-merge-log/official-baseline.json) 已记录该基线。完整迁移记录见 [本期日志](official-merge-log/20260916-e13469a.md)。
+
+- FLASH_ATTN_EXT 官方稀疏注意力上限使用 op_params[4]；REEX Sage Vision 标记迁移到 [5]，调用者继续使用 setter/getter。
+- TurboQuant 向量注意力实例接入官方 K/V 类型选择器；RoPE 的 LUT/BF16 钩子保留官方 offset 与 inplace 语义。
+- KV cache 的官方 name_tag 参数之后追加可选 REEX cparams；混合缓存与 ISWA 调用点同步迁移。
+- 官方量化按行分块读取；REEX SSM conv 的小张量先转置，再复用分块量化并写入交换后的 GGUF 维度。普通张量保留官方内存上限机制。
+- indexed-hybrid 构造继续透传 REEX cparams 与自定义 split；视觉两次 offset RoPE 后统一 BF16 舍入，保留官方 debug 与 REEX 导出两种格式。
+- 小模型同步门禁的 KL 仅在同步后计算：BF16 对同步前 BF16 logits，Q8_0_64 对同步前 Q8_0_64 logits，不使用基线自身 KL。

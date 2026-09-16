@@ -1,6 +1,6 @@
 # 合官方：已审核约束
 
-更新日期：2026-08-18。改本文时改这一行。
+更新日期：2026-09-16。改本文时改这一行。
 
 来源：首次合入审核的「已确认的审核决策」与「外部兼容合同」。那一次目标冻结为 `ece963f`；以后每次自己冻结目标 SHA，政策不变。
 
@@ -28,7 +28,7 @@
 - 不承诺旧版 `libllama`/`libggml` C/C++ ABI。公共 API 跟随目标官方，只迁移内部工具实际需要的 REEX 扩展。
 - 不承诺旧 REEX GGUF 继续兼容，必要时重生成。
 - 保留已文档化的 Q64 补码语义、HW tiled layout、dump/bin/CSV 等硬件交换协议。允许重生成 GGUF 容器，不能借同步改变硬件数值/位流合同。
-- 活号段以 [OUR_CHANGES.md](OUR_CHANGES.md) 为准：官方类型不得改号；TurboQuant `500–504`；Q64 `516–529`；`GGML_TYPE_COUNT=530`。公开 `include/llama.h` 的 `llama_ftype` 不加 Q64。
+- 活号段以 [OUR_CHANGES.md](OUR_CHANGES.md) 为准：官方类型不得改号；TurboQuant `500–504`；Q64 `516–529`；`Q16_0=530`；`GGML_TYPE_COUNT=531`。公开 `include/llama.h` 的 `llama_ftype` 不加 Q64。
 
 ## 用户兼容面
 
@@ -43,6 +43,8 @@
 - v1/v2 JSON 与当前 stage 产物命名继续兼容。修正文档里与代码不一致的 `aimet_llama`、手写 `binaries.*`、`hw_export.patterns`。
 
 ## 门禁
+
+以下是完整产品矩阵。用户已将 `reex-upstream-sync` 的默认范围收窄为一个小模型、一份数据、F16/BF16 与 `Q8_0_64 --pure`；该流程采用 [sync.md](sync.md) 与 skill 的小模型回归口径，要求同步前基线全部成功，优先于下列历史“已有失败可继续”的规则。完整矩阵未执行时不得声称全部功能已验证。
 
 - 分层：构建、单测、官方等价、核心 REEX 必须过。所有 REEX runtime 相关的文档化/用户可调用功能、构建开关、输出协议、量化工作流必须有对应 E2E。与 REEX runtime 无关的纯研究工作流保留源码，不作为本次放行门禁。
 - 「需 E2E 的内部能力」按每个 REEX runtime 相关的文档化/用户可调用功能、构建开关和输出协议定义。内部 helper 由这些入口的调用链覆盖，不逐 helper 建门禁。

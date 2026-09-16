@@ -7,6 +7,8 @@
 
 ## 推荐原则
 
+上游同步使用 [sync.md](sync.md) 所述 `reex-upstream-sync` 流程；其默认小模型门禁与这里的完整日常功能矩阵范围不同。GDN 归一化可运行 `test-reex-gdn-norm CPU` 或在 CUDA 主机运行 `test-reex-gdn-norm CUDA0`（启用 `LLAMA_BUILD_TESTS` 后构建该 target）；公式测试不替代模型 PPL/KL 回归。
+
 - **日常只记一个入口**：`./scripts/reex/reex_validate.sh`
 - **底层脚本保留**：`run_reex_full_validation.sh`、`verify_build_variants.sh`、`verify_build_cuda_reex.sh`、`run_fp16_pipeline_precision_test.sh` 等继续存在，便于专项调试
 - **按改动类型选测试**：不是每次都把所有长流程全跑一遍，而是先跑必需集，再按风险加测

@@ -51,8 +51,8 @@
 | `ggml/src/ggml-cuda/mmq.cuh` | MMQ tile 尺寸 / `mmq_type_traits` / ds_layout |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | `supports_op`(含 `MUL_MAT_ID`)、`mul_mat` 路径分发、`mul_mat_id` 分块 MMVQ(MoE)、`get_rows` 类型白名单、fusion 门控、`ggml_reex_is_q64_type` 谓词 |
 | `tests/reex/CMakeLists.txt` | 在 `GGML_USE_REEX_Q64` + CUDA 下登记激活 scale 回归测试 |
-| `include/llama.h` | `llama_ftype` 新增 11 项 |
-| `src/llama-quant.cpp` | ftype→ggml_type 映射 + tensor 回退逻辑 |
+| `src/llama-reex-ftype.h` | 私有 Q64 ftype 常量；公开 `include/llama.h` 不增加 Q64 项 |
+| `src/llama-quant.cpp` | ftype→ggml_type 映射 + tensor 回退；沿用官方按行分块量化，小型 SSM conv 先按 REEX 布局转置，再分块量化并写入交换后的 GGUF 维度 |
 | `src/llama-model-loader.cpp` | ftype 字符串/类型映射 |
 | `tools/quantize/quantize.cpp` | `llama-quantize` 注册 11 种格式 |
 | `gguf-py/gguf/constants.py` | GGUF 类型 / ftype / quant size |
