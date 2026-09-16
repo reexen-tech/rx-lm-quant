@@ -6578,6 +6578,9 @@ struct ggml_tensor * ggml_reex_wht(
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 // === REEX BEGIN: reusable Linear Attention fixed-point simulation boundary ===
+// Compile-time recipe (Qwen3.5-9B ablations): S / V / conv / Q/K = INT8;
+// Decode δ (kδᵀ) = INT16. No runtime env knobs.
+
 struct ggml_tensor * ggml_reex_fixed_quant_roundtrip(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,
@@ -6609,12 +6612,15 @@ void ggml_reex_mark_linear_attn_fixed_sim(struct ggml_tensor * node, int weight_
     if (node->op == GGML_OP_SSM_CONV) {
         GGML_ASSERT(weight_bits == 0);
         ggml_set_op_params_i32(node, 0, 1);
-        ggml_set_op_params_i32(node, 1, 0);
+        ggml_set_op_params_i32(node, 1, 8);  // conv activations INT8
         return;
     }
     if (node->op == GGML_OP_GATED_DELTA_NET) {
         GGML_ASSERT(weight_bits == 0);
         ggml_set_op_params_i32(node, 1, 1);
+        ggml_set_op_params_i32(node, 2, 8);   // S INT8
+        ggml_set_op_params_i32(node, 3, 8);   // V INT8
+        ggml_set_op_params_i32(node, 4, 16);  // Decode δ INT16
         return;
     }
     GGML_ABORT("Linear Attention fixed simulation can only tag SSM_CONV or GATED_DELTA_NET nodes");

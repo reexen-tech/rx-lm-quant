@@ -45,6 +45,26 @@ def _device(model: nn.Module) -> torch.device:
     return next(model.parameters()).device
 
 
+def _fit_model_weight(
+    method: PTQ4ViTWeightMethod,
+    name: str,
+    module: nn.Linear,
+    weight: torch.Tensor,
+) -> torch.Tensor:
+    """Crop deployment-only input padding before temporary injection."""
+    if tuple(weight.shape) == tuple(module.weight.shape):
+        return weight
+    weight_name = f"{name}.weight"
+    padded = method._deployment_weight(weight_name, module.weight)
+    if (
+        tuple(weight.shape[:-1]) == tuple(module.weight.shape[:-1])
+        and tuple(weight.shape[-1:]) == tuple(padded.shape[-1:])
+        and tuple(module.weight.shape[-1:]) != tuple(padded.shape[-1:])
+    ):
+        return weight[..., : module.weight.shape[-1]]
+    raise ValueError(f"benchmark weight shape mismatch: {name}")
+
+
 @torch.no_grad()
 def collect_features(
     model: nn.Module,
@@ -108,10 +128,18 @@ def compare_weight_sets(
     teacher = torch.cat(teachers, dim=0)
     targets = method.target_modules(model)
     suffix = "q8_0_64" if method.config.block_size == 64 else "q8_0"
-    rtn = {
-        name: method.fake_quantize(module.weight.float()).cpu()
-        for name, module in targets.items()
-    }
+    rtn = {}
+    for name, module in targets.items():
+        weight_name = f"{name}.weight"
+        deployment_weight = method._deployment_weight(
+            weight_name, module.weight.float()
+        )
+        rtn[name] = _fit_model_weight(
+            method,
+            name,
+            module,
+            method.fake_quantize(deployment_weight).cpu(),
+        )
     ptq = {}
     for source_name, weight in sidecar_weights.items():
         if not source_name.startswith(source_prefix) or not source_name.endswith(
@@ -119,7 +147,12 @@ def compare_weight_sets(
         ):
             raise ValueError(f"unexpected vision sidecar source name: {source_name}")
         module_name = source_name[len(source_prefix) : -len(".weight")]
-        ptq[module_name] = weight
+        module = targets.get(module_name)
+        ptq[module_name] = (
+            _fit_model_weight(method, module_name, module, weight)
+            if module is not None
+            else weight
+        )
     if set(ptq) != set(targets):
         raise ValueError("sidecar target set does not match model target set")
 

@@ -123,7 +123,7 @@ static __global__ void reex_gdn_fixed_mm_kernel(
 
 // AR matmul(S×1, 1×S): k δᵀ. K=1 so the inner product is a single integer
 // multiply. Same contract as GEMM: INT codes, then × BF16 scales.
-// Quantize k along dim0 as INT8 groups of 64, δ along dim1 as INT16 groups of 64.
+// Quantize k along dim0 as INT8 groups of 64, δ along dim1 as INT8 groups of 64.
 template <typename Tk, typename Td>
 static __global__ void reex_gdn_fixed_outer_kernel(
         const Tk    * k,

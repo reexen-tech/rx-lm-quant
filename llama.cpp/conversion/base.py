@@ -35,7 +35,12 @@ from llm_quant.gptq.gguf_adapter import GPTQGGUFAdapter
 # === REEX END: isolated GPTQ sidecar integration ===
 
 # === REEX_VISION_QUANT BEGIN: load calibrated vision weights during GGUF export ===
-from vision_quant.gguf_adapter import VisionQuantGGUFAdapter, classify_contract
+from vision_quant.gguf_adapter import VisionQuantGGUFAdapter
+from vision_quant.plan import (
+    ResolvedVisionQuantPlan,
+    VisionQuantPolicy,
+    VisionTensorPlan,
+)
 # === REEX_VISION_QUANT END ===
 
 try:
@@ -128,6 +133,7 @@ class ModelBase:
     # Architectures that implement the filtering/export behavior opt in by
     # setting supports_mtp_export = True on their model class or a mixin.
     supports_mtp_export: bool = False
+    supports_vision_quant_plan: bool = False
     mtp_only: bool = False
     no_mtp: bool = False
 
@@ -146,7 +152,10 @@ class ModelBase:
                  # === REEX END ===
                   # === REEX_VISION_QUANT BEGIN: accept an optional vision sidecar ===
                   vision_quant_sidecar: Path | None = None,
-                  vision_quant_contract: str | None = None,
+                  vision_quant_mode: str | None = None,
+                  vision_scale_dtype: str | None = None,
+                  vision_fallback_dtype: str | None = None,
+                  vision_quant_pad: bool = False,
                   # === REEX_VISION_QUANT END ===
                  ):
         if type(self) is ModelBase or \
@@ -195,48 +204,64 @@ class ModelBase:
             self.dir_model,
             expected_outtype=vision_sidecar_outtype,
         )
-        self.vision_quant_contract = vision_quant_contract
-        self.vision_rtn_w8a8_bf16 = False
-        self.vision_ptq4vit_w8a8_bf16 = False
-        self.vision_gptq_w8a8_bf16 = False
-        self.vision_w8a8_bf16 = False
-        self.vision_calibrated_w8a8_bf16 = False
-        # When --vision-quant-contract is set, derive algorithm bools from the
-        # sidecar format.
-        if self.vision_quant_contract is not None:
-            _rtn, _ptq, _gptq = classify_contract(
-                self.vision_quant_contract, self._vision_quant_adapter.sidecar
-                if self._vision_quant_adapter is not None else None,
+        explicit_policy = any(
+            value is not None
+            for value in (
+                vision_quant_mode,
+                vision_scale_dtype,
+                vision_fallback_dtype,
             )
-            self.vision_rtn_w8a8_bf16 = _rtn
-            self.vision_ptq4vit_w8a8_bf16 = _ptq
-            self.vision_gptq_w8a8_bf16 = _gptq
-            self.vision_w8a8_bf16 = _rtn or _ptq or _gptq
-            self.vision_calibrated_w8a8_bf16 = _ptq or _gptq
-        # Without contract, BF16-scale sidecars must still be rejected.
+        ) or vision_quant_pad
         if self._vision_quant_adapter is not None:
-            self._vision_quant_adapter.require_contract_requested(
-                self.vision_quant_contract is not None
-            )
-        if self.vision_calibrated_w8a8_bf16:
-            assert self._vision_quant_adapter is not None
-            if len(self._vision_quant_adapter.sidecar.weights) != 83:
+            if explicit_policy:
                 raise ValueError(
-                    "strict calibrated Vision W8A8 BF16 export requires exactly "
-                    f"83 sidecar weights, got {len(self._vision_quant_adapter.sidecar.weights)}"
+                    "vision quant policy flags cannot be combined with a sidecar"
                 )
-        if self.vision_w8a8_bf16:
-            method = (
-                "GPTQ"
-                if self.vision_gptq_w8a8_bf16
-                else "PTQ4ViT"
-                if self.vision_ptq4vit_w8a8_bf16
-                else "RTN"
+            self.vision_quant_policy = self._vision_quant_adapter.policy
+        elif vision_quant_mode is not None:
+            self.vision_quant_policy = VisionQuantPolicy(
+                mode=vision_quant_mode,
+                scale_dtype=vision_scale_dtype or "fp16",
+                fallback_dtype=vision_fallback_dtype or "bf16",
+                pad=vision_quant_pad,
+                weight_quantization="rtn",
             )
+        else:
+            if explicit_policy:
+                raise ValueError(
+                    "vision scale, fallback and padding require --vision-quant-mode"
+                )
+            self.vision_quant_policy = None
+        self.vision_quant_active = self.vision_quant_policy is not None
+        self.vision_quant_calibrated = self._vision_quant_adapter is not None
+        self.vision_quant_mixed = bool(
+            self.vision_quant_policy
+            and self.vision_quant_policy.mode == "w8w4a8"
+        )
+        self._vision_tensor_plan_entries: list[VisionTensorPlan] = []
+        if self.vision_quant_calibrated:
+            assert self._vision_quant_adapter is not None
+            expected_sidecar_weights = sum(
+                entry["storage_type"] in {"Q8_0_64", "Q4_0_64"}
+                for entry in self._vision_quant_adapter.source_plan.values()
+            )
+            if len(self._vision_quant_adapter.sidecar.weights) != expected_sidecar_weights:
+                raise ValueError(
+                    "vision quant plan/sidecar weight count mismatch: "
+                    f"plan={expected_sidecar_weights} "
+                    f"weights={len(self._vision_quant_adapter.sidecar.weights)}"
+                )
+        if self.vision_quant_active:
+            assert self.vision_quant_policy is not None
             logger.info(
-                "REEX vision contract: %s W8A8 group-64 with BF16 "
-                "weight/activation scales and BF16 leftovers",
-                method,
+                "REEX vision quant policy: method=%s mode=%s group=%d "
+                "scale=%s fallback=%s pad=%s",
+                self.vision_quant_policy.weight_quantization,
+                self.vision_quant_policy.mode,
+                self.vision_quant_policy.block_size,
+                self.vision_quant_policy.scale_dtype,
+                self.vision_quant_policy.fallback_dtype,
+                self.vision_quant_policy.pad,
             )
         # === REEX_VISION_QUANT END ===
         self.metadata_override = metadata_override
@@ -781,20 +806,102 @@ class ModelBase:
         return packed, qtype
     # === REEX END ===
 
-    def validate_vision_w8a8_tensor_contract(self, tensor_types: dict[str, gguf.GGMLQuantizationType]) -> None:
-        counts: dict[gguf.GGMLQuantizationType, int] = {}
-        for qtype in tensor_types.values():
-            counts[qtype] = counts.get(qtype, 0) + 1
-        expected = {
-            gguf.GGMLQuantizationType.Q8_0_64: 83,
-            gguf.GGMLQuantizationType.BF16: 251,
-        }
-        if counts != expected:
-            readable = {qtype.name: count for qtype, count in counts.items()}
-            raise ValueError(
-                "strict vision W8A8 BF16 tensor contract mismatch: "
-                f"expected Q8_0_64=83/BF16=251, got {readable}"
+    def vision_tensor_role(self, name: str) -> str:
+        del name
+        return "other"
+
+    def vision_logical_input_dim(self, name: str, stored_input_dim: int) -> int:
+        del name
+        return stored_input_dim
+
+    def prepare_vision_quant_tensor(
+        self,
+        name: str,
+        new_name: str,
+        bid: int | None,
+        data: Tensor,
+    ) -> tuple[Tensor, int | None, gguf.GGMLQuantizationType | None]:
+        del name, new_name, bid
+        return data, None, None
+
+    def _vision_quant_fallback_type(self) -> gguf.GGMLQuantizationType:
+        assert self.vision_quant_policy is not None
+        return {
+            "f16": gguf.GGMLQuantizationType.F16,
+            "bf16": gguf.GGMLQuantizationType.BF16,
+            "f32": gguf.GGMLQuantizationType.F32,
+        }[self.vision_quant_policy.fallback_dtype]
+
+    def _prepare_selected_vision_linear(
+        self,
+        data: Tensor,
+        role: str,
+    ) -> tuple[Tensor, int | None, gguf.GGMLQuantizationType]:
+        assert self.vision_quant_policy is not None
+        qtype = (
+            gguf.GGMLQuantizationType.Q4_0_64
+            if self.vision_quant_mixed and role == "mlp_expand"
+            else gguf.GGMLQuantizationType.Q8_0_64
+        )
+        logical_input_dim = data.shape[-1]
+        if logical_input_dim % self.vision_quant_policy.block_size == 0:
+            return data, None, qtype
+        if not self.vision_quant_policy.pad:
+            return data, None, self._vision_quant_fallback_type()
+        if self.vision_quant_calibrated:
+            return data, None, qtype
+        padding = (-logical_input_dim) % self.vision_quant_policy.block_size
+        return torch.nn.functional.pad(data, (0, padding)), logical_input_dim, qtype
+
+    def _record_vision_tensor_plan(
+        self,
+        name: str,
+        qtype: gguf.GGMLQuantizationType,
+        shape: tuple[int, ...],
+        source_plan_entry: dict[str, object] | None,
+        logical_input_dim_override: int | None = None,
+    ) -> None:
+        if not self.vision_quant_active:
+            return
+        stored_input_dim = shape[-1] if len(shape) == 2 else 0
+        logical_input_dim = (
+            logical_input_dim_override
+            if logical_input_dim_override is not None
+            else self.vision_logical_input_dim(name, stored_input_dim)
+        )
+        role = self.vision_tensor_role(name)
+        if source_plan_entry is not None:
+            role = str(source_plan_entry["role"])
+            logical_shape = source_plan_entry["logical_shape"]
+            if isinstance(logical_shape, list) and len(logical_shape) == 2:
+                logical_input_dim = int(logical_shape[-1])
+        self._vision_tensor_plan_entries.append(
+            VisionTensorPlan(
+                name=name,
+                role=role,
+                storage_type=qtype.name,
+                logical_input_dim=logical_input_dim,
+                stored_input_dim=stored_input_dim,
             )
+        )
+
+    def _write_vision_quant_plan_metadata(self) -> None:
+        if not self.vision_quant_active:
+            return
+        assert self.vision_quant_policy is not None
+        plan = ResolvedVisionQuantPlan(
+            policy=self.vision_quant_policy,
+            tensors=tuple(sorted(self._vision_tensor_plan_entries, key=lambda item: item.name)),
+        )
+        for key, value in plan.to_metadata().items():
+            if isinstance(value, bool):
+                self.gguf_writer.add_bool(key, value)
+            elif isinstance(value, int):
+                self.gguf_writer.add_uint32(key, value)
+            elif isinstance(value, str):
+                self.gguf_writer.add_string(key, value)
+            else:
+                self.gguf_writer.add_array(key, value)
 
     # some models need extra generated tensors (like rope_freqs)
     def generate_extra_tensors(self) -> Iterable[tuple[str, Tensor]]:
@@ -1053,6 +1160,11 @@ class ModelBase:
                 continue
 
             # === REEX_VISION_QUANT BEGIN: overlay calibrated HF vision weights ===
+            source_plan_entry = (
+                self._vision_quant_adapter.plan_entry(name)
+                if self._vision_quant_adapter is not None
+                else None
+            )
             if self._vision_quant_adapter is not None:
                 data_torch = self._vision_quant_adapter.replace_if_present(
                     name, data_torch
@@ -1072,6 +1184,16 @@ class ModelBase:
                     break
 
             for new_name, data_torch in (self.modify_tensors(data_torch, name, bid)):
+                vision_logical_input_dim = None
+                vision_qtype = None
+                if self.vision_quant_active:
+                    (
+                        data_torch,
+                        vision_logical_input_dim,
+                        vision_qtype,
+                    ) = self.prepare_vision_quant_tensor(
+                        name, new_name, bid, data_torch
+                    )
                 # === REEX BEGIN: emit exact packed GPTQ sidecar tensor ===
                 if (
                     self._gptq_adapter is not None
@@ -1092,12 +1214,24 @@ class ModelBase:
                 data = data_torch.numpy()
 
                 n_dims = len(data.shape)
-                data_qtype: gguf.GGMLQuantizationType | bool = self.tensor_force_quant(name, new_name, bid, n_dims)
+                data_qtype: gguf.GGMLQuantizationType | bool = (
+                    vision_qtype
+                    if vision_qtype is not None
+                    else self.tensor_force_quant(name, new_name, bid, n_dims)
+                )
+                if source_plan_entry is not None:
+                    data_qtype = {
+                        "Q8_0_64": gguf.GGMLQuantizationType.Q8_0_64,
+                        "Q4_0_64": gguf.GGMLQuantizationType.Q4_0_64,
+                        "F16": gguf.GGMLQuantizationType.F16,
+                        "BF16": gguf.GGMLQuantizationType.BF16,
+                        "F32": gguf.GGMLQuantizationType.F32,
+                    }[str(source_plan_entry["storage_type"])]
 
                 # Most of the codebase that takes in 1D tensors or norms only handles F32 tensors
                 if n_dims <= 1 or new_name.endswith("_norm.weight"):
                     # === REEX BEGIN: explicit REEX dtype contracts skip force-F32 ===
-                    if not self.reex_outtype_all and not self.vision_w8a8_bf16:
+                    if not self.reex_outtype_all and not self.vision_quant_active:
                     # === REEX END ===
                         data_qtype = gguf.GGMLQuantizationType.F32
 
@@ -1211,9 +1345,16 @@ class ModelBase:
                 if self._vision_quant_adapter is not None:
                     packed = self._vision_quant_adapter.pack_if_present(name, data_torch)
                     if packed is not None:
-                        if data_qtype != gguf.GGMLQuantizationType.Q8_0_64:
+                        sidecar_name = self._vision_quant_adapter._resolve_sidecar_name(name)
+                        assert sidecar_name is not None
+                        packed_qtype = {
+                            "Q8_0_64": gguf.GGMLQuantizationType.Q8_0_64,
+                            "Q4_0_64": gguf.GGMLQuantizationType.Q4_0_64,
+                        }[self._vision_quant_adapter.tensor_format(sidecar_name)]
+                        if data_qtype != packed_qtype:
                             raise ValueError(
-                                f"BF16 sidecar tensor must be Q8_0_64: {new_name}"
+                                f"sidecar tensor type mismatch for {new_name}: "
+                                f"{data_qtype.name} != {packed_qtype.name}"
                             )
                         shape = gguf.quant_shape_from_byte_shape(packed.shape, data_qtype)
                         shape_str = f"{{{', '.join(str(n) for n in reversed(shape))}}}"
@@ -1222,10 +1363,13 @@ class ModelBase:
                         self._vision_calibrated_packed_count = (
                             getattr(self, "_vision_calibrated_packed_count", 0) + 1
                         )
-                        tensor_types = getattr(self, "_vision_w8a8_tensor_types", None)
-                        if tensor_types is None:
-                            tensor_types = self._vision_w8a8_tensor_types = {}
-                        tensor_types[new_name] = data_qtype
+                        self._record_vision_tensor_plan(
+                            new_name,
+                            data_qtype,
+                            tuple(data_torch.shape),
+                            source_plan_entry,
+                            vision_logical_input_dim,
+                        )
                         continue
                 # === REEX_VISION_QUANT END ===
 
@@ -1242,16 +1386,21 @@ class ModelBase:
                         data = gguf.quants.quantize_q8_0_64_bf16(data)
                     # === REEX END ===
                     # === REEX_VISION_QUANT BEGIN: use BF16 scales for strict RTN Q8_0_64 ===
-                    elif self.vision_w8a8_bf16 and data_qtype == gguf.GGMLQuantizationType.Q8_0_64:
+                    elif (
+                        self.vision_quant_active
+                        and self.vision_quant_policy is not None
+                        and self.vision_quant_policy.scale_dtype == "bf16"
+                        and data_qtype == gguf.GGMLQuantizationType.Q8_0_64
+                    ):
                         data = gguf.quants.quantize_q8_0_64_bf16(data)
                     else:
                         data = gguf.quants.quantize(data, data_qtype)
                     # === REEX_VISION_QUANT END ===
                 except gguf.QuantError as e:
                     # === REEX_VISION_QUANT BEGIN: strict export forbids dtype fallback ===
-                    if self.vision_w8a8_bf16:
+                    if self.vision_quant_active:
                         raise ValueError(
-                            f"strict vision W8A8 BF16 export cannot fall back for {new_name}: {e}"
+                            f"strict vision precision export cannot fall back for {new_name}: {e}"
                         ) from e
                     # === REEX_VISION_QUANT END ===
                     logger.warning("%s, %s", e, "falling back to F16")
@@ -1269,11 +1418,13 @@ class ModelBase:
                 self.gguf_writer.add_tensor(new_name, data, raw_dtype=data_qtype)
 
                 # === REEX_VISION_QUANT BEGIN: track strict contract tensor dtypes ===
-                if self.vision_w8a8_bf16:
-                    tensor_types = getattr(self, "_vision_w8a8_tensor_types", None)
-                    if tensor_types is None:
-                        tensor_types = self._vision_w8a8_tensor_types = {}
-                    tensor_types[new_name] = data_qtype
+                self._record_vision_tensor_plan(
+                    new_name,
+                    data_qtype,
+                    tuple(data_torch.shape),
+                    source_plan_entry,
+                    vision_logical_input_dim,
+                )
                 # === REEX_VISION_QUANT END ===
 
         # === REEX BEGIN: require complete sidecar consumption ===
@@ -1283,15 +1434,17 @@ class ModelBase:
         # === REEX_VISION_QUANT BEGIN: require complete vision sidecar consumption ===
         if self._vision_quant_adapter is not None:
             self._vision_quant_adapter.finish()
-        if self.vision_w8a8_bf16:
-            self.validate_vision_w8a8_tensor_contract(
-                getattr(self, "_vision_w8a8_tensor_types", {})
-            )
-        if self.vision_calibrated_w8a8_bf16:
+        if self.vision_quant_calibrated:
             packed_count = getattr(self, "_vision_calibrated_packed_count", 0)
-            if packed_count != 83:
+            assert self._vision_quant_adapter is not None
+            expected_packed_count = sum(
+                entry["storage_type"] in {"Q8_0_64", "Q4_0_64"}
+                for entry in self._vision_quant_adapter.source_plan.values()
+            )
+            if packed_count != expected_packed_count:
                 raise ValueError(
-                    "strict calibrated Vision W8A8 BF16 export requires all 83 "
+                    f"strict calibrated Vision quant export requires all "
+                    f"{expected_packed_count} "
                     f"weights from the sidecar, packed={packed_count}"
                 )
         # === REEX_VISION_QUANT END ===
@@ -1330,6 +1483,7 @@ class ModelBase:
 
         logger.info("Set model parameters")
         self.set_gguf_parameters()
+        self._write_vision_quant_plan_metadata()
 
         logger.info("Set model quantization version")
         self.gguf_writer.add_quantization_version(gguf.GGML_QUANT_VERSION)

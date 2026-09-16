@@ -38,16 +38,15 @@ __device__ __forceinline__ float fixed_exp(float value) {
 #endif
 }
 
-template<int qmax>
-__device__ __forceinline__ int quant_code(float value, float scale) {
+__device__ __forceinline__ int quant_code(float value, float scale, int qmax) {
     if (scale == 0.0f) {
         return 0;
     }
     return max(-qmax, min(qmax, __float2int_rn(value / scale)));
 }
 
-template<int qmax, int N>
-__device__ __forceinline__ void quantize_local(float (&values)[N], int (&codes)[N], float (&scales)[(N + 63) / 64]) {
+template<int N>
+__device__ __forceinline__ void quantize_local(float (&values)[N], int (&codes)[N], float (&scales)[(N + 63) / 64], int qmax) {
 #pragma unroll
     for (int begin = 0; begin < N; begin += 64) {
         float amax = 0.0f;
@@ -59,7 +58,7 @@ __device__ __forceinline__ void quantize_local(float (&values)[N], int (&codes)[
         scales[begin / 64] = scale;
 #pragma unroll
         for (int i = begin; i < min(begin + 64, N); ++i) {
-            const int quant = quant_code<qmax>(values[i], scale);
+            const int quant = quant_code(values[i], scale, qmax);
             codes[i]  = quant;
             values[i] = (float) quant * scale;
         }
@@ -68,8 +67,8 @@ __device__ __forceinline__ void quantize_local(float (&values)[N], int (&codes)[
 
 // Every caller supplies one real logical vector in shared memory. Thread zero performs
 // the deliberately slow serial reduction so partial blocks and tie behavior are exact.
-template<int qmax, int N>
-__device__ __forceinline__ void quantize_shared(float * values) {
+template<int N>
+__device__ __forceinline__ void quantize_shared(float * values, int qmax) {
     __syncthreads();
     if (threadIdx.x == 0) {
 #pragma unroll
@@ -82,7 +81,7 @@ __device__ __forceinline__ void quantize_shared(float * values) {
             const float scale = amax == 0.0f ? 0.0f : bf16_roundtrip(amax / (float) qmax);
 #pragma unroll
             for (int i = begin; i < min(begin + 64, N); ++i) {
-                const int quant = quant_code<qmax>(values[i], scale);
+                const int quant = quant_code(values[i], scale, qmax);
                 values[i] = (float) quant * scale;
             }
         }
@@ -90,9 +89,9 @@ __device__ __forceinline__ void quantize_shared(float * values) {
     __syncthreads();
 }
 
-template<int qmax, int N>
+template<int N>
 __device__ __forceinline__ void quantize_shared(
-        float * values, int * codes, float * scales) {
+        float * values, int * codes, float * scales, int qmax) {
     __syncthreads();
     if (threadIdx.x == 0) {
 #pragma unroll
@@ -106,7 +105,7 @@ __device__ __forceinline__ void quantize_shared(
             scales[begin / 64] = scale;
 #pragma unroll
             for (int i = begin; i < min(begin + 64, N); ++i) {
-                const int quant = quant_code<qmax>(values[i], scale);
+                const int quant = quant_code(values[i], scale, qmax);
                 codes[i]  = quant;
                 values[i] = (float) quant * scale;
             }
@@ -135,7 +134,7 @@ __device__ __forceinline__ float integer_dot(
 template<int N>
 __device__ __forceinline__ float gated_state_dot(
         const float (&state_col)[N],
-        const float * gate, const int * key_codes, const float * key_scales) {
+        const float * gate, const int * key_codes, const float * key_scales, int qmax_s) {
     float sum = 0.0f;
 #pragma unroll
     for (int begin = 0; begin < N; begin += 64) {
@@ -144,11 +143,11 @@ __device__ __forceinline__ float gated_state_dot(
         for (int i = begin; i < min(begin + 64, N); ++i) {
             amax = fmaxf(amax, fabsf(gate[i] * state_col[i]));
         }
-        const float gs_scale = amax == 0.0f ? 0.0f : bf16_roundtrip(amax / 32767.0f);
+        const float gs_scale = amax == 0.0f ? 0.0f : bf16_roundtrip(amax / (float) qmax_s);
         int32_t acc = 0;
 #pragma unroll
         for (int i = begin; i < min(begin + 64, N); ++i) {
-            acc += quant_code<32767>(gate[i] * state_col[i], gs_scale) * key_codes[i];
+            acc += quant_code(gate[i] * state_col[i], gs_scale, qmax_s) * key_codes[i];
         }
         sum += (float) acc * gs_scale * key_scales[begin / 64];
     }
@@ -165,7 +164,8 @@ __global__ void gated_delta_net_fixed_kernel(
         int64_t sv1, int64_t sv2, int64_t sv3,
         int64_t sb1, int64_t sb2, int64_t sb3,
         int64_t neqk1, int64_t rq3,
-        float output_scale, int64_t state_slot_stride, int K) {
+        float output_scale, int64_t state_slot_stride, int K,
+        int qmax_s, int qmax_v, int qmax_d) {
     const int col      = threadIdx.x;
     const int h_idx    = blockIdx.x;
     const int sequence = blockIdx.y;
@@ -191,7 +191,7 @@ __global__ void gated_delta_net_fixed_kernel(
     for (int row = 0; row < S_v; ++row) {
         state_col[row] = step_roundtrip(curr_state[state_in_offset + row]);
     }
-    quantize_local<32767>(state_col, state_codes, state_scales);
+    quantize_local(state_col, state_codes, state_scales, qmax_s);
 
     float * attn = dst + (sequence * n_tokens * H + h_idx) * S_v;
     state += (sequence * H + h_idx) * S_v * S_v;
@@ -204,44 +204,44 @@ __global__ void gated_delta_net_fixed_kernel(
 
         key[col]   = step_roundtrip(k_t[col]);
         query[col] = step_roundtrip(q_t[col]);
-        quantize_shared<127, S_v>(key,   key_codes,   key_scales);
-        quantize_shared<127, S_v>(query, query_codes, query_scales);
+        quantize_shared<S_v>(key,   key_codes,   key_scales, 127);
+        quantize_shared<S_v>(query, query_codes, query_scales, 127);
 
         beta_vec[col] = step_roundtrip(beta[gb_offset]);
-        quantize_shared<127, S_v>(beta_vec);
+        quantize_shared<S_v>(beta_vec, 127);
 
         if constexpr (KDA) {
             gate[col] = fixed_exp(g[gb_offset * S_v + col]);
         } else {
             gate[col] = fixed_exp(g[gb_offset]);
         }
-        quantize_shared<127, S_v>(gate);
+        quantize_shared<S_v>(gate, 127);
 
         float kv = 0.0f;
         if constexpr (KDA) {
-            kv = gated_state_dot(state_col, gate, key_codes, key_scales);
+            kv = gated_state_dot(state_col, gate, key_codes, key_scales, qmax_s);
         } else {
             kv = integer_dot<S_v>(state_codes, state_scales, key_codes, key_scales);
         }
         intermediate[col] = step_roundtrip(kv);
-        quantize_shared<32767, S_v>(intermediate);
+        quantize_shared<S_v>(intermediate, qmax_s);
         kv = intermediate[col];
 
         main_activation[col] = step_roundtrip(v_t[col]);
-        quantize_shared<32767, S_v>(main_activation);
+        quantize_shared<S_v>(main_activation, qmax_v);
 
         if constexpr (!KDA) {
             intermediate[col] = step_roundtrip(gate[col] * kv);
-            quantize_shared<32767, S_v>(intermediate);
+            quantize_shared<S_v>(intermediate, qmax_d);
         }
         const float prediction = KDA ? kv : intermediate[col];
 
         intermediate[col] = step_roundtrip(main_activation[col] - prediction);
-        quantize_shared<32767, S_v>(intermediate);
+        quantize_shared<S_v>(intermediate, qmax_d);
         const float residual = intermediate[col];
 
         intermediate[col] = step_roundtrip(residual * beta_vec[col]);
-        quantize_shared<32767, S_v>(intermediate);
+        quantize_shared<S_v>(intermediate, qmax_d);
         const float delta = intermediate[col];
 
 #pragma unroll
@@ -249,7 +249,7 @@ __global__ void gated_delta_net_fixed_kernel(
             const float state_new = gate[KDA ? row : col] * state_col[row] + key[row] * delta;
             state_col[row] = step_roundtrip(state_new);
         }
-        quantize_local<32767>(state_col, state_codes, state_scales);
+        quantize_local(state_col, state_codes, state_scales, qmax_s);
 
         float attn_col = integer_dot<S_v>(state_codes, state_scales, query_codes, query_scales);
         attn[col] = step_roundtrip(step_roundtrip(attn_col) * step_roundtrip(output_scale));
@@ -285,12 +285,13 @@ void launch_fixed(
         int64_t sv1, int64_t sv2, int64_t sv3,
         int64_t sb1, int64_t sb2, int64_t sb3,
         int64_t neqk1, int64_t rq3,
-        float output_scale, int64_t state_slot_stride, int K, cudaStream_t stream) {
+        float output_scale, int64_t state_slot_stride, int K,
+        int qmax_s, int qmax_v, int qmax_d, cudaStream_t stream) {
     const ggml_cuda_kernel_launch_params params(dim3(H, n_seqs, 1), dim3(S_v, 1, 1), 0, stream);
     ggml_cuda_kernel_launch(gated_delta_net_fixed_kernel<S_v, KDA, keep_rs>, params,
         q, k, v, g, beta, curr_state, dst, state, H, n_tokens,
         sq1, sq2, sq3, sv1, sv2, sv3, sb1, sb2, sb3, neqk1, rq3,
-        output_scale, state_slot_stride, K);
+        output_scale, state_slot_stride, K, qmax_s, qmax_v, qmax_d);
 }
 
 template<bool KDA, bool keep_rs>
@@ -304,11 +305,12 @@ void dispatch_size(
         int64_t sv1, int64_t sv2, int64_t sv3,
         int64_t sb1, int64_t sb2, int64_t sb3,
         int64_t neqk1, int64_t rq3,
-        float output_scale, int64_t state_slot_stride, int K, cudaStream_t stream) {
+        float output_scale, int64_t state_slot_stride, int K,
+        int qmax_s, int qmax_v, int qmax_d, cudaStream_t stream) {
 #define REEX_GDN_FIXED_CASE(N) \
     case N: launch_fixed<N, KDA, keep_rs>(q, k, v, g, beta, curr_state, dst, state, \
         H, n_tokens, n_seqs, sq1, sq2, sq3, sv1, sv2, sv3, sb1, sb2, sb3, neqk1, rq3, \
-        output_scale, state_slot_stride, K, stream); break
+        output_scale, state_slot_stride, K, qmax_s, qmax_v, qmax_d, stream); break
     switch (S_v) {
         REEX_GDN_FIXED_CASE(16);
         REEX_GDN_FIXED_CASE(32);
@@ -341,6 +343,17 @@ void ggml_cuda_op_reex_gated_delta_net_fixed(
     const int64_t rq3      = src_v->ne[3] / src_q->ne[3];
     const int K            = ggml_get_op_params_i32(dst, 0);
     const bool kda         = src_g->ne[0] == S_v;
+    auto qmax_from_bits = [](int bits) {
+        if (bits == 0) {
+            bits = 8;
+        }
+        GGML_ASSERT(bits == 8 || bits == 16);
+        return bits == 16 ? 32767 : 127;
+    };
+    // mark() writes S/V=8, δ=16. Fused kernel follows those op params.
+    const int qmax_s = qmax_from_bits(ggml_get_op_params_i32(dst, 2));
+    const int qmax_v = qmax_from_bits(ggml_get_op_params_i32(dst, 3));
+    const int qmax_d = qmax_from_bits(ggml_get_op_params_i32(dst, 4));
 
     float * dst_data = (float *) dst->data;
     float * state = state_cache != nullptr ?
@@ -358,7 +371,7 @@ void ggml_cuda_op_reex_gated_delta_net_fixed(
             src_q->nb[1] / sizeof(float), src_q->nb[2] / sizeof(float), src_q->nb[3] / sizeof(float),
             src_v->nb[1] / sizeof(float), src_v->nb[2] / sizeof(float), src_v->nb[3] / sizeof(float),
             src_beta->nb[1] / sizeof(float), src_beta->nb[2] / sizeof(float), src_beta->nb[3] / sizeof(float),
-            neqk1, rq3, 1.0f / sqrtf((float) S_v), state_slot_stride, K, ctx.stream());
+            neqk1, rq3, 1.0f / sqrtf((float) S_v), state_slot_stride, K, qmax_s, qmax_v, qmax_d, ctx.stream());
     };
 
     if (kda) {

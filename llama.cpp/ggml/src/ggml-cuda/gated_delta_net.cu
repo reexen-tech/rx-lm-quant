@@ -31,7 +31,7 @@ __device__ inline float gdn_bf16_roundtrip(float x) {
 #endif
 // === REEX END ===
 
-// === REEX BEGIN: simulate INT16 x INT8 fixed-point GDN MAC operands ===
+// === REEX BEGIN: simulate INT8 x INT8 fixed-point GDN MAC operands ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 __device__ inline float gdn_fixed_scale_roundtrip(float scale) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -220,10 +220,10 @@ gated_delta_net_cuda(const float * q,
         s_shard[r]  = k_gdn_step_bf16 ? gdn_bf16_roundtrip(curr_state[i]) : curr_state[i];
 // === REEX END ===
     }
-// === REEX BEGIN: quantize the recurrent state as the INT16 side of GDN MACs ===
+// === REEX BEGIN: quantize the recurrent state as an INT8 GDN MAC operand ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
     if (fixed_sim) {
-        gdn_fixed_quant_vector<S_v, 32767>(s_shard, lane);
+        gdn_fixed_quant_vector<S_v, 127>(s_shard, lane);
     }
 #endif
 // === REEX END ===
@@ -290,7 +290,7 @@ gated_delta_net_cuda(const float * q,
                 kv_col = gdn_bf16_roundtrip(kv_col);
             }
 // === REEX END ===
-// === REEX BEGIN: quantize the state-dot-K result as INT16 ===
+// === REEX BEGIN: quantize the state-dot-K result as INT8 ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
             GGML_UNUSED(fixed_sim);
 #endif
@@ -326,7 +326,7 @@ gated_delta_net_cuda(const float * q,
             }
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
             if (fixed_sim) {
-                gdn_fixed_quant_vector<S_v, 32767>(s_shard, lane);
+                gdn_fixed_quant_vector<S_v, 127>(s_shard, lane);
             }
 #endif
 #ifdef GGML_REEX_GDN_STATE_Q8_0_64
@@ -429,7 +429,7 @@ gated_delta_net_cuda(const float * q,
             }
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
             if (fixed_sim) {
-                gdn_fixed_quant_vector<S_v, 32767>(s_shard, lane);
+                gdn_fixed_quant_vector<S_v, 127>(s_shard, lane);
             }
 #endif
 #ifdef GGML_REEX_GDN_STATE_Q8_0_64

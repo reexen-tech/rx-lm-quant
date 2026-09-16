@@ -122,15 +122,34 @@ def parse_args() -> argparse.Namespace:
     # === REEX_VISION_QUANT BEGIN: accept calibrated vision sidecars ===
     parser.add_argument(
         "--vision-quant-sidecar", type=Path,
-        help="overlay calibrated vision weights from a vision_quant sidecar; requires --mmproj --outtype q8_0 or q8_0_64",
+        help="apply a resolved vision-quant-plan sidecar; requires --mmproj --outtype q8_0_64",
     )
     parser.add_argument(
-        "--vision-quant-contract", choices=["w8a8-bf16-v1"], default=None,
+        "--vision-quant-mode",
+        choices=["w8a8", "w8w4a8"],
+        default=None,
         help=(
-            "Vision quantization contract. Algorithm is derived from the sidecar "
-            "format (RTN when no sidecar, PTQ4ViT/GPTQ from BF16 Q8_0_64 sidecar). "
-            "Requires --mmproj and --outtype q8_0_64."
+            "vision weight strategy; with a sidecar this is inferred when omitted. "
+            "Use --vision-quant-pad to align non-aligned quantized inputs"
         ),
+    )
+    parser.add_argument(
+        "--vision-scale-dtype",
+        choices=["fp16", "bf16"],
+        default=None,
+        help="Q4/Q8 weight and dynamic-A8 scale dtype (default: fp16)",
+    )
+    parser.add_argument(
+        "--vision-fallback-dtype",
+        choices=["f16", "bf16", "f32"],
+        default=None,
+        help="storage dtype for vision tensors not selected for Q4/Q8 (default: bf16)",
+    )
+    parser.add_argument(
+        "--vision-quant-pad",
+        dest="vision_quant_pad",
+        action="store_true",
+        help="pad non-aligned inputs selected by the vision quantization adapter",
     )
     # === REEX_VISION_QUANT END ===
     parser.add_argument(
@@ -197,19 +216,37 @@ def parse_args() -> argparse.Namespace:
     if args.vision_quant_sidecar is not None:
         if not args.mmproj:
             parser.error("--vision-quant-sidecar requires --mmproj")
-        if args.outtype not in {"q8_0", "q8_0_64"}:
-            parser.error("--vision-quant-sidecar requires --outtype q8_0 or q8_0_64")
+        if args.outtype != "q8_0_64":
+            parser.error("--vision-quant-sidecar requires --outtype q8_0_64")
         if args.remote:
             parser.error("--vision-quant-sidecar does not support --remote")
-    # === REEX_VISION_QUANT END ===
-    # === REEX_VISION_QUANT BEGIN: validate --vision-quant-contract ===
-    if args.vision_quant_contract is not None:
+        if any(
+            value is not None
+            for value in (
+                args.vision_quant_mode,
+                args.vision_scale_dtype,
+                args.vision_fallback_dtype,
+            )
+        ) or args.vision_quant_pad:
+            parser.error("vision quant policy flags cannot be combined with a sidecar")
+    elif args.vision_quant_mode is None and (
+        args.vision_scale_dtype is not None
+        or args.vision_fallback_dtype is not None
+        or args.vision_quant_pad
+    ):
+        parser.error(
+            "--vision-scale-dtype, --vision-fallback-dtype and "
+            "--vision-quant-pad require --vision-quant-mode"
+        )
+    if args.vision_quant_mode == "w8w4a8" and args.vision_quant_sidecar is None:
+        parser.error("--vision-quant-mode w8w4a8 requires --vision-quant-sidecar")
+    if args.vision_quant_mode is not None:
         if not args.mmproj:
-            parser.error("--vision-quant-contract requires --mmproj")
+            parser.error("--vision-quant-mode requires --mmproj")
         if args.outtype != "q8_0_64":
-            parser.error("--vision-quant-contract requires --outtype q8_0_64")
+            parser.error("--vision-quant-mode requires --outtype q8_0_64")
         if args.reex_outtype_all:
-            parser.error("--vision-quant-contract defines its own mixed dtype contract; do not use --reex-outtype-all")
+            parser.error("vision quant policy defines fallback dtype; do not use --reex-outtype-all")
     # === REEX_VISION_QUANT END ===
     return args
 
@@ -292,19 +329,6 @@ def main() -> None:
             except NotImplementedError:
                 logger.error(f"Model {model_architecture} is not supported")
                 sys.exit(1)
-            # === REEX_VISION_QUANT BEGIN: restrict strict export to Qwen3.5 Vision ===
-            if (
-                args.vision_quant_contract is not None
-            ) and model_architecture not in {
-                "Qwen3_5ForConditionalGeneration",
-                "Qwen3_5MoeForConditionalGeneration",
-            }:
-                logger.error(
-                    "strict Vision W8A8 BF16 export only supports Qwen3.5 vision models, got %s",
-                    model_architecture,
-                )
-                sys.exit(1)
-            # === REEX_VISION_QUANT END ===
         elif args.mmproj:
             assert hparams.get("vision_encoder") is not None, "This model does not support multimodal"
             from conversion.pixtral import PixtralModel
@@ -315,6 +339,18 @@ def main() -> None:
         else:
             from conversion.mistral import MistralModel
             model_class = MistralModel
+
+        # === REEX_VISION_QUANT BEGIN: require an architecture plan adapter ===
+        if (
+            args.vision_quant_sidecar is not None
+            or args.vision_quant_mode is not None
+        ) and not getattr(model_class, "supports_vision_quant_plan", False):
+            logger.error(
+                "vision quant plan is not supported by converter %s",
+                model_class.__name__,
+            )
+            sys.exit(1)
+        # === REEX_VISION_QUANT END ===
 
         # === REEX BEGIN: use the canonical --no-mtp spelling in CLI errors ===
         if sum((args.mtp, args.no_mtp, args.dspark)) > 1:
@@ -353,9 +389,12 @@ def main() -> None:
                                      # === REEX BEGIN: --reex-outtype-all skips converter force-F32 ===
                                      reex_outtype_all=args.reex_outtype_all,
                                      # === REEX END ===
-                                      # === REEX_VISION_QUANT BEGIN: pass the sidecar and contract into conversion ===
+                                      # === REEX_VISION_QUANT BEGIN: pass the resolved policy into conversion ===
                                        vision_quant_sidecar=args.vision_quant_sidecar,
-                                       vision_quant_contract=args.vision_quant_contract,
+                                       vision_quant_mode=args.vision_quant_mode,
+                                       vision_scale_dtype=args.vision_scale_dtype,
+                                       vision_fallback_dtype=args.vision_fallback_dtype,
+                                       vision_quant_pad=args.vision_quant_pad,
                                        # === REEX_VISION_QUANT END ===
                                      )
 

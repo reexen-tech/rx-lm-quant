@@ -43,6 +43,9 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
     GGML_ASSERT(s->ne[0] == S_v && s->ne[1] == S_v && s->ne[2] == H_v      && s->ne[3] == n_seqs);
 
     const float scale = 1.0f / sqrtf(S_k);
+    // FIXED_SIM recipe: S / V / Q / K = INT8. Decode δ is not used in prefill.
+    const int s_bits = 8;
+    const int v_bits = 8;
 
     q = reex_gdn_step_bf16(ggml_scale(ctx0, q, scale));
     k = reex_gdn_step_bf16(k);
@@ -176,7 +179,7 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
     cb(attn, "dnet_add_ch_attn_solved", il); // [CS, CS, n_chunks, H_k * n_seqs]
 
     // [S_v, CS, n_chunks, H_v * n_seqs]
-    v = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(ggml_cont(ctx0, ggml_transpose(ctx0, v_b)), attn, 16, 8, true));
+    v = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(ggml_cont(ctx0, ggml_transpose(ctx0, v_b)), attn, v_bits, 8, true));
 
     // [CS, 1, n_chunks, H_v * n_seqs] KDA: [CS, S_k, n_chunks, H_v * n_seqs]
     ggml_tensor * g_exp = reex_gdn_step_bf16(ggml_exp(ctx0, g_cs));
@@ -249,7 +252,7 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
         ggml_tensor * ch_kg_t    = get_slice_2d(ctx0, kg_t,    chunk); // [ CS, S_k, 1, H_v * n_seqs]
 
         // [CS, S_v, 1, H_v * n_seqs]
-        ggml_tensor * v_t_p = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(ch_k_cd, s, 8, 16, false));
+        ggml_tensor * v_t_p = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(ch_k_cd, s, 8, s_bits, false));
         cb(v_t_p, "v_prime", il);
 
         // [CS, S_v, 1, H_v * n_seqs]
@@ -257,11 +260,11 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
         cb(v_t_new, "v_t_new", il);
 
         // [S_v, CS, 1, H_v * n_seqs]
-        ggml_tensor * v_attn = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(v_t_new, ch_kq, 16, 8, true));
+        ggml_tensor * v_attn = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(v_t_new, ch_kq, v_bits, 8, true));
         cb(v_attn, "v_attn", il);
 
         // [S_v, CS, 1, H_v * n_seqs]
-        ggml_tensor * attn_inter = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(s, ch_q_g_exp, 16, 8, false));
+        ggml_tensor * attn_inter = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(s, ch_q_g_exp, s_bits, 8, false));
         cb(attn_inter, "attn_inter", il);
 
         // [S_v, CS, 1, H_v * n_seqs]
@@ -272,7 +275,7 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
 
         // kgdmulvnew = (key_gdiff).transpose(-1, -2) @ v_new
         // TODO: head broadcast might not work here - probably will need a transpose
-        ggml_tensor * kgv = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(ch_kg_t, v_t_new, 8, 16, true)); // [S_k, S_v, 1, H_k * n_seqs]
+        ggml_tensor * kgv = reex_gdn_step_bf16(reex_gdn_mul_mat_fixed(ch_kg_t, v_t_new, 8, v_bits, true)); // [S_k, S_v, 1, H_k * n_seqs]
 
         // last_recurrent_state = last_recurrent_state * g_last + kgdmulvnew
         ggml_tensor * ch_g_last_exp_t = get_slice_2d(ctx0, g_last_exp_t, chunk);
@@ -328,6 +331,12 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
     GGML_ASSERT(s->ne[0] == S_v && s->ne[1] == S_v && s->ne[2] == H_v      && s->ne[3] == n_seqs);
 
     const float scale = 1.0f / sqrtf(S_k);
+    // FIXED_SIM recipe: S × Q/K = INT8×INT8; k × δ = INT8×INT16.
+    const int s_bits = 8;
+    const int d_bits = 16;
+#ifndef GGML_REEX_LINEAR_ATTN_FIXED_SIM
+    GGML_UNUSED(s_bits);
+#endif
 
     q = reex_gdn_step_bf16(ggml_scale(ctx0, q, scale));
     k = reex_gdn_step_bf16(k);
@@ -356,12 +365,12 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
     s = reex_gdn_step_bf16(ggml_mul(ctx0, s, g));
 
     // [1, S_v, H_v, n_seqs]
-    // FIXED_SIM: Sᵀk as tagged F32 MUL_MAT (INT16 S × INT8 k).
+    // FIXED_SIM: Sᵀk as tagged F32 MUL_MAT (INT8 S × INT8 k).
     // GDN_STEP_BF16: S×K as BF16×BF16 GEMV (mul_mat), then transpose to the
     // sum_rows(mul(s,k)) layout so the rest of the AR graph is unchanged.
     ggml_tensor * sk;
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-    sk = reex_gdn_step_bf16(ggml_cont(ctx0, ggml_transpose(ctx0, reex_gdn_mul_mat_fixed(s, k, 16, 8))));
+    sk = reex_gdn_step_bf16(ggml_cont(ctx0, ggml_transpose(ctx0, reex_gdn_mul_mat_fixed(s, k, s_bits, 8))));
 #elif defined(GGML_REEX_GDN_STEP_BF16)
     sk = reex_gdn_step_bf16(ggml_cont(ctx0, ggml_transpose(ctx0, reex_gdn_mul_mat(s, k))));
 #else
@@ -379,16 +388,17 @@ std::pair<ggml_tensor *, ggml_tensor *> llm_build_delta_net_base::build_delta_ne
     d_t = ggml_transpose(ctx0, d);
 
     // [S_v, S_v, H_v, n_seqs]
+    // FIXED_SIM: kδᵀ as tagged MUL (INT8 k × INT16 δ).
     ggml_tensor * kd;
     k  = ggml_repeat(ctx0, k, s);
-    kd = reex_gdn_step_bf16(reex_gdn_mul_fixed(k, d_t, 8, 16));
+    kd = reex_gdn_step_bf16(reex_gdn_mul_fixed(k, d_t, 8, d_bits));
 
     s = reex_gdn_step_bf16(ggml_add(ctx0, s, kd));
 
     cb(s, "dnet_add_ar_state", il);
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-    ggml_tensor * o = reex_gdn_step_bf16(ggml_cont(ctx0, ggml_transpose(ctx0, reex_gdn_mul_mat_fixed(s, q, 16, 8))));
+    ggml_tensor * o = reex_gdn_step_bf16(ggml_cont(ctx0, ggml_transpose(ctx0, reex_gdn_mul_mat_fixed(s, q, s_bits, 8))));
 #elif defined(GGML_REEX_GDN_STEP_BF16)
     ggml_tensor * o = reex_gdn_step_bf16(ggml_cont(ctx0, ggml_transpose(ctx0, reex_gdn_mul_mat(s, q))));
 #else

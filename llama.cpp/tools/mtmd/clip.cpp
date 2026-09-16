@@ -24,6 +24,8 @@
 #include <cinttypes>
 #include <limits>
 #include <array>
+#include <cstdarg>
+#include <cstdio>
 #include <functional>
 #include <float.h>
 
@@ -297,7 +299,59 @@ clip_graph::clip_graph(const clip_graph & parent) :
     gf   = parent.gf;
 }
 
+static bool reex_pad_trace_enabled() {
+    static const bool on = [] {
+        const char * value = std::getenv("LLAMA_REEX_PAD_TRACE");
+        return value != nullptr && value[0] != '\0';
+    }();
+    return on;
+}
+
+clip_graph::~clip_graph() {
+    if (reex_pad_trace_enabled()) {
+        reex_pad_trace_emit_summary();
+    }
+}
+
+static void clip_graph_log_reex_pad_trace(const char * fmt, ...) {
+    char buffer[256];
+    va_list args;
+    va_start(args, fmt);
+    int len = vsnprintf(buffer, sizeof(buffer), fmt, args);
+    va_end(args);
+    if (len > 0) {
+        LOG_INF("%s", buffer);
+    }
+}
+
+void clip_graph::reex_pad_trace_emit_summary() const {
+    if (reex_pad_trace_count > 0) {
+        clip_graph_log_reex_pad_trace("reex_pad_trace: summary count=%d uniq_tensors=%zu\n",
+            reex_pad_trace_count, reex_pad_trace_names.size());
+    }
+}
+
 ggml_tensor * clip_graph::build_mm(ggml_tensor * w, ggml_tensor * x) const {
+    if (model.vision_quant_weight_names.count(w->name) > 0 &&
+            (w->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64) == 0) {
+        GGML_ABORT("vision quant plan flag missing from tensor %s", w->name);
+    }
+    const auto plan_it = model.vision_quant_input_dims.find(w->name);
+    if (plan_it != model.vision_quant_input_dims.end() &&
+            plan_it->second[1] > plan_it->second[0] &&
+            x->ne[0] == plan_it->second[0]) {
+        const int32_t logical_dim = plan_it->second[0];
+        const int32_t stored_dim = plan_it->second[1];
+        if (reex_pad_trace_enabled()) {
+            reex_pad_trace_count++;
+            if (reex_pad_trace_names.insert(std::string(w->name)).second) {
+                clip_graph_log_reex_pad_trace(
+                    "reex_pad_trace: pad tensor=%s in=%d out=%d pad=%d\n",
+                    w->name, logical_dim, stored_dim, stored_dim - logical_dim);
+            }
+        }
+        x = ggml_pad(ctx0, x, stored_dim - logical_dim, 0, 0, 0);
+    }
     return build_bf16_roundtrip(ggml_mul_mat(ctx0, w, x));
 }
 
@@ -1197,6 +1251,8 @@ struct clip_model_loader {
 
     mtmd_progress_callback progress_callback = nullptr;
     bool vision_bf16_pipeline = false;
+    std::unordered_map<std::string, std::array<int32_t, 2>> vision_quant_input_dims;
+    std::unordered_set<std::string> vision_quant_weight_names;
     void * progress_callback_user_data = nullptr;
 
     // TODO @ngxson : we should not pass clip_ctx here, it should be clip_model
@@ -1255,7 +1311,7 @@ struct clip_model_loader {
             }
         }
 
-        validate_reex_vision_precision_contract();
+        validate_reex_vision_quant_plan();
 
         // tensors
         if (!skip_tensors) {
@@ -1272,162 +1328,223 @@ struct clip_model_loader {
         }
     }
 
-    void validate_reex_vision_precision_contract() {
-        const int n_tensors = gguf_get_n_tensors(ctx_gguf.get());
-        int n_q8_0_64 = 0;
-        int n_bf16 = 0;
-        int n_f16 = 0;
-        int n_f32 = 0;
-        for (int i = 0; i < n_tensors; ++i) {
-            switch (gguf_get_tensor_type(ctx_gguf.get(), i)) {
-                case GGML_TYPE_Q8_0_64: ++n_q8_0_64; break;
-                case GGML_TYPE_BF16:    ++n_bf16;     break;
-                case GGML_TYPE_F16:     ++n_f16;      break;
-                case GGML_TYPE_F32:     ++n_f32;      break;
-                default: break;
+    void validate_reex_vision_quant_plan() {
+        constexpr const char * prefix = "reex.vision.quant";
+        const std::string schema_key = std::string(prefix) + ".schema_version";
+        const int schema_id = gguf_find_key(ctx_gguf.get(), schema_key.c_str());
+        const int legacy_id = gguf_find_key(
+            ctx_gguf.get(), "reex.vision.precision_contract");
+        if (schema_id < 0) {
+            if (legacy_id >= 0) {
+                throw std::runtime_error(
+                    "legacy REEX vision precision contracts are not supported; "
+                    "re-export with a vision quant plan");
             }
+            return;
         }
-
-        auto get_contract_string = [&](const char * key, bool required) {
-            const int kid = gguf_find_key(ctx_gguf.get(), key);
-            if (kid < 0) {
-                if (required) {
-                    throw std::runtime_error(string_format(
-                        "%s: required GGUF metadata key is missing: %s\n", __func__, key));
-                }
-                return std::string();
+        if (!has_vision || legacy_id >= 0 ||
+                gguf_get_kv_type(ctx_gguf.get(), schema_id) != GGUF_TYPE_UINT32 ||
+                gguf_get_val_u32(ctx_gguf.get(), schema_id) != 1) {
+            throw std::runtime_error("invalid REEX vision quant plan schema");
+        }
+#ifndef GGML_USE_REEX_Q64
+        throw std::runtime_error(
+            "REEX vision quant plan requires a GGML_USE_REEX_Q64 build");
+#else
+        auto require_string = [&](const std::string & key) {
+            const int id = gguf_find_key(ctx_gguf.get(), key.c_str());
+            if (id < 0 || gguf_get_kv_type(ctx_gguf.get(), id) != GGUF_TYPE_STRING) {
+                throw std::runtime_error("invalid or missing string metadata: " + key);
             }
-            if (gguf_get_kv_type(ctx_gguf.get(), kid) != GGUF_TYPE_STRING) {
-                throw std::runtime_error(string_format(
-                    "%s: GGUF metadata key %s must be a string\n", __func__, key));
+            return std::string(gguf_get_val_str(ctx_gguf.get(), id));
+        };
+        auto require_u32 = [&](const std::string & key) {
+            const int id = gguf_find_key(ctx_gguf.get(), key.c_str());
+            if (id < 0 || gguf_get_kv_type(ctx_gguf.get(), id) != GGUF_TYPE_UINT32) {
+                throw std::runtime_error("invalid or missing uint32 metadata: " + key);
             }
-            return std::string(gguf_get_val_str(ctx_gguf.get(), kid));
+            return gguf_get_val_u32(ctx_gguf.get(), id);
+        };
+        auto require_bool = [&](const std::string & key) {
+            const int id = gguf_find_key(ctx_gguf.get(), key.c_str());
+            if (id < 0 || gguf_get_kv_type(ctx_gguf.get(), id) != GGUF_TYPE_BOOL) {
+                throw std::runtime_error("invalid or missing bool metadata: " + key);
+            }
+            return gguf_get_val_bool(ctx_gguf.get(), id);
+        };
+        auto require_string_array = [&](const std::string & key) {
+            const int id = gguf_find_key(ctx_gguf.get(), key.c_str());
+            if (id < 0 || gguf_get_kv_type(ctx_gguf.get(), id) != GGUF_TYPE_ARRAY ||
+                    gguf_get_arr_type(ctx_gguf.get(), id) != GGUF_TYPE_STRING) {
+                throw std::runtime_error("invalid or missing string array: " + key);
+            }
+            std::vector<std::string> values;
+            const size_t count = gguf_get_arr_n(ctx_gguf.get(), id);
+            values.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                values.emplace_back(gguf_get_arr_str(ctx_gguf.get(), id, i));
+            }
+            return values;
+        };
+        auto require_i32_array = [&](const std::string & key) {
+            const int id = gguf_find_key(ctx_gguf.get(), key.c_str());
+            if (id < 0 || gguf_get_kv_type(ctx_gguf.get(), id) != GGUF_TYPE_ARRAY ||
+                    gguf_get_arr_type(ctx_gguf.get(), id) != GGUF_TYPE_INT32) {
+                throw std::runtime_error("invalid or missing int32 array: " + key);
+            }
+            const size_t count = gguf_get_arr_n(ctx_gguf.get(), id);
+            const int32_t * data = static_cast<const int32_t *>(
+                gguf_get_arr_data(ctx_gguf.get(), id));
+            return std::vector<int32_t>(data, data + count);
         };
 
-        const std::string weight_scale_dtype =
-            get_contract_string("reex.q8_0_64.scale_dtype", false);
-        if (n_q8_0_64 > 0) {
-#if defined(GGML_REEX_BF16_SCALE)
-            if (weight_scale_dtype != "bf16") {
-                throw std::runtime_error(string_format(
-                    "%s: this BF16-scale build refuses Q8_0_64 mmproj files without "
-                    "reex.q8_0_64.scale_dtype=bf16; the file is legacy FP16-scale or ambiguous\n",
-                    __func__));
-            }
+        const std::string mode = require_string(std::string(prefix) + ".mode");
+        const std::string scale_dtype = require_string(
+            std::string(prefix) + ".scale_dtype");
+        const std::string fallback_dtype = require_string(
+            std::string(prefix) + ".fallback_dtype");
+        const std::string weight_quantization = require_string(
+            std::string(prefix) + ".weight_quantization");
+        const std::string plan_sha256 = require_string(
+            std::string(prefix) + ".plan_sha256");
+        const uint32_t block_size = require_u32(
+            std::string(prefix) + ".block_size");
+        const bool pad = require_bool(std::string(prefix) + ".pad");
+        if ((mode != "w8a8" && mode != "w8w4a8") || block_size != 64 ||
+                (scale_dtype != "fp16" && scale_dtype != "bf16") ||
+                (fallback_dtype != "f16" && fallback_dtype != "bf16" &&
+                 fallback_dtype != "f32") ||
+                (weight_quantization != "rtn" &&
+                 weight_quantization != "ptq4vit" &&
+                 weight_quantization != "gptq") ||
+                plan_sha256.size() != 64 ||
+                plan_sha256.find_first_not_of("0123456789abcdef") != std::string::npos) {
+            throw std::runtime_error("invalid REEX vision quant policy metadata");
+        }
+#ifdef GGML_REEX_BF16_SCALE
+        if (scale_dtype != "bf16") {
+            throw std::runtime_error(
+                "vision quant plan scale dtype does not match BF16-scale build");
+        }
 #else
-            if (weight_scale_dtype == "bf16") {
-                throw std::runtime_error(string_format(
-                    "%s: this FP16-scale build cannot load a BF16-scale Q8_0_64 mmproj\n",
-                    __func__));
-            }
-            if (!weight_scale_dtype.empty() && weight_scale_dtype != "fp16") {
-                throw std::runtime_error(string_format(
-                    "%s: unsupported Q8_0_64 scale dtype: %s\n",
-                    __func__, weight_scale_dtype.c_str()));
-            }
+        if (scale_dtype != "fp16") {
+            throw std::runtime_error(
+                "vision quant plan scale dtype does not match FP16-scale build");
+        }
 #endif
+
+        const auto names = require_string_array(
+            std::string(prefix) + ".tensor_names");
+        const auto roles = require_string_array(
+            std::string(prefix) + ".tensor_roles");
+        const auto types = require_string_array(
+            std::string(prefix) + ".tensor_types");
+        const auto logical_dims = require_i32_array(
+            std::string(prefix) + ".logical_input_dims");
+        const auto stored_dims = require_i32_array(
+            std::string(prefix) + ".stored_input_dims");
+        if (names.size() != static_cast<size_t>(gguf_get_n_tensors(ctx_gguf.get())) ||
+                roles.size() != names.size() ||
+                types.size() != names.size() || logical_dims.size() != names.size() ||
+                stored_dims.size() != names.size()) {
+            throw std::runtime_error(
+                "vision quant plan arrays do not cover the GGUF tensor set");
         }
 
-        const std::string precision_contract =
-            get_contract_string("reex.vision.precision_contract", false);
-        if (precision_contract.empty()) {
-            return;
-        }
-
-        if (precision_contract == "bf16-v1") {
-            const int patch_weight = gguf_find_tensor(ctx_gguf.get(), "v.patch_embd.weight");
-            const int patch_weight_1 = gguf_find_tensor(ctx_gguf.get(), "v.patch_embd.weight.1");
-            if (!has_vision || n_tensors != 334 || n_q8_0_64 != 0 || n_bf16 != 332 ||
-                n_f16 != 0 || n_f32 != 2 || patch_weight < 0 || patch_weight_1 < 0 ||
-                gguf_get_tensor_type(ctx_gguf.get(), patch_weight) != GGML_TYPE_F32 ||
-                gguf_get_tensor_type(ctx_gguf.get(), patch_weight_1) != GGML_TYPE_F32) {
-                throw std::runtime_error(string_format(
-                    "%s: bf16-v1 tensor dtype contract mismatch: total=%d "
-                    "BF16=%d F16=%d F32=%d Q8_0_64=%d; expected 334/332/0/2/0 "
-                    "with both patch embedding weights in F32\n",
-                    __func__, n_tensors, n_bf16, n_f16, n_f32, n_q8_0_64));
+        const enum ggml_type fallback_type = fallback_dtype == "f16"
+            ? GGML_TYPE_F16
+            : fallback_dtype == "bf16" ? GGML_TYPE_BF16 : GGML_TYPE_F32;
+        std::unordered_set<std::string> unique_names;
+        vision_quant_input_dims.clear();
+        vision_quant_weight_names.clear();
+        size_t quantized_count = 0;
+        size_t padded_count = 0;
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (names[i].empty() || roles[i].empty() ||
+                    !unique_names.emplace(names[i]).second) {
+                throw std::runtime_error("invalid or duplicate vision tensor plan name");
             }
-            vision_bf16_pipeline = true;
-            LOG_INF("%s: verified REEX vision precision contract bf16-v1 "
-                    "(BF16=332, F32 patch embeddings=2)\n", __func__);
-            return;
-        }
-
-        const bool supported_precision_contract =
-            precision_contract == "w8a8-bf16-v1";
-        if (!has_vision || !supported_precision_contract) {
-            throw std::runtime_error(string_format(
-                "%s: unsupported REEX vision precision contract: %s\n",
-                __func__, precision_contract.c_str()));
-        }
-
-        const std::string activation_quantization =
-            get_contract_string("reex.vision.activation_quantization", true);
-        const std::string activation_scale_dtype =
-            get_contract_string("reex.vision.activation_scale_dtype", true);
-        const std::string weight_quantization =
-            get_contract_string("reex.vision.weight_quantization", true);
-
-        // Physical metadata checks apply to all W8A8 BF16 contracts.
-        if (weight_scale_dtype != "bf16" ||
-            activation_quantization != "dynamic_symmetric_int8" ||
-            activation_scale_dtype != "bf16" ||
-            (weight_quantization != "rtn" && weight_quantization != "ptq4vit" &&
-             weight_quantization != "gptq")) {
-            throw std::runtime_error(string_format(
-                "%s: invalid %s metadata: weight_scale=%s activation_quant=%s "
-                "activation_scale=%s weight_quant=%s\n",
-                __func__, precision_contract.c_str(), weight_scale_dtype.c_str(), activation_quantization.c_str(),
-                activation_scale_dtype.c_str(), weight_quantization.c_str()));
-        }
-
-        const int group_key = gguf_find_key(ctx_gguf.get(), "reex.vision.activation_group_size");
-        if (group_key < 0 || gguf_get_kv_type(ctx_gguf.get(), group_key) != GGUF_TYPE_UINT32 ||
-            gguf_get_val_u32(ctx_gguf.get(), group_key) != 64) {
-            throw std::runtime_error(string_format(
-                "%s: %s requires activation_group_size=64 (uint32)\n",
-                __func__, precision_contract.c_str()));
-        }
-
-        if (n_tensors != 334 || n_q8_0_64 != 83 || n_bf16 != 251 || n_f16 != 0 || n_f32 != 0) {
-            throw std::runtime_error(string_format(
-                "%s: %s tensor dtype contract mismatch: total=%d "
-                "Q8_0_64=%d BF16=%d F16=%d F32=%d; expected 334/83/251/0/0\n",
-                __func__, precision_contract.c_str(), n_tensors, n_q8_0_64, n_bf16, n_f16, n_f32));
-        }
-
-        std::unordered_set<std::string> expected_q8_names = { "mm.0.weight", "mm.2.weight" };
-        for (int bid = 0; bid < 27; ++bid) {
-            for (const char * suffix : { "attn_qkv", "attn_out", "ffn_up" }) {
-                expected_q8_names.emplace(string_format("v.blk.%d.%s.weight", bid, suffix));
+            const int tensor_id = gguf_find_tensor(ctx_gguf.get(), names[i].c_str());
+            if (tensor_id < 0) {
+                throw std::runtime_error(
+                    "vision tensor plan references missing tensor: " + names[i]);
+            }
+            const enum ggml_type expected_type = types[i] == "Q8_0_64"
+                ? GGML_TYPE_Q8_0_64
+                : types[i] == "Q4_0_64"
+                ? GGML_TYPE_Q4_0_64
+                : types[i] == "F16"
+                ? GGML_TYPE_F16
+                : types[i] == "BF16" ? GGML_TYPE_BF16
+                : types[i] == "F32" ? GGML_TYPE_F32 : GGML_TYPE_COUNT;
+            if (expected_type == GGML_TYPE_COUNT ||
+                    gguf_get_tensor_type(ctx_gguf.get(), tensor_id) != expected_type) {
+                throw std::runtime_error(
+                    "vision tensor plan type mismatch: " + names[i]);
+            }
+            const bool quantized = expected_type == GGML_TYPE_Q8_0_64 ||
+                expected_type == GGML_TYPE_Q4_0_64;
+            if (mode == "w8a8" && expected_type == GGML_TYPE_Q4_0_64) {
+                throw std::runtime_error(
+                    "Q4 vision tensor is not allowed in w8a8 mode: " + names[i]);
+            }
+            if (!quantized && expected_type != fallback_type) {
+                throw std::runtime_error(
+                    "vision tensor plan fallback dtype mismatch: " + names[i]);
+            }
+            if ((logical_dims[i] == 0) != (stored_dims[i] == 0) ||
+                    stored_dims[i] < logical_dims[i]) {
+                throw std::runtime_error(
+                    "vision tensor plan input dimension mismatch: " + names[i]);
+            }
+            if (stored_dims[i] > 0) {
+                const int64_t * ne = gguf_get_tensor_ne(ctx_gguf.get(), tensor_id);
+                if (ne[0] != stored_dims[i]) {
+                    throw std::runtime_error(
+                        "vision tensor plan stored input mismatch: " + names[i]);
+                }
+            }
+            if (quantized && (stored_dims[i] == 0 ||
+                    stored_dims[i] % (int32_t) block_size != 0)) {
+                throw std::runtime_error(
+                    "vision quant plan tensor is not block aligned: " + names[i]);
+            }
+            if (stored_dims[i] > logical_dims[i]) {
+                if (!pad || !quantized || stored_dims[i] % (int32_t) block_size != 0) {
+                    throw std::runtime_error(
+                        "invalid padded vision tensor plan entry: " + names[i]);
+                }
+                vision_quant_input_dims.emplace(
+                    names[i], std::array<int32_t, 2>{logical_dims[i], stored_dims[i]});
+                ++padded_count;
+            }
+            if (quantized) {
+                ggml_tensor * tensor = ggml_get_tensor(
+                    ctx_meta.get(), names[i].c_str());
+                if (tensor == nullptr) {
+                    throw std::runtime_error(
+                        "vision quant plan tensor is missing from metadata context: " +
+                        names[i]);
+                }
+                tensor->flags |= GGML_TENSOR_FLAG_REEX_VISION_Q64;
+                vision_quant_weight_names.emplace(names[i]);
+                ++quantized_count;
             }
         }
-        for (int i = 0; i < n_tensors; ++i) {
-            const std::string name = gguf_get_tensor_name(ctx_gguf.get(), i);
-            const enum ggml_type type = gguf_get_tensor_type(ctx_gguf.get(), i);
-            const bool expected_q8 = expected_q8_names.erase(name) > 0;
-            const enum ggml_type expected_type = expected_q8 ? GGML_TYPE_Q8_0_64 : GGML_TYPE_BF16;
-            if (type != expected_type) {
-                throw std::runtime_error(string_format(
-                    "%s: %s tensor %s has type %s, expected %s\n", __func__,
-                    precision_contract.c_str(), name.c_str(), ggml_type_name(type), ggml_type_name(expected_type)));
-            }
-        }
-        if (!expected_q8_names.empty()) {
-            throw std::runtime_error(string_format(
-                "%s: %s is missing expected Q8_0_64 tensor %s\n", __func__,
-                precision_contract.c_str(), expected_q8_names.begin()->c_str()));
-        }
-
-        vision_bf16_pipeline = true;
-        LOG_INF("%s: verified REEX vision precision contract %s "
-                "(Q8_0_64=83 BF16=251, W/A scale=BF16, group=64)\n",
-                __func__, precision_contract.c_str());
+        vision_bf16_pipeline = fallback_dtype == "bf16";
+        LOG_INF(
+            "%s: verified REEX vision quant plan mode=%s scale=%s "
+            "fallback=%s tensors=%zu quantized=%zu padded=%zu digest=%s\n",
+            __func__, mode.c_str(), scale_dtype.c_str(), fallback_dtype.c_str(),
+            names.size(), quantized_count, padded_count, plan_sha256.c_str());
+#endif
     }
 
     void load_hparams(clip_model & model, clip_modality modality) {
         auto & hparams = model.hparams;
         model.vision_bf16_pipeline = vision_bf16_pipeline;
+        model.vision_quant_input_dims = vision_quant_input_dims;
+        model.vision_quant_weight_names = vision_quant_weight_names;
         std::string log_ffn_op; // for logging
 
         // sanity check
@@ -2272,6 +2389,7 @@ struct clip_model_loader {
 
         // helper function
         std::unordered_set<std::string> loaded_tensor_names;
+        size_t marked_vision_quant_weights = 0;
         auto get_tensor = [&](const std::string & name, bool required = true) {
             // Each tensor should only be loaded once; duplicates indicate a bug
             if (loaded_tensor_names.count(name)) {
@@ -2285,6 +2403,10 @@ struct clip_model_loader {
                 tensors_to_load.push_back(cur);
                 ggml_tensor * data_tensor = ggml_dup_tensor(ctx_clip.ctx_data.get(), cur);
                 ggml_set_name(data_tensor, cur->name);
+                if (cur->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64) {
+                    data_tensor->flags |= GGML_TENSOR_FLAG_REEX_VISION_Q64;
+                    ++marked_vision_quant_weights;
+                }
                 loaded_tensor_names.insert(name);
                 cur = data_tensor;
                 // add to weight memory counter
@@ -3682,6 +3804,19 @@ struct clip_model_loader {
                 } break;
             default:
                 GGML_ASSERT(false && "unknown projector type");
+        }
+
+        if (model.modality == CLIP_MODALITY_VISION &&
+                marked_vision_quant_weights != vision_quant_weight_names.size()) {
+            throw std::runtime_error(string_format(
+                "%s: vision quant plan marked %zu/%zu Q64 tensors\n",
+                __func__, marked_vision_quant_weights,
+                vision_quant_weight_names.size()));
+        }
+        if (model.modality == CLIP_MODALITY_VISION &&
+                !vision_quant_weight_names.empty()) {
+            LOG_INF("%s: marked %zu vision quant plan Q64 tensors\n",
+                __func__, marked_vision_quant_weights);
         }
 
         // load data

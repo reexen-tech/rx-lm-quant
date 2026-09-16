@@ -1,120 +1,157 @@
-# Qwen3.5 vision quantization
+# Vision Quantization
 
-[中文](README.md) | English
+`vision_quant` calibrates Q64 vision-encoder weights, writes a verified sidecar,
+and lets `convert_hf_to_gguf.py` emit an mmproj GGUF with a per-tensor precision
+plan.
 
-`vision_quant` calibrates the Qwen3.5 visual tower for llama.cpp's existing
-weight-only Q8_0 runtime. It reuses PTQ4ViT's PTQSL/Hessian idea, but deliberately
-does not claim paper-equivalent W8A8: activations and attention matmuls remain
-floating point in `mtmd`.
+Public modes:
 
-The algorithm, inputs, calibration steps and feature reconstruction are
-documented in [PTQ4ViT 算法与实现说明](docs/PTQ4ViT算法与实现说明.md)
-(Chinese). The strict contract sections in this document describe the runtime
-dtype allocation and clip operator precision.
+- `w8a8`: selected vision Linear weights use Q8_0_64; runtime activations are
+  dynamically quantized to A8.
+- `w8w4a8`: `mlp_expand` uses Q4_0_64 and the other selected Linear weights use
+  Q8_0_64; runtime activations remain A8.
+
+Calibration defaults are block size 64, FP16 scales, W8A8, BF16 fallback, and no
+padding. Block size is fixed, not a CLI option. There is no
+`--vision-compute-dtype`.
 
 ## Boundary
 
-- `vision_quant/ptq4vit/`: PTQ4ViT fake-quant primitives and the legacy
-  classification calibrator.
-- `vision_quant/`: Qwen loading, dynamic-resolution data, feature/decoder
-  objectives, GGUF-aligned Q8_0 search, sidecar artifacts and CLI.
-- `convert_hf_to_gguf.py`: consumes the optional visual sidecar when exporting
-  `--mmproj`.
-- `tools/mtmd/` and GGML kernels: implement the strict W8A8/BF16 loader
-  contract, BF16 precision boundaries, and the corresponding runtime paths.
+- Calibration and sidecars quantize weights only; Attention QK/PV stays floating
+  point unless a separate attention feature is enabled.
+- Q64 Linear kernels dynamically quantize activations in groups of 64.
+- `--vision-quant-pad` pads every unaligned Linear selected by the architecture
+  adapter. mtmd pads the matching MatMul activation from the GGUF plan.
+- Non-target tensors use `--vision-fallback-dtype`.
+- Shared sidecar, converter, and runtime code contain no Qwen layer count, tensor
+  name, or fixed shape. Converter adapters exist for Qwen3VL and YoutuVL; the
+  calibration loader currently supports Qwen3VL only.
 
-The deployable targets are `attn.qkv`, `attn.proj`, `mlp.linear_fc1` and both
-merger linear weights. `mlp.linear_fc2` remains F16 because its input width 4304
-is not divisible by the Q8_0 block size 32. Patch embedding, position embedding,
-norms and biases retain the converter's F32 policy.
+## Calibration
 
-## Calibration manifest
-
-The input is JSONL with one image per row:
+The manifest is JSONL; relative image paths resolve from the manifest directory:
 
 ```json
-{"id":"sample-0001","image":"/absolute/path/image.jpg","sha256":"..."}
+{"id":"image-0000","image":"images/image-0000.jpg","sha256":"..."}
 ```
 
-Create one with:
-
-```bash
-python -m vision_quant.cli make-manifest \
-  --output /path/to/calibration.jsonl \
-  /path/to/a.jpg /path/to/b.png
-```
-
-Keep multiple image sizes in the manifest. The sidecar records the Qwen
-processor's actual `grid_thw` and visual token count for every sample.
-
-## Stage 1: feature calibration
+Default W8A8/FP16/no-padding calibration:
 
 ```bash
 python -m vision_quant.cli calibrate \
-  --model /mnt/data2/models/Qwen3.5-35B-A3B \
+  --model /path/to/Qwen3.5-35B-A3B \
   --manifest /path/to/calibration.jsonl \
-  --output /path/to/vision-sidecar \
-  --device cuda --dtype bf16
+  --output /path/to/new-sidecar \
+  --device cuda:0 --dtype bf16
 ```
 
-The runner loads only `model.visual.*`, uses the floating-point merger output as
-teacher, and independently calibrates every target while all other layers stay
-floating point. The Hessian proxy directly accumulates the per-weight diagonal
-`E[(dL/dy_i)^2 x_j^2]`, so the feature-loss gradient affects candidate ranking
-inside each Q8_0 block. Artifacts are:
+Explicit BF16-scale padded W8W4A8 calibration:
+
+```bash
+python -m vision_quant.cli calibrate \
+  --model /path/to/Qwen3.5-35B-A3B \
+  --manifest /path/to/calibration.jsonl \
+  --output /path/to/new-sidecar \
+  --device cuda:0 --dtype bf16 \
+  --vision-quant-mode w8w4a8 \
+  --vision-scale-dtype bf16 \
+  --vision-fallback-dtype bf16 \
+  --vision-quant-pad
+```
+
+The only public quantization controls are:
 
 ```text
-vision_quant_manifest.json
-vision_weights.safetensors
-vision_scales.safetensors
+--vision-quant-mode {w8a8,w8w4a8}
+--vision-scale-dtype {fp16,bf16}
+--vision-fallback-dtype {f16,bf16,f32}
+--vision-quant-pad
 ```
 
-The manifest includes source/checkpoint identity, image hashes and grids,
-per-tensor search errors, skipped tensors and final feature cosine/RelL2/MSE.
+The calibrator visits vision `nn.Linear` modules. An unaligned selected Linear
+uses fallback storage when padding is off; with padding enabled its input width is
+zero-padded to the next multiple of 64. W8W4A8 maps only the `mlp_expand`
+semantic role to Q4 and maps the remaining selected Linears to Q8.
+
+The deployable sidecar format is `vision-quant-plan`. Its manifest records source
+and calibration identity, per-tensor storage/role, logical and stored shapes,
+fallback tensors, feature metrics, file hashes, and a complete source-plan digest.
+
+## GPTQ
+
+Q8 GPTQ can write a deployable plan sidecar. Q4 GPTQ remains analysis-only,
+requires BF16 scales, and is rejected by the Vision GGUF adapter.
+
+```bash
+python -m vision_quant.cli gptq-calibrate \
+  --model /path/to/Qwen3.5-35B-A3B \
+  --manifest /path/to/calibration.jsonl \
+  --output /path/to/new-gptq-sidecar \
+  --device cuda:0 --dtype bf16 --format Q8_0_64 \
+  --vision-scale-dtype fp16 \
+  --vision-fallback-dtype bf16
+```
 
 ## Export
 
-```bash
-python convert_hf_to_gguf.py /mnt/data2/models/Qwen3.5-35B-A3B \
-  --mmproj --outtype q8_0 \
-  --vision-quant-sidecar /path/to/vision-sidecar \
-  --outfile /path/to/mmproj-{ftype}.gguf
-```
-
-The converter rejects a source mismatch, tensor shape mismatch, unconsumed
-sidecar tensor, use without `--mmproj`, or an output type other than Q8_0.
-
-Compare feature reconstruction before export:
+A sidecar is the sole policy source; do not repeat mode/scale/fallback/pad flags:
 
 ```bash
-python -m vision_quant.cli compare \
-  --model /mnt/data2/models/Qwen3.5-35B-A3B \
-  --manifest /path/to/calibration.jsonl \
-  --sidecar /path/to/vision-sidecar
+python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
+  --mmproj --outtype q8_0_64 \
+  --vision-quant-sidecar /path/to/new-sidecar \
+  --outfile /path/to/mmproj.gguf
 ```
 
-This reports FP, RTN Q8_0 and PTQ Q8_0 feature metrics. Its timing is a PyTorch
-fake-quant diagnostic, not GGUF integer-kernel latency; use `llama-mtmd-cli` for
-deployment latency.
+Sidecar-free W8A8 RTN:
 
-## Stage 2: decoder objective
+```bash
+python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
+  --mmproj --outtype q8_0_64 \
+  --vision-quant-mode w8a8 \
+  --vision-scale-dtype fp16 \
+  --vision-fallback-dtype bf16 \
+  --outfile /path/to/mmproj.gguf
+```
 
-`DecoderKLObjective` and `LanguageModelObjective` provide the frozen-decoder
-loss contract. Stage 2 uses the same calibrated visual tensor policy but obtains
-sensitivity gradients from decoder logits or labelled language loss. It is an
-accuracy iteration after the Stage-1 mmproj path is validated; it does not
-change the GGUF or runtime format.
+Policy flags require `--vision-quant-mode` when no sidecar is used. W8W4A8
+requires a sidecar because its Q4/Q8 choices are per tensor. Removed CLI options
+and fixed-contract GGUFs are intentionally incompatible and must be recalibrated
+or re-exported.
+
+## Runtime
+
+Build with `GGML_USE_REEX_Q64=ON`. Use `GGML_REEX_BF16_SCALE=OFF` for FP16-scale
+plans and `ON` for BF16-scale plans. The loader rejects a mismatch, verifies the
+complete tensor set/type/shape from the plan, and marks the selected concrete
+`ggml_tensor` instances. CUDA strict dispatch does not classify tensor names.
+
+## Paired Ablation
+
+`derive_paired_sidecar.py` moves a requested semantic role from Q4/Q8 to policy
+fallback storage. `check_ab_identity.py` derives allowed sidecar/GGUF differences
+from both plans. The experiment count is explicit:
+
+```bash
+python vision_quant/scripts/derive_paired_sidecar.py \
+  --source /path/to/source --output /path/to/paired \
+  --drop-role mlp_reduce --expected-drop 27 \
+  --report /path/to/derive.json
+```
 
 ## Validation
 
-Run offline tests:
-
 ```bash
-python -m pytest vision_quant/tests/test_vision_quant.py -v
-python -m pytest vision_quant/tests/test_ptq4vit_core.py -v
+python -m pytest -q \
+  vision_quant/tests/test_vision_plan.py \
+  vision_quant/tests/test_vision_quant.py \
+  vision_quant/tests/test_vision_gptq.py \
+  vision_quant/tests/test_ablation_tools.py
+
+python -m ruff check vision_quant conversion/base.py conversion/qwen3vl.py \
+  convert_hf_to_gguf.py
 ```
 
-For a real artifact, inspect tensor types with
-`gguf-py/examples/reader.py`, compare final visual embeddings against F16, and
-run `llama-mtmd-cli` with the same text GGUF and prompts. Always report whether
-the result is fake-quant, packed Q8_0 or real integer execution.
+See the
+[2026-09-11 implementation record](docs/2026-09-11_vision_quant接口简化与验证记录.md)
+for real GGUF and GPU evidence.

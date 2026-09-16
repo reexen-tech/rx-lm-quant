@@ -194,7 +194,7 @@ endif()
 # === REEX END ===
 option(GGML_USE_REEX_Q64     "ggml: Reex block=64 quantization types" ON)
 option(GGML_REEX_BF16_SCALE  "ggml: use BF16 for Legacy REEX Q64 weight and CUDA activation scales" ON)
-option(GGML_REEX_LINEAR_ATTN_FIXED_SIM "ggml: Reex Linear Attention INT8/INT16 fixed-point simulation" OFF)
+option(GGML_REEX_LINEAR_ATTN_FIXED_SIM "ggml: Reex Linear Attention fixed-point sim (S/V/conv/QK INT8, Decode delta INT16)" OFF)
 if (GGML_REEX_LINEAR_ATTN_FIXED_SIM AND NOT GGML_REEX_BF16_SCALE)
     message(FATAL_ERROR
         "GGML_REEX_LINEAR_ATTN_FIXED_SIM requires GGML_REEX_BF16_SCALE=ON")

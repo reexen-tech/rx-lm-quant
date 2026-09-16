@@ -10,6 +10,8 @@ from .base import MmprojModel, ModelBase, gguf, logger
 
 @ModelBase.register("YoutuVLForConditionalGeneration")
 class YoutuVLVisionModel(MmprojModel):
+    supports_vision_quant_plan = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         assert self.hparams_vision is not None
@@ -62,3 +64,27 @@ class YoutuVLVisionModel(MmprojModel):
             # If mapping fails, log warning and skip
             logger.warning(f"Cannot map tensor: {name}")
             return
+
+    def vision_tensor_role(self, name: str) -> str:
+        if ".attn_" in name or ".attn." in name:
+            return "attention"
+        if ".ffn_up." in name or name.endswith(".fc1.weight"):
+            return "mlp_expand"
+        if ".ffn_down." in name or name.endswith(".fc2.weight"):
+            return "mlp_reduce"
+        if name.startswith("mm."):
+            return "projection"
+        return "linear"
+
+    def prepare_vision_quant_tensor(self, name, new_name, bid, data):
+        del name, bid
+        protected = ("position", "patch", "class", "embedding", "norm")
+        if (
+            data.ndim != 2
+            or not new_name.endswith(".weight")
+            or any(part in new_name for part in protected)
+        ):
+            return data, None, self._vision_quant_fallback_type()
+        return self._prepare_selected_vision_linear(
+            data, self.vision_tensor_role(new_name)
+        )

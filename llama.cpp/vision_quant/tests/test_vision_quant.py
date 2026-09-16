@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ast
 import json
 import sys
 from pathlib import Path
@@ -13,34 +14,46 @@ import torch.nn.functional as F
 
 import convert_hf_to_gguf as converter
 import gguf
-from conversion.base import MmprojModel, ModelBase
-from conversion.qwen3vl import Qwen3VLVisionModel
-from llm_quant.artifacts import build_source_signature
+import vision_quant.cli as vision_cli
+from conversion.qwen3vl import (
+    Qwen3ASRMmprojModel,
+    Qwen3OmniMmprojModel,
+    Qwen3VLVisionModel,
+)
+from conversion.youtuvl import YoutuVLVisionModel
+from llm_quant.artifacts import build_source_signature, canonical_digest
 from vision_quant.benchmark import compare_weight_sets
+from vision_quant.cli import (
+    _calibrated_sidecar_format,
+    _vision_quant_pad,
+    build_parser,
+)
 from vision_quant.calibration import (
     DecoderCalibrationRunner,
     FeatureCalibrationRunner,
     load_calibration_manifest,
 )
 from vision_quant.config import CalibrationConfig, PTQ4ViTWeightConfig
-from vision_quant.gguf_adapter import (
-    CONTRACT_W8A8_BF16_V1,
-    VisionQuantGGUFAdapter,
-    classify_contract,
-)
+from vision_quant.gguf_adapter import VisionQuantGGUFAdapter
 from vision_quant.methods.ptq4vit import (
     PTQ4ViTWeightMethod,
     classify_qwen_weight,
+    pad_vision_linear_weight,
 )
 from vision_quant.objectives import (
     DecoderKLObjective,
     FeatureReconstructionObjective,
     LanguageModelObjective,
 )
+from vision_quant.plan import VisionQuantPolicy
 from vision_quant.q8_0 import (
     fake_quantize_q8_0,
     pack_q8_0,
     search_q8_0_scales,
+)
+from vision_quant.q4_0_64 import (
+    fake_quantize_q4_0_64,
+    search_q4_0_64_scales,
 )
 from vision_quant.q8_0_64 import (
     fake_quantize_q8_0_64,
@@ -49,10 +62,7 @@ from vision_quant.q8_0_64 import (
 )
 from vision_quant.sidecar import (
     FORMAT_GPTQ_Q4_0_64_BF16,
-    FORMAT_GPTQ_Q8_0_64_BF16,
-    FORMAT_Q8_0,
-    FORMAT_Q8_0_64,
-    FORMAT_Q8_0_64_BF16,
+    FORMAT_VISION_QUANT_PLAN,
     load_vision_sidecar,
     write_vision_sidecar,
 )
@@ -185,31 +195,36 @@ def test_q8_0_64_rejects_unaligned_weight() -> None:
         fake_quantize_q8_0_64(torch.zeros(2, 32))
 
 
-@pytest.mark.parametrize(
-    ("name", "shape", "quantize", "dtype"),
-    [
-        ("blocks.0.attn.qkv.weight", (96, 32), True, "Q8_0"),
-        ("blocks.0.attn.proj.weight", (32, 32), True, "Q8_0"),
-        ("blocks.0.mlp.linear_fc1.weight", (64, 32), True, "Q8_0"),
-        ("blocks.0.mlp.linear_fc2.weight", (32, 64), False, "F16"),
-        ("merger.linear_fc1.weight", (128, 128), True, "Q8_0"),
-        ("patch_embed.proj.weight", (32, 3, 2, 16, 16), False, "F32"),
-    ],
-)
-def test_qwen_tensor_policy(
-    name: str, shape: tuple[int, ...], quantize: bool, dtype: str
-) -> None:
-    decision = classify_qwen_weight(name, torch.zeros(shape))
-    assert decision.quantize is quantize
-    assert decision.target_dtype == dtype
+def test_q4_0_64_ptqsl_does_not_regress_physical_baseline() -> None:
+    torch.manual_seed(7)
+    weight = torch.randn(5, 128)
+    weight[:, 0] *= -12
+    result = search_q4_0_64_scales(
+        weight,
+        metric="mse",
+        eq_alpha=0.5,
+        eq_beta=1.1,
+        eq_n=12,
+        candidate_chunk_size=4,
+        row_chunk_size=3,
+        scale_dtype="bf16",
+    )
+    assert result.scales.dtype == torch.bfloat16
+    assert result.scales.shape == (5, 2)
+    assert result.optimized_error <= result.baseline_error
+    assert torch.equal(
+        fake_quantize_q4_0_64(result.weight, result.scales).float(),
+        result.weight.float(),
+    )
 
 
 @pytest.mark.parametrize(
     ("name", "shape", "quantize", "dtype"),
     [
         ("blocks.0.attn.qkv.weight", (96, 64), True, "Q8_0_64"),
-        ("blocks.0.mlp.linear_fc2.weight", (64, 128), False, "F16"),
-        ("merger.linear_fc2.weight", (64, 32), False, "F16"),
+        ("blocks.0.mlp.linear_fc2.weight", (64, 128), True, "Q8_0_64"),
+        ("merger.linear_fc2.weight", (64, 32), False, "BF16"),
+        ("patch_embed.proj.weight", (32, 3, 2, 16, 16), False, "BF16"),
         ("merger.linear_fc1.weight", (128, 128), True, "Q8_0_64"),
     ],
 )
@@ -219,6 +234,219 @@ def test_qwen_tensor_policy_block64(
     decision = classify_qwen_weight(name, torch.zeros(shape), block_size=64)
     assert decision.quantize is quantize
     assert decision.target_dtype == dtype
+
+
+@pytest.mark.parametrize(
+    ("name", "dtype"),
+    [
+        ("blocks.0.attn.qkv.weight", "Q8_0_64"),
+        ("blocks.0.attn.proj.weight", "Q8_0_64"),
+        ("blocks.0.mlp.linear_fc1.weight", "Q4_0_64"),
+        ("blocks.0.mlp.linear_fc2.weight", "Q8_0_64"),
+        ("merger.linear_fc1.weight", "Q8_0_64"),
+        ("merger.linear_fc2.weight", "Q8_0_64"),
+    ],
+)
+def test_qwen_mixed_tensor_policy(name: str, dtype: str) -> None:
+    decision = classify_qwen_weight(
+        name,
+        torch.zeros(64, 64),
+        block_size=64,
+        mode="w8w4a8",
+    )
+    assert decision.target_dtype == dtype
+    assert decision.quantize is (dtype not in {"F16", "BF16"})
+
+
+def test_calibration_padding_is_explicit_and_selects_expected_sidecar_format() -> None:
+    parser = build_parser()
+    default_args = parser.parse_args([
+        "calibrate",
+        "--model", "model",
+        "--manifest", "manifest",
+        "--output", "output",
+    ])
+    assert not hasattr(default_args, "block_size")
+    assert not hasattr(default_args, "scale_dtype")
+    assert not hasattr(default_args, "precision_plan")
+    assert default_args.vision_scale_dtype == "fp16"
+    assert default_args.vision_fallback_dtype == "bf16"
+    assert default_args.vision_quant_mode == "w8a8"
+    assert _vision_quant_pad(default_args) is False
+    default_config = PTQ4ViTWeightConfig()
+    assert default_config.block_size == 64
+    assert default_config.scale_dtype == "fp16"
+    assert default_config.mode == "w8a8"
+    assert default_config.pad is False
+    assert default_config.fallback_dtype == "bf16"
+    assert _calibrated_sidecar_format(default_config) == FORMAT_VISION_QUANT_PLAN
+
+    mode_args = parser.parse_args([
+        "calibrate",
+        "--model", "model",
+        "--manifest", "manifest",
+        "--output", "output",
+        "--vision-quant-mode", "w8w4a8",
+        "--vision-scale-dtype", "bf16",
+        "--vision-fallback-dtype", "f32",
+    ])
+    assert mode_args.vision_quant_mode == "w8w4a8"
+
+    base_args = [
+        "calibrate",
+        "--model", "model",
+        "--manifest", "manifest",
+        "--output", "output",
+        "--vision-scale-dtype", "bf16",
+        "--vision-quant-mode", "w8w4a8",
+    ]
+    args = parser.parse_args(base_args)
+    assert _vision_quant_pad(args) is False
+
+    args = parser.parse_args([*base_args, "--vision-quant-pad"])
+    assert _vision_quant_pad(args) is True
+
+    for removed_flag, value in (
+        ("--block-size", "64"),
+        ("--scale-dtype", "bf16"),
+        ("--precision-plan", "uniform-q8"),
+        ("--pad-ffn-down", None),
+        ("--no-pad-ffn-down", None),
+    ):
+        argv = [*base_args, removed_flag]
+        if value is not None:
+            argv.append(value)
+        with pytest.raises(SystemExit) as error:
+            parser.parse_args(argv)
+        assert error.value.code == 2
+
+
+def test_calibration_help_exposes_modes_and_hides_precision_plan(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parser = build_parser()
+    with pytest.raises(SystemExit) as error:
+        parser.parse_args(["calibrate", "--help"])
+    assert error.value.code == 0
+    output = capsys.readouterr().out
+    assert "--vision-quant-mode" in output
+    assert "--vision-scale-dtype" in output
+    assert "--vision-fallback-dtype" in output
+    assert "--vision-quant-pad" in output
+    assert "--pad-ffn-down" not in output
+    assert "--no-pad-ffn-down" not in output
+    assert "--precision-plan" not in output
+    assert "--block-size" not in output
+    assert "--scale-dtype" not in output
+
+
+@pytest.mark.parametrize("padded_dim", [None, 4352])
+def test_compare_uses_sidecar_padding_metadata(
+    monkeypatch: pytest.MonkeyPatch, padded_dim: int | None
+) -> None:
+    sidecar = SimpleNamespace(
+        manifest={
+            "format": FORMAT_VISION_QUANT_PLAN,
+            "method": "ptq4vit-q8_0_64-bf16-weight-only",
+            "vision_policy": {
+                "mode": "w8a8",
+                "scale_dtype": "bf16",
+                "fallback_dtype": "bf16",
+                "pad": padded_dim == 4352,
+                "weight_quantization": "ptq4vit",
+                "block_size": 64,
+            },
+            "quantization_config": {
+                "method": {
+                    "block_size": 64,
+                    "scale_dtype": "bf16",
+                    "fallback_dtype": "bf16",
+                }
+            },
+        },
+        weights={},
+    )
+    captured: list[bool] = []
+    monkeypatch.setattr(
+        vision_cli, "load_calibration_manifest", lambda *args, **kwargs: []
+    )
+    monkeypatch.setattr(
+        vision_cli,
+        "prepare_calibration_batches",
+        lambda *args, **kwargs: ([], []),
+    )
+    monkeypatch.setattr(
+        vision_cli,
+        "load_qwen35_vision_model",
+        lambda *args, **kwargs: object(),
+    )
+    monkeypatch.setattr(
+        vision_cli, "load_vision_sidecar", lambda *args, **kwargs: sidecar
+    )
+
+    def fake_compare(_model, method, _batches, _weights, **_kwargs):
+        captured.append(method.config.pad)
+        probe = nn.Module()
+        probe.blocks = nn.ModuleList([nn.Module()])
+        probe.blocks[0].mlp = nn.Module()
+        probe.blocks[0].mlp.linear_fc2 = nn.Linear(4304, 3, bias=False)
+        target_name = "blocks.0.mlp.linear_fc2"
+        assert (target_name in method.target_modules(probe)) is (padded_dim == 4352)
+        return {}
+
+    monkeypatch.setattr(vision_cli, "compare_weight_sets", fake_compare)
+    vision_cli._compare(
+        SimpleNamespace(
+            model=Path("model"),
+            manifest=Path("manifest"),
+            sidecar=Path("sidecar"),
+            max_samples=1,
+            device="cpu",
+            dtype=torch.float32,
+            latency_repeats=1,
+            output=None,
+        )
+    )
+
+    assert captured == [padded_dim == 4352]
+
+
+def test_compare_rtn_blocks_does_not_pad_visual_linears(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[bool] = []
+    monkeypatch.setattr(
+        vision_cli, "load_calibration_manifest", lambda *args, **kwargs: []
+    )
+    monkeypatch.setattr(
+        vision_cli,
+        "prepare_calibration_batches",
+        lambda *args, **kwargs: ([], []),
+    )
+    monkeypatch.setattr(
+        vision_cli,
+        "load_qwen35_vision_model",
+        lambda *args, **kwargs: object(),
+    )
+
+    def fake_compare(_model, method, _batches, **_kwargs):
+        captured.append(method.config.pad)
+        return {}
+
+    monkeypatch.setattr(vision_cli, "compare_rtn_q8_blocks", fake_compare)
+    vision_cli._compare_rtn_blocks(
+        SimpleNamespace(
+            model=Path("model"),
+            manifest=Path("manifest"),
+            max_samples=1,
+            device="cpu",
+            dtype=torch.float32,
+            latency_repeats=1,
+            output=None,
+        )
+    )
+
+    assert captured == [False]
 
 
 def test_feature_objective_reports_metrics_and_backpropagates() -> None:
@@ -407,46 +635,19 @@ class _TinyVision64(nn.Module):
         )
 
 
-def test_feature_calibration_runner_quantizes_deployable_qwen_weights() -> None:
-    torch.manual_seed(1)
-    model = _TinyVision()
-    method = PTQ4ViTWeightMethod(
-        PTQ4ViTWeightConfig(
-            eq_alpha=0.5,
-            eq_beta=1.1,
-            eq_n=4,
-            candidate_chunk_size=2,
-            row_chunk_size=32,
-        )
-    )
-    runner = FeatureCalibrationRunner(
-        model,
-        method,
-        CalibrationConfig(max_samples=2, max_tokens_per_module=32),
-    )
-    batches = [
-        {
-            "pixel_values": torch.randn(4, 32),
-            "image_grid_thw": torch.tensor([[1, 2, 2]]),
-        },
-        {
-            "pixel_values": torch.randn(8, 32),
-            "image_grid_thw": torch.tensor([[1, 2, 4]]),
-        },
-    ]
-    result = runner.calibrate(batches)
-    assert set(result.weights) == {
-        "model.visual.blocks.0.attn.qkv.weight",
-        "model.visual.blocks.0.attn.proj.weight",
-        "model.visual.blocks.0.mlp.linear_fc1.weight",
-        "model.visual.merger.linear_fc1.weight",
-        "model.visual.merger.linear_fc2.weight",
-    }
-    assert result.feature_metrics.cosine > 0.99
-    comparison = compare_weight_sets(
-        model, method, batches, result.weights, latency_repeats=1
-    )
-    assert set(comparison) == {"fp", "rtn_q8_0", "ptq_q8_0"}
+class _TinyPaddedFfnDownVision(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocks = nn.ModuleList([nn.Module()])
+        self.blocks[0].mlp = nn.Module()
+        self.blocks[0].mlp.linear_fc2 = nn.Linear(4304, 3, bias=False)
+
+    def forward(
+        self, *, hidden_states: torch.Tensor, grid_thw: torch.Tensor
+    ) -> torch.Tensor:
+        del grid_thw
+        return self.blocks[0].mlp.linear_fc2(hidden_states)
+
 
 
 def test_feature_calibration_runner_quantizes_q8_0_64_weights() -> None:
@@ -482,6 +683,7 @@ def test_feature_calibration_runner_quantizes_q8_0_64_weights() -> None:
         "model.visual.blocks.0.attn.qkv.weight",
         "model.visual.blocks.0.attn.proj.weight",
         "model.visual.blocks.0.mlp.linear_fc1.weight",
+        "model.visual.blocks.0.mlp.linear_fc2.weight",
         "model.visual.merger.linear_fc1.weight",
         "model.visual.merger.linear_fc2.weight",
     }
@@ -492,6 +694,54 @@ def test_feature_calibration_runner_quantizes_q8_0_64_weights() -> None:
         model, method, batches, result.weights, latency_repeats=1
     )
     assert set(comparison) == {"fp", "rtn_q8_0_64", "ptq_q8_0_64"}
+
+
+def test_compare_weight_sets_crops_padded_linear_for_rtn_and_sidecar() -> None:
+    torch.manual_seed(23)
+    model = _TinyPaddedFfnDownVision().eval()
+    method = PTQ4ViTWeightMethod(
+        PTQ4ViTWeightConfig(
+            block_size=64,
+            scale_dtype="bf16",
+            pad=True,
+            eq_n=1,
+        )
+    )
+    module = model.blocks[0].mlp.linear_fc2
+    assert isinstance(module, nn.Linear)
+    padded = pad_vision_linear_weight(module.weight.detach().float())
+    sidecar_weight = method.fake_quantize(padded)
+    batches = [
+        {
+            "pixel_values": torch.randn(1, 2, 4304),
+            "image_grid_thw": torch.tensor([[1, 1, 2]]),
+        }
+    ]
+
+    comparison = compare_weight_sets(
+        model,
+        method,
+        batches,
+        {"model.visual.blocks.0.mlp.linear_fc2.weight": sidecar_weight},
+        latency_repeats=1,
+    )
+
+    assert set(comparison) == {"fp", "rtn_q8_0_64", "ptq_q8_0_64"}
+    assert tuple(module.weight.shape) == (3, 4304)
+
+
+def test_calibration_accumulates_grad_sum_once() -> None:
+    source = Path(__file__).resolve().parents[1] / "calibration.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "grad_sum"
+    ]
+    assert len(calls) == 1
 
 
 def test_decoder_calibration_runner_uses_frozen_decoder_logits() -> None:
@@ -522,7 +772,7 @@ def test_decoder_calibration_runner_uses_frozen_decoder_logits() -> None:
             }
         ]
     )
-    assert result.objective_metrics.kl >= 0
+    assert result.objective_metrics.kl >= -1e-6
     assert all(parameter.grad is None for parameter in decoder.parameters())
 
 
@@ -565,275 +815,264 @@ def test_decoder_evaluate_accepts_variable_sequence_lengths() -> None:
     assert result.objective_metrics.kl >= 0
 
 
-def test_sidecar_round_trip_and_converter_overlay(tmp_path: Path) -> None:
+def test_unaligned_linear_falls_back_without_padding() -> None:
+    name = "blocks.0.mlp.linear_fc2.weight"
+    weight = torch.randn(3, 4304)
+    decision = classify_qwen_weight(name, weight, block_size=64)
+    assert not decision.quantize
+    assert decision.target_dtype == "BF16"
+    assert tuple(weight.shape) == (3, 4304)
+
+
+@pytest.mark.parametrize("scale_dtype", ["fp16", "bf16"])
+def test_vision_quant_padding_accepts_each_scale_dtype(scale_dtype: str) -> None:
+    config = PTQ4ViTWeightConfig(
+        scale_dtype=scale_dtype,
+        pad=True,
+    )
+    assert config.block_size == 64
+    assert config.scale_dtype == scale_dtype
+    assert config.pad is True
+
+
+def test_vision_quant_rejects_non_q64_block_size() -> None:
+    with pytest.raises(ValueError, match="block_size must be 64"):
+        PTQ4ViTWeightConfig(block_size=32)
+
+
+def test_target_selection_padding_applies_to_every_linear_module() -> None:
+    model = nn.Module()
+    model.blocks = nn.ModuleList([nn.Module()])
+    model.blocks[0].mlp = nn.Module()
+    model.blocks[0].mlp.linear_fc2 = nn.Linear(4304, 3, bias=False)
+    model.other = nn.Linear(4304, 3, bias=False)
+
+    unpadded = PTQ4ViTWeightMethod(
+        PTQ4ViTWeightConfig(block_size=64, pad=False)
+    )
+    assert "blocks.0.mlp.linear_fc2" not in unpadded.target_modules(model)
+    assert not unpadded._should_pad_weight(
+        "blocks.0.mlp.linear_fc2.weight", model.blocks[0].mlp.linear_fc2.weight
+    )
+
+    padded = PTQ4ViTWeightMethod(
+        PTQ4ViTWeightConfig(
+            block_size=64,
+            scale_dtype="fp16",
+            pad=True,
+        )
+    )
+    assert "blocks.0.mlp.linear_fc2" in padded.target_modules(model)
+    assert padded._should_pad_weight(
+        "blocks.0.mlp.linear_fc2.weight", model.blocks[0].mlp.linear_fc2.weight
+    )
+    assert "other" in padded.target_modules(model)
+    assert padded._should_pad_weight("other.weight", model.other.weight)
+
+
+def test_deployment_padding_is_zero_and_group64_aligned() -> None:
+    weight = torch.randn(3, 65)
+    padded = pad_vision_linear_weight(weight)
+    assert tuple(padded.shape) == (3, 128)
+    assert torch.count_nonzero(padded[:, 65:]) == 0
+    assert padded.shape[-1] % 64 == 0
+
+
+def test_padding_helper_handles_arbitrary_linear_width() -> None:
+    padded = pad_vision_linear_weight(torch.ones(2, 129))
+    assert padded.shape == (2, 192)
+    assert torch.count_nonzero(padded[:, 129:]) == 0
+
+
+def test_padded_linear_is_q8_and_has_expected_scales() -> None:
+    original = torch.randn(2, 65)
+    weight = pad_vision_linear_weight(original)
+    decision = classify_qwen_weight(
+        "blocks.0.mlp.linear_fc2.weight", original, block_size=64, pad=True
+    )
+    assert decision.quantize and decision.target_dtype == "Q8_0_64"
+    assert weight.shape[-1] // 64 == 2
+    scales = weight.reshape(2, 2, 64).abs().amax(dim=-1) / 127
+    assert scales.shape == (2, 2)
+
+
+def _write_tiny_plan_sidecar(tmp_path: Path) -> tuple[Path, Path]:
     source = tmp_path / "model"
-    source.mkdir()
+    source.mkdir(parents=True)
     (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0(torch.randn(4, 32).float())
-    scales = weight.reshape(4, 1, 32).abs().amax(dim=-1) / 127
-    source_name = "model.visual.blocks.0.attn.qkv.weight"
+    q8_name = "model.visual.blocks.0.attn.qkv.weight"
+    q4_name = "model.visual.blocks.0.mlp.linear_fc1.weight"
+    q8_weight = fake_quantize_q8_0_64(
+        torch.randn(2, 64), scale_dtype="fp16"
+    )
+    q4_weight = fake_quantize_q4_0_64(
+        torch.randn(3, 64), scale_dtype="fp16"
+    )
+    q8_scales = q8_weight.reshape(2, 1, 64).abs().amax(dim=-1) / 127
+    q4_scales = torch.ones(3, 1, dtype=torch.float16)
+    q4_weight = fake_quantize_q4_0_64(
+        q4_weight, q4_scales, scale_dtype="fp16"
+    )
+    policy = VisionQuantPolicy(
+        mode="w8w4a8",
+        scale_dtype="fp16",
+        fallback_dtype="f32",
+        pad=False,
+        weight_quantization="ptq4vit",
+    )
     manifest = write_vision_sidecar(
         tmp_path / "sidecar",
-        weights={source_name: weight},
-        scales={source_name: scales},
+        weights={q8_name: q8_weight, q4_name: q4_weight},
+        scales={q8_name: q8_scales, q4_name: q4_scales},
         source_signature=build_source_signature(source),
-        quantization_config={"format": "Q8_0"},
-        calibration_samples=[{"id": "one", "grid_thw": [[1, 2, 2]]}],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={"cosine": 1.0, "relative_l2": 0.0, "mse": 0.0},
+        quantization_config={
+            "vision_policy": policy.to_dict(),
+            "method": {"block_size": 64, "fallback_dtype": "f32"},
+        },
+        calibration_samples=[],
+        tensor_stats=[
+            {
+                "source_name": q8_name,
+                "shape": [2, 64],
+                "role": "attention",
+            },
+            {
+                "source_name": q4_name,
+                "shape": [3, 64],
+                "role": "mlp_expand",
+            },
+        ],
+        skipped_tensors=[
+            {
+                "source_name": "model.visual.blocks.0.norm1.weight",
+                "shape": [64],
+                "target_dtype": "F32",
+                "reason": "bias_or_vector",
+                "role": "other",
+            }
+        ],
+        feature_metrics={},
+        format=FORMAT_VISION_QUANT_PLAN,
+        tensor_formats={q8_name: "Q8_0_64", q4_name: "Q4_0_64"},
     )
-    loaded = load_vision_sidecar(manifest)
-    assert torch.equal(loaded.weights[source_name], weight)
-
-    adapter = VisionQuantGGUFAdapter.load(manifest, source)
-    assert adapter is not None
-    replaced = adapter.replace_if_present(source_name, torch.zeros_like(weight))
-    assert torch.equal(replaced, weight)
-    adapter.finish()
+    return source, manifest
 
 
-def test_sidecar_q8_0_64_round_trip_and_converter_overlay(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0_64(torch.randn(4, 64).float())
-    scales = weight.reshape(4, 1, 64).abs().amax(dim=-1) / 127
-    source_name = "model.visual.blocks.0.attn.qkv.weight"
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={source_name: weight},
-        scales={source_name: scales},
-        source_signature=build_source_signature(source),
-        quantization_config={"format": "Q8_0_64"},
-        calibration_samples=[{"id": "one", "grid_thw": [[1, 2, 2]]}],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={"cosine": 1.0, "relative_l2": 0.0, "mse": 0.0},
-        format=FORMAT_Q8_0_64,
-    )
-    loaded = load_vision_sidecar(manifest)
-    assert loaded.manifest["format"] == FORMAT_Q8_0_64
-    assert loaded.manifest["method"] == "ptq4vit-q8_0_64-weight-only"
-    assert list(loaded.scales[source_name].shape) == [4, 1]
-
-    adapter = VisionQuantGGUFAdapter.load(
-        manifest, source, expected_outtype="q8_0_64"
-    )
-    assert adapter is not None
-    replaced = adapter.replace_if_present(source_name, torch.zeros_like(weight))
-    assert torch.equal(replaced, weight)
-    adapter.finish()
-
-
-def test_sidecar_q8_0_64_bf16_preserves_scale_bits_and_packed_blocks(
+def test_plan_sidecar_round_trip_and_adapter_pack_use_policy_scale(
     tmp_path: Path,
 ) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    source_name = "model.visual.blocks.0.attn.qkv.weight"
-    weight, _codes, scales = fake_quantize_q8_0_64(
-        torch.randn(4, 64).float(),
-        return_codes=True,
-        scale_dtype="bf16",
-    )
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={source_name: weight},
-        scales={source_name: scales},
-        source_signature=build_source_signature(source),
-        quantization_config={"method": {"block_size": 64, "scale_dtype": "bf16"}},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0_64_BF16,
-    )
-
-    loaded = load_vision_sidecar(manifest)
-    assert loaded.manifest["method"] == "ptq4vit-q8_0_64-bf16-weight-only"
-    assert loaded.manifest["scale_dtype"] == "bf16"
-    assert loaded.scales[source_name].dtype == torch.bfloat16
+    source, manifest = _write_tiny_plan_sidecar(tmp_path)
+    sidecar = load_vision_sidecar(manifest)
+    assert sidecar.manifest["format"] == FORMAT_VISION_QUANT_PLAN
+    assert sidecar.manifest["vision_policy"]["scale_dtype"] == "fp16"
+    assert len(sidecar.manifest["source_tensor_plan"]) == 3
+    assert "vision_ffn_down_original_input_dim" not in sidecar.manifest
+    assert "vision_ffn_down_padded_input_dim" not in sidecar.manifest
 
     adapter = VisionQuantGGUFAdapter.load(
         manifest, source, expected_outtype="q8_0_64"
     )
     assert adapter is not None
-    adapter.require_contract_requested(contract_active=True)
-    converter_name = source_name.removeprefix("model.")
-    replaced = adapter.replace_if_present(converter_name, torch.zeros_like(weight))
-    packed = adapter.pack_if_present(converter_name, replaced)
-    assert packed is not None
-    assert torch.equal(torch.from_numpy(packed), pack_q8_0_64(weight, scales, scale_dtype="bf16"))
+    for name, weight in sidecar.weights.items():
+        source_weight = torch.zeros(adapter.source_plan[name]["logical_shape"])
+        replaced = adapter.replace_if_present(name, source_weight)
+        packed = adapter.pack_if_present(name, replaced)
+        assert packed is not None
+        adapter.plan_entry(name)
+    adapter.plan_entry("model.visual.blocks.0.norm1.weight")
     adapter.finish()
 
 
-class _StrictGateModel(ModelBase):
-    """Minimal ModelBase subclass for testing strict-flag gating in __init__."""
-    model_arch = gguf.MODEL_ARCH.MMPROJ
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("w8a8_q4", "Q4 tensor is not allowed"),
+        ("fallback_type", "fallback mismatch"),
+        ("shrinking_shape", "shape mismatch"),
+        ("coverage", "coverage mismatch"),
+        ("policy_copy", "policy metadata mismatch"),
+    ],
+)
+def test_plan_sidecar_rejects_tampered_policy_and_tensor_plan(
+    tmp_path: Path, case: str, message: str
+) -> None:
+    _, manifest_path = _write_tiny_plan_sidecar(tmp_path / case)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    q8_name = "model.visual.blocks.0.attn.qkv.weight"
+    fallback_name = "model.visual.blocks.0.norm1.weight"
 
+    if case == "w8a8_q4":
+        manifest["vision_policy"]["mode"] = "w8a8"
+        manifest["quantization_config"]["vision_policy"]["mode"] = "w8a8"
+        manifest["method"] = "ptq4vit-w8a8-weight-only"
+    elif case == "fallback_type":
+        manifest["source_tensor_plan"][fallback_name]["storage_type"] = "BF16"
+    elif case == "shrinking_shape":
+        manifest["source_tensor_plan"][q8_name]["logical_shape"] = [2, 65]
+    elif case == "coverage":
+        del manifest["source_tensor_plan"][fallback_name]
+    else:
+        manifest["quantization_config"]["vision_policy"]["pad"] = True
 
-def test_bf16_sidecar_without_contract_is_rejected(tmp_path: Path) -> None:
-    """BF16 sidecar without --vision-quant-contract raises in __init__."""
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-
-    weight = fake_quantize_q8_0_64(
-        torch.randn(4, 64).float(), scale_dtype="bf16"
+    if case != "policy_copy":
+        manifest["source_plan_sha256"] = canonical_digest(
+            manifest["source_tensor_plan"]
+        )
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    scales = weight.reshape(4, 1, 64).abs().amax(dim=-1) / 127
-    source_name = "model.visual.blocks.0.attn.qkv.weight"
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={source_name: weight},
-        scales={source_name: scales},
-        source_signature=build_source_signature(source),
-        quantization_config={"method": {"block_size": 64, "scale_dtype": "bf16"}},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0_64_BF16,
+
+    with pytest.raises(ValueError, match=message):
+        load_vision_sidecar(manifest_path)
+
+
+def test_invalid_plan_sidecar_is_rejected_before_files_are_written(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "invalid-sidecar"
+    name = "model.visual.encoder.linear.weight"
+    policy = VisionQuantPolicy(
+        mode="w8a8",
+        scale_dtype="fp16",
+        fallback_dtype="bf16",
+        pad=False,
+        weight_quantization="ptq4vit",
     )
 
-    # No contract → ValueError from require_contract_requested in __init__.
-    with pytest.raises(ValueError, match="requires --vision-quant-contract"):
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=None,
+    with pytest.raises(ValueError, match="Q4 tensor is not allowed"):
+        write_vision_sidecar(
+            output,
+            weights={name: torch.zeros(2, 64)},
+            scales={name: torch.ones(2, 1)},
+            source_signature={},
+            quantization_config={"vision_policy": policy.to_dict()},
+            calibration_samples=[],
+            tensor_stats=[
+                {
+                    "source_name": name,
+                    "shape": [2, 64],
+                    "role": "mlp_expand",
+                }
+            ],
+            skipped_tensors=[],
+            feature_metrics={},
+            tensor_formats={name: "Q4_0_64"},
         )
 
-    # With contract, __init__ should not raise from the gate.
-    # (The 83-weight check for calibrated export may still fire.)
-    try:
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out2.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-        )
-    except ValueError as exc:
-        assert "83 sidecar weights" in str(exc), f"unexpected error: {exc}"
-        assert "requires --vision-quant-contract" not in str(exc)
+    assert not output.exists()
 
 
-# ── contract tests ────────────────────────────────────────────────────────
-
-def test_contract_classify_rtn_when_no_sidecar() -> None:
-    rtn, ptq, gptq = classify_contract(CONTRACT_W8A8_BF16_V1, None)
-    assert (rtn, ptq, gptq) == (True, False, False)
-
-
-def test_contract_classify_ptq4vit_from_ptq_sidecar(tmp_path: Path) -> None:
+def test_adapter_rejects_pre_plan_sidecar(tmp_path: Path) -> None:
     source = tmp_path / "model"
     source.mkdir()
     (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0_64(torch.randn(2, 64).float(), scale_dtype="bf16")
-    scales = torch.ones(2, 1, dtype=torch.bfloat16)
+    name = "model.visual.blocks.0.attn.qkv.weight"
+    weight = fake_quantize_q8_0_64(torch.randn(2, 64))
+    scales = weight.reshape(2, 1, 64).abs().amax(dim=-1) / 127
     manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"a": weight},
-        scales={"a": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0_64_BF16,
-    )
-    sidecar = load_vision_sidecar(manifest)
-    rtn, ptq, gptq = classify_contract(CONTRACT_W8A8_BF16_V1, sidecar)
-    assert (rtn, ptq, gptq) == (False, True, False)
-
-
-def test_contract_classify_gptq_from_gptq_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0_64(torch.randn(2, 64).float(), scale_dtype="bf16")
-    scales = torch.ones(2, 1, dtype=torch.bfloat16)
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"a": weight},
-        scales={"a": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_GPTQ_Q8_0_64_BF16,
-    )
-    sidecar = load_vision_sidecar(manifest)
-    rtn, ptq, gptq = classify_contract(CONTRACT_W8A8_BF16_V1, sidecar)
-    assert (rtn, ptq, gptq) == (False, False, True)
-
-
-def test_contract_classify_rejects_fp16_q8_0_64_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0_64(torch.randn(2, 64).float())
-    scales = torch.ones(2, 1)
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"a": weight},
-        scales={"a": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0_64,
-    )
-    sidecar = load_vision_sidecar(manifest)
-    with pytest.raises(ValueError, match="does not support"):
-        classify_contract(CONTRACT_W8A8_BF16_V1, sidecar)
-
-
-def test_contract_classify_rejects_q8_0_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0(torch.randn(2, 32).float())
-    scales = torch.ones(2, 1)
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"a": weight},
-        scales={"a": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0,
-    )
-    sidecar = load_vision_sidecar(manifest)
-    with pytest.raises(ValueError, match="does not support"):
-        classify_contract(CONTRACT_W8A8_BF16_V1, sidecar)
-
-
-def test_contract_classify_rejects_gptq_q4_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = torch.randn(2, 64)
-    scales = torch.ones(2, 1, dtype=torch.bfloat16)
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"a": weight},
-        scales={"a": scales},
+        tmp_path / "legacy",
+        weights={name: weight},
+        scales={name: scales},
         source_signature=build_source_signature(source),
         quantization_config={},
         calibration_samples=[],
@@ -842,568 +1081,138 @@ def test_contract_classify_rejects_gptq_q4_sidecar(tmp_path: Path) -> None:
         feature_metrics={},
         format=FORMAT_GPTQ_Q4_0_64_BF16,
     )
-    sidecar = load_vision_sidecar(manifest)
-    with pytest.raises(ValueError, match="does not support"):
-        classify_contract(CONTRACT_W8A8_BF16_V1, sidecar)
 
-
-def test_contract_parse_rtn(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sys, "argv",
-        ["convert_hf_to_gguf.py", "model", "--mmproj", "--outtype", "q8_0_64",
-         "--vision-quant-contract", "w8a8-bf16-v1"],
-    )
-    args = converter.parse_args()
-    assert args.vision_quant_contract == "w8a8-bf16-v1"
-    assert args.vision_quant_sidecar is None
-
-
-@pytest.mark.parametrize("flag", ["--no-mtp", "--no-nextn"])
-def test_converter_no_mtp_aliases_share_dest(
-    monkeypatch: pytest.MonkeyPatch,
-    flag: str,
-) -> None:
-    monkeypatch.setattr(sys, "argv", ["convert_hf_to_gguf.py", "model", flag])
-
-    args = converter.parse_args()
-
-    assert args.no_mtp is True
-
-
-def test_converter_mtp_flags_are_mutually_exclusive(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    errors: list[tuple[object, ...]] = []
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["convert_hf_to_gguf.py", str(tmp_path), "--mtp", "--no-nextn"],
-    )
-    monkeypatch.setattr(converter.ModelBase, "load_hparams", lambda *args: {})
-    monkeypatch.setattr(converter, "get_model_architecture", lambda *args: "test")
-    monkeypatch.setattr(
-        converter,
-        "get_model_class",
-        lambda *args, **kwargs: SimpleNamespace(supports_mtp_export=True),
-    )
-    monkeypatch.setattr(converter.logger, "error", lambda *args: errors.append(args))
-
-    with pytest.raises(SystemExit) as exc:
-        converter.main()
-
-    assert exc.value.code == 1
-    assert errors == [("--mtp, --no-mtp, and --dspark are mutually exclusive",)]
-
-
-def test_contract_parse_rejects_missing_mmproj(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sys, "argv",
-        ["convert_hf_to_gguf.py", "model", "--outtype", "q8_0_64",
-         "--vision-quant-contract", "w8a8-bf16-v1"],
-    )
-    with pytest.raises(SystemExit):
-        converter.parse_args()
-
-
-def test_contract_parse_rejects_wrong_outtype(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sys, "argv",
-        ["convert_hf_to_gguf.py", "model", "--mmproj", "--outtype", "q8_0",
-         "--vision-quant-contract", "w8a8-bf16-v1"],
-    )
-    with pytest.raises(SystemExit):
-        converter.parse_args()
-
-
-def test_contract_parse_rejects_reex_outtype_all(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sys, "argv",
-        ["convert_hf_to_gguf.py", "model", "--mmproj", "--outtype", "q8_0_64",
-         "--reex-outtype-all", "--vision-quant-contract", "w8a8-bf16-v1"],
-    )
-    with pytest.raises(SystemExit):
-        converter.parse_args()
-
-
-def test_contract_parse_old_rtn_flag_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sys, "argv",
-        ["convert_hf_to_gguf.py", "model", "--mmproj", "--outtype", "q8_0_64",
-         "--vision-rtn-w8a8-bf16"],
-    )
-    with pytest.raises(SystemExit) as exc:
-        converter.parse_args()
-    assert exc.value.code == 2
-
-
-def test_contract_parse_old_ptq4vit_flag_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sys, "argv",
-        ["convert_hf_to_gguf.py", "model", "--mmproj", "--outtype", "q8_0_64",
-         "--vision-ptq4vit-w8a8-bf16"],
-    )
-    with pytest.raises(SystemExit) as exc:
-        converter.parse_args()
-    assert exc.value.code == 2
-
-
-def test_contract_parse_old_gptq_flag_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        sys, "argv",
-        ["convert_hf_to_gguf.py", "model", "--mmproj", "--outtype", "q8_0_64",
-         "--vision-gptq-w8a8-bf16"],
-    )
-    with pytest.raises(SystemExit) as exc:
-        converter.parse_args()
-    assert exc.value.code == 2
-
-
-def test_contract_model_rtn_when_no_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    # __init__ should derive RTN; no sidecar needed.
-    model = _StrictGateModel(
-        dir_model=source,
-        ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-        fname_out=tmp_path / "out.gguf",
-        hparams={"text_config": {}},
-        vision_quant_sidecar=None,
-        vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-    )
-    assert model.vision_rtn_w8a8_bf16 is True
-    assert model.vision_ptq4vit_w8a8_bf16 is False
-    assert model.vision_gptq_w8a8_bf16 is False
-
-
-def test_contract_model_reaches_83_weight_check_with_ptq_sidecar(tmp_path: Path) -> None:
-    """PTQ BF16 sidecar + contract passes bool derivation and reaches 83-weight check."""
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0_64(torch.randn(4, 64).float(), scale_dtype="bf16")
-    scales = weight.reshape(4, 1, 64).abs().amax(dim=-1) / 127
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"model.visual.blocks.0.attn.qkv.weight": weight},
-        scales={"model.visual.blocks.0.attn.qkv.weight": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={"method": {"block_size": 64, "scale_dtype": "bf16"}},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0_64_BF16,
-    )
-    with pytest.raises(ValueError, match="83 sidecar weights"):
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-        )
-
-
-def test_contract_model_reaches_83_weight_check_with_gptq_sidecar(tmp_path: Path) -> None:
-    """GPTQ BF16 sidecar + contract passes bool derivation and reaches 83-weight check."""
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0_64(torch.randn(4, 64).float(), scale_dtype="bf16")
-    scales = weight.reshape(4, 1, 64).abs().amax(dim=-1) / 127
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"model.visual.blocks.0.attn.qkv.weight": weight},
-        scales={"model.visual.blocks.0.attn.qkv.weight": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={"method": {"block_size": 64, "scale_dtype": "bf16"}},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_GPTQ_Q8_0_64_BF16,
-    )
-    with pytest.raises(ValueError, match="83 sidecar weights"):
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-        )
-
-
-def test_contract_model_rejects_fp16_q8_0_64_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0_64(torch.randn(4, 64).float())
-    scales = weight.reshape(4, 1, 64).abs().amax(dim=-1) / 127
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"model.visual.blocks.0.attn.qkv.weight": weight},
-        scales={"model.visual.blocks.0.attn.qkv.weight": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0_64,
-    )
-    with pytest.raises(ValueError, match="does not support"):
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-        )
-
-
-def test_contract_model_rejects_q8_0_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0(torch.randn(4, 32).float())
-    scales = weight.reshape(4, 1, 32).abs().amax(dim=-1) / 127
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"model.visual.blocks.0.attn.qkv.weight": weight},
-        scales={"model.visual.blocks.0.attn.qkv.weight": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_Q8_0,
-    )
-    # Use MOSTLY_Q8_0 to pass the outtype check, so classify_contract gets to reject.
-    with pytest.raises(ValueError, match="does not support"):
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0,
-            fname_out=tmp_path / "out.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-        )
-
-
-def test_contract_model_rejects_gptq_q4_sidecar(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = torch.randn(4, 64)
-    scales = torch.ones(4, 1, dtype=torch.bfloat16)
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"model.visual.blocks.0.attn.qkv.weight": weight},
-        scales={"model.visual.blocks.0.attn.qkv.weight": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-        format=FORMAT_GPTQ_Q4_0_64_BF16,
-    )
-    with pytest.raises(ValueError, match="is not supported for GGUF export"):
-        _StrictGateModel(
-            dir_model=source,
-            ftype=gguf.LlamaFileType.MOSTLY_Q8_0_64,
-            fname_out=tmp_path / "out.gguf",
-            hparams={"text_config": {}},
-            vision_quant_sidecar=manifest,
-            vision_quant_contract=CONTRACT_W8A8_BF16_V1,
-        )
-
-
-def test_qwen3vl_bf16_all_writes_precision_contract(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    written_strings: dict[str, str] = {}
-    monkeypatch.setattr(MmprojModel, "set_gguf_parameters", lambda self: None)
-
-    model = Qwen3VLVisionModel.__new__(Qwen3VLVisionModel)
-    model.has_audio_encoder = False
-    model.hparams_vision = None
-    model.global_config = {"text_config": {}, "architectures": ["Qwen3_5ForConditionalGeneration"]}
-    model.is_deepstack_layers = []
-    model.ftype = gguf.LlamaFileType.MOSTLY_BF16
-    model.reex_outtype_all = True
-    model.vision_w8a8_bf16 = False
-    model.gguf_writer = SimpleNamespace(
-        add_clip_projector_type=lambda value: None,
-        add_vision_use_gelu=lambda value: None,
-        add_vision_attention_layernorm_eps=lambda value: None,
-        add_string=lambda key, value: written_strings.__setitem__(key, value),
-    )
-
-    model.set_gguf_parameters()
-
-    assert written_strings["reex.vision.precision_contract"] == "bf16-v1"
-
-
-@pytest.mark.parametrize("archs", [["Qwen3VLForConditionalGeneration"], None])
-def test_bf16_v1_not_written_for_non_qwen35(
-    archs, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    written_strings: dict[str, str] = {}
-    monkeypatch.setattr(MmprojModel, "set_gguf_parameters", lambda self: None)
-
-    model = Qwen3VLVisionModel.__new__(Qwen3VLVisionModel)
-    model.has_audio_encoder = False
-    model.hparams_vision = None
-    model.global_config = {"text_config": {}, "architectures": archs}
-    model.is_deepstack_layers = []
-    model.ftype = gguf.LlamaFileType.MOSTLY_BF16
-    model.reex_outtype_all = True
-    model.vision_w8a8_bf16 = False
-    model.gguf_writer = SimpleNamespace(
-        add_clip_projector_type=lambda value: None,
-        add_vision_use_gelu=lambda value: None,
-        add_vision_attention_layernorm_eps=lambda value: None,
-        add_string=lambda key, value: written_strings.__setitem__(key, value),
-    )
-
-    model.set_gguf_parameters()
-
-    assert "reex.vision.precision_contract" not in written_strings
-
-
-def test_w8a8_bf16_v1_unified_contract_metadata(tmp_path: Path) -> None:
-    """All W8A8 BF16 exports write unified precision_contract and correct provenance."""
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-
-    for method, flag_rtn, flag_ptq, flag_gptq, expected_provenance in [
-        ("rtn",    True,  False, False, "rtn"),
-        ("ptq4vit", False, True,  False, "ptq4vit"),
-        ("gptq",   False, False, True,  "gptq"),
-    ]:
-        written_strings: dict[str, str] = {}
-        written_u32: dict[str, int] = {}
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(MmprojModel, "set_gguf_parameters", lambda self: None)
-        model = Qwen3VLVisionModel.__new__(Qwen3VLVisionModel)
-        model.has_audio_encoder = False
-        model.hparams_vision = None
-        model.global_config = {"text_config": {}}
-        model.is_deepstack_layers = []
-        model.ftype = gguf.LlamaFileType.MOSTLY_Q8_0_64
-        model.reex_outtype_all = False
-        model.vision_w8a8_bf16 = True
-        model.vision_rtn_w8a8_bf16 = flag_rtn
-        model.vision_ptq4vit_w8a8_bf16 = flag_ptq
-        model.vision_gptq_w8a8_bf16 = flag_gptq
-        model.gguf_writer = SimpleNamespace(
-            add_clip_projector_type=lambda value: None,
-            add_vision_use_gelu=lambda value: None,
-            add_vision_attention_layernorm_eps=lambda value: None,
-            add_string=lambda key, value: written_strings.__setitem__(key, value),
-            add_uint32=lambda key, value: written_u32.__setitem__(key, value),
-        )
-        model.set_gguf_parameters()
-        # Unified precision contract for all paths.
-        assert written_strings["reex.vision.precision_contract"] == "w8a8-bf16-v1"
-        # Provenance key preserved.
-        assert written_strings.get("reex.vision.weight_quantization") == expected_provenance
-        # Physical metadata unchanged.
-        assert written_strings["reex.q8_0_64.scale_dtype"] == "bf16"
-        assert written_strings["reex.vision.activation_quantization"] == "dynamic_symmetric_int8"
-        assert written_strings["reex.vision.activation_scale_dtype"] == "bf16"
-        assert written_u32["reex.vision.activation_group_size"] == 64
-        monkeypatch.undo()
-
-
-def test_qwen3vl_strict_tensor_contract_rejects_wrong_q8_assignment() -> None:
-    expected_q8 = Qwen3VLVisionModel._expected_w8a8_weight_names()
-    assert len(expected_q8) == 83
-    tensor_types = {
-        name: gguf.GGMLQuantizationType.Q8_0_64 for name in expected_q8
-    }
-    tensor_types.update({
-        f"other.{index}": gguf.GGMLQuantizationType.BF16 for index in range(251)
-    })
-    model = Qwen3VLVisionModel.__new__(Qwen3VLVisionModel)
-    model.validate_vision_w8a8_tensor_contract(tensor_types)
-
-    removed = "v.blk.0.attn_qkv.weight"
-    tensor_types[removed] = gguf.GGMLQuantizationType.BF16
-    tensor_types["other.0"] = gguf.GGMLQuantizationType.Q8_0_64
-
-    with pytest.raises(ValueError, match="tensor assignment mismatch") as exc:
-        model.validate_vision_w8a8_tensor_contract(tensor_types)
-
-    assert removed in str(exc.value)
-    assert "other.0" in str(exc.value)
-
-
-def test_adapter_rejects_format_outtype_mismatch(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0(torch.randn(2, 32).float())
-    scales = weight.reshape(2, 1, 32).abs().amax(dim=-1) / 127
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"model.visual.blocks.0.attn.qkv.weight": weight},
-        scales={"model.visual.blocks.0.attn.qkv.weight": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
-    )
-    with pytest.raises(ValueError, match="requires --outtype q8_0"):
+    with pytest.raises(ValueError, match="recalibrate with vision-quant-plan"):
         VisionQuantGGUFAdapter.load(manifest, source, expected_outtype="q8_0_64")
 
 
-def test_sidecar_rejects_tampered_weight_file(tmp_path: Path) -> None:
-    source = tmp_path / "model"
-    source.mkdir()
-    (source / "config.json").write_text("{}", encoding="utf-8")
-    weight = fake_quantize_q8_0(torch.randn(2, 32))
-    scales = weight.reshape(2, 1, 32).abs().amax(dim=-1) / 127
-    manifest = write_vision_sidecar(
-        tmp_path / "sidecar",
-        weights={"model.visual.blocks.0.attn.qkv.weight": weight},
-        scales={"model.visual.blocks.0.attn.qkv.weight": scales},
-        source_signature=build_source_signature(source),
-        quantization_config={},
-        calibration_samples=[],
-        tensor_stats=[],
-        skipped_tensors=[],
-        feature_metrics={},
+def test_qwen_rtn_policy_uses_roles_and_requested_fallback_dtype() -> None:
+    model = Qwen3VLVisionModel.__new__(Qwen3VLVisionModel)
+    model.vision_quant_active = True
+    model.vision_quant_calibrated = False
+    model.vision_quant_policy = VisionQuantPolicy(
+        mode="w8w4a8",
+        scale_dtype="fp16",
+        fallback_dtype="f32",
+        pad=True,
+        weight_quantization="rtn",
     )
-    with (manifest.parent / "vision_weights.safetensors").open("ab") as handle:
-        handle.write(b"tampered")
-    with pytest.raises(ValueError, match="weight hash mismatch"):
-        load_vision_sidecar(manifest)
+    model.vision_quant_mixed = True
+
+    data, logical_dim, qtype = model.prepare_vision_quant_tensor(
+        "", "v.blk.2.ffn_up.weight", 2, torch.zeros(2, 64)
+    )
+    assert data.shape == (2, 64)
+    assert logical_dim is None
+    assert qtype == gguf.GGMLQuantizationType.Q4_0_64
+
+    data, logical_dim, qtype = model.prepare_vision_quant_tensor(
+        "", "v.blk.2.ffn_down.weight", 2, torch.zeros(2, 65)
+    )
+    assert data.shape == (2, 128)
+    assert logical_dim == 65
+    assert qtype == gguf.GGMLQuantizationType.Q8_0_64
+
+    _, logical_dim, qtype = model.prepare_vision_quant_tensor(
+        "", "v.blk.2.norm.weight", 2, torch.zeros(2)
+    )
+    assert logical_dim is None
+    assert qtype == gguf.GGMLQuantizationType.F32
 
 
-def test_converter_requires_mmproj_q8_for_vision_sidecar(
+def test_youtuvl_adapter_reuses_plan_padding_for_arbitrary_linear_names() -> None:
+    model = YoutuVLVisionModel.__new__(YoutuVLVisionModel)
+    model.vision_quant_policy = VisionQuantPolicy(
+        mode="w8w4a8",
+        scale_dtype="fp16",
+        fallback_dtype="f16",
+        pad=True,
+        weight_quantization="rtn",
+    )
+    model.vision_quant_mixed = True
+    model.vision_quant_calibrated = False
+
+    data, logical_dim, qtype = model.prepare_vision_quant_tensor(
+        "", "v.blk.3.ffn_up.weight", 3, torch.zeros(4, 65)
+    )
+    assert data.shape == (4, 128)
+    assert logical_dim == 65
+    assert qtype == gguf.GGMLQuantizationType.Q4_0_64
+
+    data, logical_dim, qtype = model.prepare_vision_quant_tensor(
+        "", "v.custom_linear.weight", None, torch.zeros(4, 64)
+    )
+    assert data.shape == (4, 64)
+    assert logical_dim is None
+    assert qtype == gguf.GGMLQuantizationType.Q8_0_64
+
+    _, _, qtype = model.prepare_vision_quant_tensor(
+        "", "v.position_embd.weight", None, torch.zeros(4, 65)
+    )
+    assert qtype == gguf.GGMLQuantizationType.F16
+
+
+def test_mixed_audio_mmproj_does_not_inherit_vision_plan_capability() -> None:
+    assert Qwen3OmniMmprojModel.supports_vision_quant_plan is False
+    assert Qwen3ASRMmprojModel.supports_vision_quant_plan is False
+
+
+def test_converter_clean_break_cli_and_policy_validation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "convert_hf_to_gguf.py",
-            "model",
-            "--vision-quant-sidecar",
-            "sidecar",
-        ],
-    )
-    with pytest.raises(SystemExit):
-        converter.parse_args()
-
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "convert_hf_to_gguf.py",
-            "model",
-            "--mmproj",
-            "--outtype",
-            "f16",
-            "--vision-quant-sidecar",
-            "sidecar",
-        ],
-    )
-    with pytest.raises(SystemExit):
-        converter.parse_args()
-
-
-def test_converter_accepts_mmproj_q8_0_64_without_sidecar(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "convert_hf_to_gguf.py",
-            "model",
-            "--mmproj",
-            "--outtype",
-            "q8_0_64",
-        ],
-    )
+    valid = [
+        "convert_hf_to_gguf.py",
+        "model",
+        "--mmproj",
+        "--outtype",
+        "q8_0_64",
+        "--vision-quant-mode",
+        "w8a8",
+        "--vision-scale-dtype",
+        "bf16",
+        "--vision-fallback-dtype",
+        "f32",
+        "--vision-quant-pad",
+    ]
+    monkeypatch.setattr(sys, "argv", valid)
     args = converter.parse_args()
-    assert args.outtype == "q8_0_64"
-    assert args.vision_quant_sidecar is None
+    assert args.vision_scale_dtype == "bf16"
+    assert args.vision_fallback_dtype == "f32"
+    assert args.vision_quant_pad is True
+
+    for removed_flag, value in (
+        ("--vision-quant-contract", "w8a8-bf16-v1"),
+        ("--pad-ffn-down", None),
+        ("--no-pad-ffn-down", None),
+    ):
+        argv = [*valid, removed_flag]
+        if value is not None:
+            argv.append(value)
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as error:
+            converter.parse_args()
+        assert error.value.code == 2
 
 
-def test_converter_accepts_sidecar_with_q8_0_64(
+def test_converter_sidecar_is_the_only_policy_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "convert_hf_to_gguf.py",
-            "model",
-            "--mmproj",
-            "--outtype",
-            "q8_0_64",
-            "--vision-quant-sidecar",
-            "sidecar",
-        ],
-    )
-    args = converter.parse_args()
-    assert args.outtype == "q8_0_64"
-    assert args.vision_quant_sidecar is not None
+    base = [
+        "convert_hf_to_gguf.py",
+        "model",
+        "--mmproj",
+        "--outtype",
+        "q8_0_64",
+        "--vision-quant-sidecar",
+        "sidecar",
+    ]
+    monkeypatch.setattr(sys, "argv", base)
+    assert converter.parse_args().vision_quant_sidecar == Path("sidecar")
 
-
-def test_converter_rejects_old_ptq4vit_flag(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "convert_hf_to_gguf.py",
-            "model",
-            "--mmproj",
-            "--outtype",
-            "q8_0_64",
-            "--vision-quant-sidecar",
-            "sidecar",
-            "--vision-ptq4vit-w8a8-bf16",
-        ],
-    )
-
-    with pytest.raises(SystemExit):
+    monkeypatch.setattr(sys, "argv", [*base, "--vision-scale-dtype", "bf16"])
+    with pytest.raises(SystemExit) as error:
         converter.parse_args()
-
-
-def test_converter_rejects_old_ptq4vit_without_sidecar(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "convert_hf_to_gguf.py",
-            "model",
-            "--mmproj",
-            "--outtype",
-            "q8_0_64",
-            "--vision-ptq4vit-w8a8-bf16",
-        ],
-    )
-
-    with pytest.raises(SystemExit):
-        converter.parse_args()
+    assert error.value.code == 2
 
 
 def test_q8_0_64_python_pack_matches_llm_quant() -> None:

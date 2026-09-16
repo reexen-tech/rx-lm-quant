@@ -1,80 +1,87 @@
-# Qwen3.5 视觉量化
+# Vision Quantization
 
-中文 | [English](README_en.md)
+`vision_quant` 为视觉编码器生成可验证的 Q64 权重 sidecar，并由
+`convert_hf_to_gguf.py` 写入带逐 tensor precision plan 的 mmproj GGUF。
 
-`vision_quant` 面向 llama.cpp 现有的 weight-only Q8_0 运行时，对 Qwen3.5
-视觉塔执行校准量化。它复用了 PTQ4ViT 的 PTQSL/Hessian 思路，但不宣称复现
-论文中的完整 W8A8：`mtmd` 中的激活和 Attention MatMul 仍保持浮点计算。
+当前公开模式：
 
-原理、数据输入、量化步骤和特征重建见
-[PTQ4ViT 算法与实现说明](docs/PTQ4ViT算法与实现说明.md)。
-原始 / 现状 / 目标 dtype 与 clip 算子精度由本文的 strict contract 章节说明。
+- `w8a8`：目标视觉 Linear 使用 Q8_0_64，runtime 动态量化 A8。
+- `w8w4a8`：`mlp_expand` 使用 Q4_0_64，其余目标 Linear 使用 Q8_0_64，runtime
+  仍动态量化 A8。
+
+calibration 默认是 block size 64、FP16 scale、W8A8、BF16 fallback、no-padding。
+block size 固定，不是 CLI 参数。没有 `--vision-compute-dtype`。
 
 ## 模块边界
 
-- `vision_quant/ptq4vit/`：PTQ4ViT fake-quant 原语和原有分类校准器。
-- `vision_quant/`：Qwen 加载、动态分辨率数据、特征/decoder 目标、
-  GGUF 对齐的 Q8_0 搜索、sidecar 产物和 CLI。
-- `convert_hf_to_gguf.py`：导出 `--mmproj` 时消费可选的视觉 sidecar。
-- `tools/mtmd/` 和 GGML kernel：实现 strict W8A8/BF16 loader contract、BF16
-  精度边界及对应运行时路径。
+- calibration/sidecar 只量化权重，不量化 Attention QK/PV。
+- Q64 Linear runtime 对激活按 group 64 动态量化到 INT8。
+- `--vision-quant-pad` 只对架构 adapter 选中的未对齐 Linear 补输入列；对应
+  MatMul 激活由 mtmd 根据 GGUF plan 局部补零。
+- 非目标 tensor 按 `--vision-fallback-dtype` 保存。
+- 共享 sidecar、converter 和 runtime 不识别 Qwen 层数、tensor 名或固定 shape；
+  当前 converter 有 Qwen3VL/YoutuVL adapter，calibration loader 目前只实现 Qwen3VL。
 
-首版可部署目标为 `attn.qkv`、`attn.proj`、`mlp.linear_fc1` 以及 merger
-的两个线性层。`mlp.linear_fc2` 的输入宽度为 4304，不能被 Q8_0 block
-大小 32 整除，因此保持 F16。Patch embedding、position embedding、norm
-和 bias 延续 converter 的 F32 策略。
+## Calibration Manifest
 
-## 校准 manifest
-
-输入格式为 JSONL，每行记录一张图片：
+manifest 每行一个 JSON object：
 
 ```json
-{"id":"sample-0001","image":"/absolute/path/image.jpg","sha256":"..."}
+{"id":"image-0000","image":"images/image-0000.jpg","sha256":"..."}
 ```
 
-使用以下命令创建：
-
-```bash
-python -m vision_quant.cli make-manifest \
-  --output /path/to/calibration.jsonl \
-  /path/to/a.jpg /path/to/b.png
-```
-
-manifest 中应包含多种图片尺寸。Sidecar 会记录 Qwen processor 为每个样本
-实际生成的 `grid_thw` 和视觉 token 数量。
-
-### 从 Arrow 导出校准图片
-
-`generate_image_data.py` 是 Vision quant calibration image exporter：它从
-Hugging Face Arrow 数据集导出固定 JPEG 子集，并生成包含每个 JPEG SHA256 的
-`calibration.jsonl`。它不是 vision-perplexity dataset producer。
+相对图像路径以 manifest 所在目录解析。也可以生成确定性的 ImageNet 子集：
 
 ```bash
 python vision_quant/scripts/generate_image_data.py \
-  --data-files dataset/train-*.arrow \
-  --output-dir calibration-images \
+  --dataset /path/to/arrow-or-dataset-dir \
+  --output /path/to/calibration \
   --start 0 --count 256 --seed 0
 ```
 
-脚本拒绝覆盖已有输出目录。`generate_image_data()` 严格按传入 dataset 的现有顺序
-导出；CLI 则在加载 Arrow 文件后先执行 `shuffle(seed=...)`，再选择
-`[start, start + count)`。相同输入、顺序、参数和图像编码环境会得到相同文件名与
-manifest；JPEG 字节及其 SHA256 不保证跨 Pillow 版本完全一致。
+脚本拒绝覆盖已有输出。
 
-## 阶段 1：特征校准
+## PTQ4ViT Calibration
+
+默认 W8A8 / FP16 scale / no-padding：
 
 ```bash
 python -m vision_quant.cli calibrate \
-  --model /mnt/data2/models/Qwen3.5-35B-A3B \
+  --model /path/to/Qwen3.5-35B-A3B \
   --manifest /path/to/calibration.jsonl \
-  --output /path/to/vision-sidecar \
-  --device cuda --dtype bf16
+  --output /path/to/new-sidecar \
+  --device cuda:0 --dtype bf16
 ```
 
-校准器只加载 `model.visual.*`，以浮点 merger 输出作为 teacher，并在其他层
-保持浮点的条件下独立校准每个目标。Hessian 代理直接累计逐权重对角项
-`E[(dL/dy_i)^2 x_j^2]`，使特征损失梯度能够影响每个 Q8_0 block 内的候选排序。
-输出产物为：
+显式选择 BF16 scale、mixed mode 和通用 Linear padding：
+
+```bash
+python -m vision_quant.cli calibrate \
+  --model /path/to/Qwen3.5-35B-A3B \
+  --manifest /path/to/calibration.jsonl \
+  --output /path/to/new-sidecar \
+  --device cuda:0 --dtype bf16 \
+  --vision-quant-mode w8w4a8 \
+  --vision-scale-dtype bf16 \
+  --vision-fallback-dtype bf16 \
+  --vision-quant-pad
+```
+
+公开量化参数只有：
+
+```text
+--vision-quant-mode {w8a8,w8w4a8}
+--vision-scale-dtype {fp16,bf16}
+--vision-fallback-dtype {f16,bf16,f32}
+--vision-quant-pad
+```
+
+calibrator 遍历视觉模型中的 `nn.Linear`。未对齐目标在 no-padding 模式下使用
+fallback dtype；启用 padding 后补到下一个 64 倍数。W8W4A8 只把 semantic role 为
+`mlp_expand` 的目标权重保存为 Q4，其余目标为 Q8。
+
+Hessian 模式累计逐权重对角代理
+`E[(dL/dy_i)^2 x_j^2]`，MSE 模式使用均匀权重。产物固定为：
 
 ```text
 vision_quant_manifest.json
@@ -82,112 +89,117 @@ vision_weights.safetensors
 vision_scales.safetensors
 ```
 
-manifest 包含源 checkpoint 身份、图片哈希和 grid、逐 tensor 搜索误差、
-跳过的 tensor，以及最终特征的 Cosine、RelL2 和 MSE。
+新部署 sidecar 的 format 为 `vision-quant-plan`。manifest 同时记录 checkpoint 和
+calibration identity、逐 tensor format/role、logical/stored shape、fallback tensor、
+feature metrics、文件 SHA256 与完整 source-plan digest。
 
-## GPTQ W8A8/BF16 校准
+## GPTQ
 
-GPTQ 路径量化同一组 83 个可部署 Linear，物理格式固定为 group-64
-`Q8_0_64`，权重 scale 为 BF16。校准按 Transformer block 顺序传播已经量化的
-上游权重，一次只保留当前 block 目标 Linear 的完整 Hessian。默认 Hessian 使用动态 A8
-quantize/dequantize 后的输入；每张图最多采样固定数量的 token，并按图归一化，
-避免高分辨率图片仅因 token 更多而主导校准。
+Q8 GPTQ 可写 `vision-quant-plan` 并直接导出：
 
 ```bash
 python -m vision_quant.cli gptq-calibrate \
-  --model /mnt/data2/models/Qwen3.5-35B-A3B \
+  --model /path/to/Qwen3.5-35B-A3B \
   --manifest /path/to/calibration.jsonl \
-  --output /path/to/vision-gptq-sidecar \
-  --device cuda --dtype bf16 \
-  --max-samples 32 --max-tokens-per-image 4096
+  --output /path/to/new-gptq-sidecar \
+  --device cuda:0 --dtype bf16 \
+  --format Q8_0_64 \
+  --vision-scale-dtype fp16 \
+  --vision-fallback-dtype bf16
 ```
 
-严格 GGUF 导出会直接写入 sidecar 可重现的 packed blocks，其余 251 个 tensor
-保存为 BF16。算法由 sidecar format 自动推导（PTQ/GPTQ BF16 Q8_0_64 sidecar
-对应 PTQ4ViT/GPTQ；无 sidecar 则 RTN）：
+Q4 GPTQ 仍是 analysis-only 格式，只允许 BF16 scale，Vision converter 不接受它。
+
+## GGUF 导出
+
+从 sidecar 导出时 policy 只来自 sidecar，不能重复传 mode/scale/fallback/pad：
 
 ```bash
-python convert_hf_to_gguf.py /mnt/data2/models/Qwen3.5-35B-A3B \
+python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
   --mmproj --outtype q8_0_64 \
-  --vision-quant-contract w8a8-bf16-v1 \
-  --vision-quant-sidecar /path/to/vision-gptq-sidecar \
-  --outfile /path/to/mmproj-vision-GPTQ-W8A8-BF16.gguf
+  --vision-quant-sidecar /path/to/new-sidecar \
+  --outfile /path/to/mmproj.gguf
 ```
 
-RTN 导出无需 sidecar：
+无 sidecar 的 W8A8 RTN：
 
 ```bash
-python convert_hf_to_gguf.py /mnt/data2/models/Qwen3.5-35B-A3B \
+python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
   --mmproj --outtype q8_0_64 \
-  --vision-quant-contract w8a8-bf16-v1 \
-  --outfile /path/to/mmproj-vision-RTN-W8A8-BF16.gguf
+  --vision-quant-mode w8a8 \
+  --vision-scale-dtype fp16 \
+  --vision-fallback-dtype bf16 \
+  --outfile /path/to/mmproj.gguf
 ```
 
-PTQ4ViT 导出示例：
+`--vision-scale-dtype`、`--vision-fallback-dtype` 和 `--vision-quant-pad` 只有在
+无 sidecar 且显式传 `--vision-quant-mode` 时可用。W8W4A8 RTN 不支持，必须提供
+带逐 tensor Q4/Q8 决策的 sidecar。
+
+旧 CLI 参数和旧 fixed-contract GGUF 不兼容；请重新 calibration/export。旧 sidecar
+即使能用于历史分析，也不能通过 `VisionQuantGGUFAdapter` 导出新 GGUF。
+
+## Runtime Build
+
+FP16-scale plan：
 
 ```bash
-python convert_hf_to_gguf.py /mnt/data2/models/Qwen3.5-35B-A3B \
-  --mmproj --outtype q8_0_64 \
-  --vision-quant-contract w8a8-bf16-v1 \
-  --vision-quant-sidecar /path/to/vision-ptq4vit-sidecar \
-  --outfile /path/to/mmproj-vision-PTQ4ViT-W8A8-BF16.gguf
+cmake -S . -B cuda_fp16scale_vision_q64 \
+  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
+  -DGGML_USE_REEX_Q64=ON -DGGML_REEX_BF16_SCALE=OFF
 ```
 
-**向后兼容说明：**
-- 旧 CLI `--vision-rtn-w8a8-bf16` / `--vision-ptq4vit-w8a8-bf16` /
-  `--vision-gptq-w8a8-bf16` 已删除。请改用 `--vision-quant-contract w8a8-bf16-v1`。
-- 旧三种 GGUF contract `rtn-w8a8-bf16-v1` / `ptq4vit-w8a8-bf16-v1` /
-  `gptq-w8a8-bf16-v1` 不再被 runtime 接受。必须从 HF checkpoint / sidecar 用
-  `--vision-quant-contract w8a8-bf16-v1` 重新导出。所有导出均写入统一的
-  `w8a8-bf16-v1` contract，`reex.vision.weight_quantization` 保留算法 provenance
-  信息。
-
-该路径只改变离线权重 code/scale，不改变动态 A8 kernel，也不替代 Sage
-Attention 内部的 Q/K/V 动态量化。
-
-## 导出
+BF16-scale plan：
 
 ```bash
-python convert_hf_to_gguf.py /mnt/data2/models/Qwen3.5-35B-A3B \
-  --mmproj --outtype q8_0 \
-  --vision-quant-sidecar /path/to/vision-sidecar \
-  --outfile /path/to/mmproj-{ftype}.gguf
+cmake -S . -B cuda_bf16scale_fa_vision_q64 \
+  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
+  -DGGML_USE_REEX_Q64=ON -DGGML_REEX_BF16_SCALE=ON
 ```
 
-以下情况 converter 会直接拒绝：源模型不匹配、tensor shape 不匹配、
-sidecar tensor 未被完整消费、未同时使用 `--mmproj`，或输出类型不是 Q8_0。
+loader 会拒绝 scale dtype 与 build 不匹配的 GGUF。它从 plan 数组验证实际 tensor
+set/type/shape，并在具体 `ggml_tensor` 上设置 strict Q64 flag；CUDA 不按 tensor 名判断。
 
-导出前可比较特征重建结果：
+## 配对消融
+
+按 semantic role 把一组量化 tensor 移到 fallback：
 
 ```bash
-python -m vision_quant.cli compare \
-  --model /mnt/data2/models/Qwen3.5-35B-A3B \
-  --manifest /path/to/calibration.jsonl \
-  --sidecar /path/to/vision-sidecar
+python vision_quant/scripts/derive_paired_sidecar.py \
+  --source /path/to/padded-sidecar \
+  --output /path/to/paired-sidecar \
+  --drop-role mlp_reduce \
+  --expected-drop 27 \
+  --report /path/to/derive.json
 ```
 
-该命令报告 FP、RTN Q8_0 和 PTQ Q8_0 的特征指标。其耗时是 PyTorch
-fake-quant 诊断数据，不代表 GGUF 整数 kernel 延迟；部署延迟应使用
-`llama-mtmd-cli` 测量。
+检查 sidecar，以及可选 GGUF A/B identity：
 
-## 阶段 2：Decoder 目标
+```bash
+python vision_quant/scripts/check_ab_identity.py \
+  --sidecar-a /path/to/a --sidecar-b /path/to/b \
+  --drop-role mlp_reduce --expected-drop 27 \
+  --output /path/to/identity.json
+```
 
-`calibrate --objective decoder` 用冻结 decoder 的 KL 提供 Hessian。默认
-prompt 为 `Describe this image briefly.`，也可在 manifest 里写每张图的
-`prompt`。该阶段不改变 GGUF 格式或运行时格式。
+工具从 plan 推导 role、dtype 和 shape，不包含固定 contract 映射；`expected-drop` 是实验
+验收条件，必须显式传入。
 
 ## 验证
 
-运行离线测试：
-
 ```bash
-python -m pytest vision_quant/tests/test_vision_quant.py -v
-python -m pytest vision_quant/tests/test_ptq4vit_core.py -v
-python -m pytest vision_quant/tests/test_vision_gptq.py -v
-python -m pytest vision_quant/tests/test_generate_image_data.py -v
+python -m pytest -q \
+  vision_quant/tests/test_vision_plan.py \
+  vision_quant/tests/test_vision_quant.py \
+  vision_quant/tests/test_vision_gptq.py \
+  vision_quant/tests/test_ablation_tools.py
+
+python -m ruff check vision_quant conversion/base.py conversion/qwen3vl.py \
+  convert_hf_to_gguf.py
+
+ctest --test-dir cuda_fp16scale_vision_q64 \
+  -R reex-q64-strict-dispatch --output-on-failure
 ```
 
-对于真实产物，使用 `gguf-py/examples/reader.py` 检查 tensor 类型，将最终
-视觉 embedding 与 F16 对比，并使用相同的文本 GGUF 和 prompt 运行
-`llama-mtmd-cli`。报告结果时必须明确区分 fake-quant、已打包 Q8_0 和真实
-整数执行。
+真实 E2E 证据见
+[2026-09-11 实施与验证记录](docs/2026-09-11_vision_quant接口简化与验证记录.md)。

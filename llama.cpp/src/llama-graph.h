@@ -1029,8 +1029,8 @@ struct llm_graph_context {
     ggml_tensor * reex_gdn_mul_mat_w8bf16(ggml_tensor * w, ggml_tensor * qp) const;
 
     // [REEX] GDN tensor×tensor MAC. With GGML_REEX_LINEAR_ATTN_FIXED_SIM: F32 MUL_MAT
-    // tagged for INT16/INT8 fake-quant kernel (reex_gdn_fixed_mm). Otherwise w8_side
-    // selects reex_gdn_mul_mat_w8bf16 vs reex_gdn_mul_mat.
+    // tagged for integer MAC (reex_gdn_fixed_mm); a_bits/b_bits are 8 or 16.
+    // Otherwise w8_side selects reex_gdn_mul_mat_w8bf16 vs reex_gdn_mul_mat.
     ggml_tensor * reex_gdn_mul_mat_fixed(
             ggml_tensor * a,
             ggml_tensor * b,

@@ -2,8 +2,9 @@
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 
-// INT16 activation × INT8 weight. Conv weights may be packed Q8_0_64 in GGUF
-// and are cast to F32 for the SSM_CONV ABI; FIXED_SIM then quantizes them to INT8 online.
+// INT8 activation × INT8 weight. Conv weights may be packed Q8_0_64 in GGUF
+// and are cast to F32 for the SSM_CONV ABI; FIXED_SIM then quantizes both sides online.
+// mark() writes activation bits = 8 into op param 1.
 
 static __device__ __forceinline__ float reex_conv_bf16_scale(float scale) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
@@ -20,8 +21,7 @@ static __device__ __forceinline__ float reex_conv_bf16_scale(float scale) {
 #endif
 }
 
-template <int qmax>
-static __device__ __forceinline__ int reex_conv_quant_code(float value, float scale) {
+static __device__ __forceinline__ int reex_conv_quant_code(float value, float scale, int qmax) {
     if (scale == 0.0f) {
         return 0;
     }
@@ -33,12 +33,13 @@ static __device__ __forceinline__ float reex_conv_fixed_mac(
         const float * x,
         const float * w,
         float x_scale,
-        float w_scale) {
+        float w_scale,
+        int x_qmax) {
     int32_t acc = 0;
 #pragma unroll
     for (size_t j = 0; j < d_conv; ++j) {
-        acc += reex_conv_quant_code<32767>(x[j], x_scale) *
-               reex_conv_quant_code<127>(w[j], w_scale);
+        acc += reex_conv_quant_code(x[j], x_scale, x_qmax) *
+               reex_conv_quant_code(w[j], w_scale, 127);
     }
     return (float) acc * x_scale * w_scale;
 }

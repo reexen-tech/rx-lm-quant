@@ -698,6 +698,7 @@ extern "C" {
         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
+        GGML_TENSOR_FLAG_REEX_VISION_Q64 = 32, // ...is selected by a REEX vision quant plan
     };
 
     enum ggml_tri_type {
@@ -2514,6 +2515,8 @@ extern "C" {
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
             int                   quant_bits);
+    // Tag SSM_CONV or fused GATED_DELTA_NET. Recipe is compile-time only:
+    // conv / S / V / Q / K = INT8; Decode δ (kδᵀ) = INT16.
     GGML_API void ggml_reex_mark_linear_attn_fixed_sim(
             struct ggml_tensor * node,
             int                  weight_bits);
