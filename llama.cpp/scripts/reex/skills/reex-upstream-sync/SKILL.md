@@ -23,13 +23,13 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 实际使用本 skill 开始或继续同步（包括盘点/试合并）时，先检查内部仓库整个工作区：暂存、未暂存、未跟踪文件均须为空，也不能有未结束的 merge/rebase/cherry-pick 等操作。不干净时列出状态，提示用户先人工清理并停止；不得自动 stash、commit、reset、clean 或替用户中止 Git 操作。此规则不阻止仅查看报告或维护 skill 本身。
 
-新一轮必须依次切换内部 `main`、执行 `git pull --ff-only origin main`、从更新后的 HEAD 创建并切换到 `auto-upstream-sync`，然后才冻结 L 和开始合并。任一步失败即停止，不跳过拉取，也不自动解决主分支分叉。已有同名同步分支时不强制重建或重置；恢复已核实的原轮次，或请用户处理旧分支。恢复时先检查工作区干净，再核实已有分支、L 与运行记录，沿用冻结输入，不重新 pull/rebase 改变本轮基线。具体检查及分支交付见 [references/workflow.md](references/workflow.md)。
+新一轮必须依次切换内部 `main`、执行 `git pull --ff-only origin main`、从更新后的 HEAD 创建并切换到 `auto-upstream-sync`，然后才冻结 L 和开始合并。任一步失败即停止，不跳过拉取，也不自动解决主分支分叉。已有同名同步分支时不强制重建或重置；恢复已核实的原轮次，或请用户处理旧分支。尚未交付时的恢复先检查工作区干净，再核实已有分支、L 与运行记录，沿用冻结输入，不重新 pull/rebase 改变本轮基线。具体检查及分支交付见 [references/workflow.md](references/workflow.md)。
 
 冻结 B（已接纳官方 SHA）、U（目标官方 SHA）、L（内部提交）和源码子目录。基线来源不一致时先查历史，仍无法确定就报告具体分歧，不能猜基线。目标未指定时可用本地官方 HEAD，但明确是本地版本；用户要求远端最新时需核实远端并在独立缓存取得对象，不在只读官方工作区 checkout/fetch。不要假定上游分支名是 main。
 
 脚本只读取提交内容，但不能利用这一点绕过上述干净工作区前置要求。工具从当前 skill 的 scripts 运行并记录版本；所有命令持续使用已选驱动路径，不在不同候选中切换工具版本。用户明确指定其他驱动版本时遵循该选择并核实接口。
 
-开始同步前必须先编译并运行冻结 L，编译、量化、冒烟、PPL 和两份基线 logits 全部通过后才 plan/trial 或迁移源码；同步前不计算 KL。先在服务器搜索已下载的适用小模型和数据集，找不到就报告搜索范围并请人工提供，暂停同步。编译、推理、量化或评测失败也暂停，不以“已有失败”继续。基线在独立冻结 worktree 执行，产物放源码外；现有 validate 只接收组装后的候选。
+开始同步前必须先编译并运行冻结 L，编译、量化、冒烟、PPL 和两份基线 logits 全部通过后才 plan/trial 或迁移源码；同步前不计算 KL。先在服务器搜索已下载的适用小模型和数据集，找不到就报告搜索范围并请人工提供，暂停同步。编译、推理、量化或评测失败也暂停，不以“已有失败”继续。使用 `baseline` 在独立冻结 worktree 执行，产物放源码外；使用 `regression-config` 从成功基线生成候选的 validate 配置。统一命令、配置和执行环境见 [references/lifecycle.md](references/lifecycle.md)。
 
 本 skill 的用户指定默认门禁为一个小模型、一份固定数据、原始 F16/BF16 与唯一量化项 `Q8_0_64 --pure` 的同步前后回归，取代历史文档的三模型/全量量化矩阵作为本流程默认范围。完整执行前必读 [references/model-regression.md](references/model-regression.md)，其中规定资源发现、基线命令、对应模型的基线 logits、配置绑定及报告；只读取已有报告无需重跑基线。
 
@@ -51,13 +51,13 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 所有 pending 都有依据之后 assemble；`candidate_complete_unvalidated` 只表示决定已应用。使用匹配本轮范围的显式验证配置，重新编译候选的 cli/perplexity/quantize，用同一原始模型和数据重新量化 Q8_0_64，运行两组冒烟及 PPL/KL。前后模型、数据、参数、后端与 GPU 拓扑相同，KL 只在同步后计算：BF16 候选对同步前 BF16 logits，Q8_0_64 候选对同步前 Q8_0_64 logits。不要求任何基线自身 KL；不可比则不通过。
 
-原始与 Q8_0_64 两组均要求 PPL 相对增幅 ≤ 1%、候选对对应基线的 Mean KL ≤ 0.001（用户已确认；缓存近似负值按参考文档保留并检查数值容差）。使用 [scripts/compare_sync_metrics.py](scripts/compare_sync_metrics.py) 分别生成报告并作为 required 验证项；不能只看评测命令退出码。仅本轮编译、运行和数值门禁全部通过才可交付成功；不得声称这覆盖了未运行的官方等价或完整功能矩阵。
+原始与 Q8_0_64 两组均要求 PPL 相对增幅 ≤ 1%、候选对对应基线的 Mean KL ≤ 0.001（用户已确认；缓存近似负值按参考文档保留并检查数值容差）。使用 [scripts/compare_sync_metrics.py](scripts/compare_sync_metrics.py) 分别生成报告并作为 required 验证项；不能只看评测命令退出码。本轮编译、运行和数值门禁通过后可接纳；数值例外必须走下述显式授权路径，不能把自动验证改成 passed；不得声称这覆盖了未运行的官方等价或完整功能矩阵。
 
 示例 [assets/sync-validation.example.json](assets/sync-validation.example.json) 刻意保留运行和数值必测项 skipped，不是完整质量配置；根据已发现资源及成功基线落实真实命令。项目旧文档与本流程已确认的范围和阈值冲突时遵循上述用户规则；其他开关或口径歧义需按当前代码核实。
 
-验证命令使用 `{output}` 放构建和日志。`requires` 仅检查存在性；固定数据/模型内容时按需要用 inputs SHA256。检查逐项状态及整体状态，skipped/incomplete/timeout/error 不能当 passed；passed 仅覆盖该配置，不能代表未配置的功能门禁。
+验证命令使用 `{output}` 放构建和日志。`depends_on` 按检查成功状态阻断下游，`requires` 仅检查存在性；用 inputs SHA256 固定资源，用 artifacts 绑定生成的指标报告。检查逐项状态及整体状态，blocked/skipped/incomplete/timeout/error 不能当 passed；passed 仅覆盖该配置，不能代表未配置的功能门禁。
 
-失败后先定位是代码、环境、输入还是口径问题。需要改源码或决定时用 revise 建新包，保留原失败证据，经 resolve/adapt 更新后重新 assemble/validate。只改检查配置或重试瞬时环境失败可对同一未变候选使用新的 validation output-name。重试须有新诊断或明确环境变化；重复失败且无新依据时停止盲重试该项，继续可独立完成的工作。
+失败后先定位是代码、环境、输入还是口径问题。涉及上游数值修正时先分析其数学和行为意图，并用独立正确性证据判断；不要仅为降低 KL 恢复已知有错的旧实现。需要改源码或决定时用 revise 建新包，保留原失败证据，经 resolve/adapt 更新后重新 assemble/validate。只改检查配置或重试瞬时环境失败可对同一未变候选使用新的 validation output-name。重试须有新诊断或明确环境变化；重复失败且无新依据时停止盲重试该项，继续可独立完成的工作。
 
 ## 交付与接纳边界
 
@@ -67,6 +67,8 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 遵循已有授权及仓库真正适用的停审点，不为每条本地命令重复索要许可。若需要用户决定，先完成已授权且不依赖该决定的工作，提供具体路径、冲突和可审阅材料；引用实际约束来源，不把个人偏好写成审批规则。语义无法确定或已承诺能力无法适配时，停在相关功能域，不猜测合同。
 
-要求完整同步且门禁全部完成时，按 workflow 核实工作区仍干净、`auto-upstream-sync` 仍指向 L，再将已验证候选交付到该分支并核对内容一致。现有脚本不自动完成这一步，不得在分支仍无同步改动时声称分支合并工作已完成。没有提交授权时保留待提交改动，明确提示人工提交；不自动 push。
+要求完整同步且门禁通过或有用户明确批准的限定数值例外时，依次执行 `accept`、`deliver`，随后按 `finalize` 完成日志、文档与基线收尾。命令及例外 schema 见 [references/lifecycle.md](references/lifecycle.md)。`accept` 保留原始失败，例外绑定候选/配置/结果和依据，不能放行构建或运行失败。交付核实工作区干净、`auto-upstream-sync` 指向 L，并核对已验证树；不得在分支仍无同步改动时声称完成。没有提交授权时保留待提交改动，明确提示人工提交；不自动 push。
 
-成功交付后必须提示：同步结果位于 `auto-upstream-sync`，需要人工审核确认，再手动合并到 `main`。本流程不自动执行合入 `main`。未完成门禁时交付候选和缺失项，不提示已可合入。同步验证与接纳完成后，交付内容必须包含更新后的 manifest、完成状态的合并日志/精度表/索引及 OUR_CHANGES；不要在这些完成记录中写“待合入 main 后再更新”。本次提交应包含全部收尾内容。用户明确授权的单次质量例外须绑定候选与结果，保留原始失败证据，不永久改变默认阈值；未获接纳的候选不能只改 manifest 冒充同步完成。此 skill 不创建定时任务，也不向官方仓提交贡献。
+恢复时先运行只读 `status`，以实际 HEAD/index/工作区及交付回执为准，不用旧 progress.json 推断 Git 状态；已交付后的收尾不重跑分支准备。
+
+成功交付并收尾后必须提示：同步结果位于 `auto-upstream-sync`，需要人工审核确认，再手动合并到 `main`。本流程不自动执行合入 `main`。上传和 PR 仅在用户明确要求时执行，核对现有 PR 以避免重复。未完成门禁时交付候选和缺失项，不提示已可合入。同步验证与接纳完成后，交付内容必须包含更新后的 manifest、完成状态的合并日志/精度表/索引及 OUR_CHANGES；不要在这些完成记录中写“待合入 main 后再更新”。本次提交应包含全部收尾内容。用户明确授权的单次质量例外须绑定候选与结果，保留原始失败证据，不永久改变默认阈值；未获接纳的候选不能只改 manifest 冒充同步完成。此 skill 不创建定时任务，也不向官方仓提交贡献。

@@ -469,8 +469,16 @@ def main(argv=None) -> int:
     validate_parser.add_argument('--bundle', default='resolutions')
     validate_parser.add_argument('--config', type=Path, required=True)
     validate_parser.add_argument('--output-name', default='validation')
+    import sync_official_regression
+    import sync_official_lifecycle
+    sync_official_regression.add_commands(commands)
+    sync_official_lifecycle.add_commands(commands)
     args = parser.parse_args(argv)
     try:
+        if args.command in ('baseline', 'regression-config'):
+            return sync_official_regression.run(args)
+        if args.command in ('accept', 'deliver', 'finalize', 'status'):
+            return sync_official_lifecycle.run(args)
         if args.command == 'trial':
             import sync_official_trial
             return sync_official_trial.run(args)
