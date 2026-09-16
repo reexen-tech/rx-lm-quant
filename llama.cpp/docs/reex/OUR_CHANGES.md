@@ -4,7 +4,7 @@
 
 只记录**当前树**相对官方多了什么、改了什么。某次合入过程见 [official-merge-log/](official-merge-log/README.md)；以后怎么再合见 [sync.md](sync.md)。Q64 文件级清单和内核细节见 [REEX_Q64_CHANGES.md](REEX_Q64_CHANGES.md)，这里只讲模块职责和接缝。
 
-本目录嵌在 `aimet_rx` 中，没有独立官方 Git 历史，不能 `git merge upstream/main`。
+本目录嵌在 `rx-lm-quant` 中，没有独立官方 Git 历史，不能 `git merge upstream/main`。机器可读基线见 [official-baseline.json](official-merge-log/official-baseline.json)，与本文及同步日志保持一致。
 
 ---
 
@@ -636,8 +636,10 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
   位于 `ggml/src/ggml-cuda/reex/reex_lut.{cu,test.h}`；普通诊断 variant 不直接改变生产
   DIV，`production` variant 则位级比对 `GGML_REEX_DIV_HIGH_PRECISION` 的真实 helper。
   该文件只构建诊断 target，不登记 CTest pass/fail 门禁。
-- 脚本：`scripts/reex/`（验证入口 `scripts/reex/reex_validate.sh`、三方快照 `scripts/reex/sync_official_snapshot.py`、LUT 矩阵与数据集辅助脚本、`gguf_store_native_f32_as_bf16.py`）
+- 脚本：`scripts/reex/`（验证入口 `reex_validate.sh`、LUT 矩阵与数据集辅助脚本、`gguf_store_native_f32_as_bf16.py`）。同步工具与测试统一放在下述 skill 的 `scripts/` 中。
 - 文档：`docs/reex/`（本目录）
+
+同步 skill：`scripts/reex/skills/reex-upstream-sync/` 保存可安装的技能源码；`scripts/` 包含 `sync_official.py` 入口、snapshot/trial/resolutions/validation 模块及测试，`assets/` 包含验证配置示例。安装包自带同步工具，用显式仓库路径处理语义迁移、候选验证与方案修订；功能合同与来源 manifest 仍在本项目文档中维护，不包含定时调度，无官方源码接缝。流程和调用方式见 `sync.md`。
 
 **官方接缝。** `tests/CMakeLists.txt` 只 `add_subdirectory(reex)`；`tests/reex/CMakeLists.txt` 按开关加内部测试，并在 `GGML_USE_REEX` 下登记
 `test-reex-div-precision` 诊断 target；各层 CMake 已在对应模块列出。
@@ -693,4 +695,4 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
 11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
 
-更新日期：2026-09-07。
+更新日期：2026-09-16。
