@@ -10,13 +10,13 @@
 
 使用 `reex-upstream-sync` skill 开始或继续同步时，先检查内部仓库整个工作区干净（包括暂存、未暂存、未跟踪文件），且没有未结束的 Git 操作。不满足时提示人工清理并停止，不自动 stash、提交或清理。新一轮依次执行 `git switch main`、`git pull --ff-only origin main`、`git switch -c auto-upstream-sync`，成功后才冻结内部 L 并开始同步。已有同名分支不重置、不覆盖；恢复时核实该分支与已有运行的 L 匹配，不重新拉取改变冻结基线。具体分支准备与恢复规则见 [skill 工作流](../../scripts/reex/skills/reex-upstream-sync/references/workflow.md)。
 
-完整同步通过所需门禁后，将已验证候选交付到 `auto-upstream-sync` 并核对内容一致，提示人工审核确认、提交后手动合并到 `main`；不自动合入主分支或 push。未完成门禁只交付候选和缺失项。验证与接纳完成后，正式基线、合并日志、精度表、索引和 OUR_CHANGES 在同一次同步提交中配套更新，文档使用完成状态，不留合入 `main` 后的收尾待办。此分支流程由 skill 编排，下面的底层 CLI 本身不负责工作区清洁检查、切换分支或拉取远端。
+完整同步通过所需门禁后，将已验证候选交付到 `auto-upstream-sync` 并核对内容一致，提示人工审核确认、提交后手动合并到 `main`；不自动合入主分支或 push。未完成门禁只交付候选和缺失项。验证与接纳完成后，正式基线、合并日志、精度表、索引和 OUR_CHANGES 在同一次同步提交中配套更新，文档使用完成状态，不留合入 `main` 后的收尾待办。此分支流程由 skill 编排，新一轮分支准备由 skill 编排；deliver 另强制检查干净目录、分支和 L，CLI 不切分支或拉取远端。
 
 本 skill 的默认运行门禁已按用户要求收窄为**一个本机已有小模型、一份固定数据、原始 F16/BF16 与唯一量化项 Q8_0_64（--pure）**。同步前先搜索模型/数据，缺失时请人工提供；先从冻结 L 全新编译 cli/perplexity/quantize，完成量化、冒烟、两组 PPL 及对应模型的参考 logits（不计算基线自身 KL），全部成功后才开始 plan/trial 与源码同步。同步后从同一原始模型重新量化并复跑，保持输入、参数和后端一致，KL 只在同步后计算：BF16 新版本对 BF16 基线 logits，Q8_0_64 新版本对 Q8_0_64 基线 logits。两组均须 PPL 相对增幅 ≤ 1%、候选对对应基线的 Mean KL ≤ 0.001；缓存近似产生的小负值保留原值并按回归文档检查容差，结束时报告前后 PPL、PPL 变化、候选对对应基线的 KL、编译/运行状态和日志。流程及比较器见 [小模型回归](../../scripts/reex/skills/reex-upstream-sync/references/model-regression.md)。这取代历史全量矩阵作为此 skill 的默认验收范围，也取代“已有失败仍可开始同步”的旧规则；不代表其他功能矩阵已验证。
 
 本期交付与例外见 [20260916 合并日志](official-merge-log/20260916-e13469a.md)：用户授权经正确性判断后，仅放行该候选两项 GDN 修正引起的 KL 超限。原始自动验证仍记为 failed，默认阈值不变；后续同步不能自动复用本次例外。
 
-`scripts/reex/skills/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。官方仓库只读；脚本不 fetch、不创建提交、不 push，也不推进正式基线。验证仅由显式 validate 命令及其配置触发。
+`scripts/reex/skills/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。官方仓库只读；脚本不 fetch、不创建提交、不 push。baseline/validate 显式运行检查；accept 记录接纳，deliver 交付已核验候选，finalize 在最终提交前更新正式基线和文档，status 读取当前 Git 与证据状态。统一执行器及交付 schema 见 [生命周期命令](../../scripts/reex/skills/reex-upstream-sync/references/lifecycle.md)。
 
 同步工具随 skill 一起分发，仓库内源码在 `llama.cpp/scripts/reex/skills/reex-upstream-sync/`，安装后可独立运行。以下示例从 `rx-lm-quant` 根目录使用仓库中的 skill：
 
@@ -190,6 +190,8 @@ python3 "$sync_driver" validate \
 | `timeout_seconds` | 正有限数，默认 300；超时终止命令进程组并记录 timeout |
 | `required` | 默认 true；required 被跳过则整轮不能通过 |
 | `requires` | 所需文件/目录路径列表，缺少则记录 skipped 和缺失路径 |
+| `depends_on` | 依赖的之前检查 ID；未 passed 则 blocked，不运行本项 |
+| `artifacts` | 本次输出目录内的产物路径，记录 SHA256；数值比较器的 result.json 应声明为产物 |
 | `skip_reason` | 显式跳过理由；该项不执行 argv |
 
 argv、env 和资源路径支持字面占位符 `{candidate}`、`{subtree}`、`{bundle}`、`{output}`，其他大括号保持原样。资源相对路径从本次 output 目录解析。命令继承当前环境并默认设置 `PYTHONDONTWRITEBYTECODE=1`；可在 env 中显式覆盖。配置会执行其中的程序，应使用经过检查的本地配置；本入口不是命令沙箱。
@@ -200,7 +202,7 @@ validate 仅接受已组装的 `candidate_complete_unvalidated` 候选。开始�
 
 产物位于 `<bundle>/<output-name>/`：配置快照 `config.json`、运行结果 `result.json`、人可读 `report.md`、每项 stdout/stderr 日志。报告绑定配置摘要、完整候选摘要、方案与执行摘要，记录解析后的命令、cwd、显式 env、耗时、退出码及日志哈希。配置之外的依赖和继承环境未被完整锁定；这不是完整环境复现系统。
 
-单项状态为 passed、failed、skipped、timeout 或 error。整轮有失败/超时/执行错误时 failed；没有这些错误但有必测项跳过时 incomplete；所有必测项通过且无失败时 passed。普通命令失败后继续收集其他检查结果，候选内容漂移或输入错误则停止。退出码仅 passed 为 0，其余为 2。被中断的运行保留结果和日志，不续跑或覆盖旧验证目录；使用新 output-name 重跑。
+单项状态为 passed、failed、blocked、skipped、timeout 或 error。整轮有失败/超时/执行错误时 failed；没有这些错误但有必测项跳过或阻断时 incomplete；所有必测项通过且无失败时 passed。普通命令失败后阻断其 depends_on 下游，继续收集独立检查结果，候选内容漂移或输入错误则停止。退出码仅 passed 为 0，其余为 2。被中断的运行保留结果和日志，不续跑或覆盖旧验证目录；使用新 output-name 重跑。
 
 验证通过只表示**该候选通过这份配置定义的检查**，不改变原组装状态，不自动合入、发布或推进基线。后续接纳必须重新核对内容与配置绑定，不能只读取旧报告中的 passed 字样。
 

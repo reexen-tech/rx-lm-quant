@@ -28,7 +28,14 @@ def check_config(config: dict) -> None:
             raise ValueError('Each check needs a simple unique id')
         if check['id'] in seen:
             raise ValueError('Duplicate validation check id')
+        dependencies = check.get('depends_on', [])
+        if (not isinstance(dependencies, list) or not all(isinstance(x, str) and x in seen for x in dependencies)
+                or len(set(dependencies)) != len(dependencies)):
+            raise ValueError('depends_on must name distinct earlier checks (no forward references or cycles)')
         seen.add(check['id'])
+        artifacts = check.get('artifacts', [])
+        if not isinstance(artifacts, list) or not all(isinstance(x, str) and x for x in artifacts):
+            raise ValueError('artifacts must contain output paths')
         if not isinstance(check.get('required', True), bool):
             raise ValueError('required must be boolean')
         skip = check.get('skip_reason')
@@ -99,8 +106,12 @@ def stop_group(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def execute_check(check: dict, output: Path, paths: dict) -> dict:
+def execute_check(check: dict, output: Path, paths: dict, previous=None) -> dict:
     result = {'id': check['id'], 'required': check.get('required', True), 'status': 'running'}
+    statuses = {item['id']: item['status'] for item in (previous or [])}
+    blocked = [name for name in check.get('depends_on', []) if statuses.get(name) != 'passed']
+    if blocked:
+        return dict(result, status='blocked', reason='Prerequisite did not pass', dependencies=blocked)
     if check.get('skip_reason'):
         return dict(result, status='skipped', reason=check['skip_reason'])
     missing = [str(resource_path(p, paths)) for p in check.get('requires', [])
@@ -133,7 +144,99 @@ def execute_check(check: dict, output: Path, paths: dict) -> dict:
     result['duration_seconds'] = time.monotonic() - start
     result['stdout_sha256'] = sync.files.sha256(output / result['stdout'])
     result['stderr_sha256'] = sync.files.sha256(output / result['stderr'])
+    result['artifacts'] = []
+    for value in check.get('artifacts', []):
+        path = resource_path(value, paths).resolve()
+        if not path.is_relative_to(output.resolve()):
+            raise ValueError('Check artifacts must be inside its validation output')
+        if path.is_file():
+            result['artifacts'].append({'path': str(path), 'sha256': sync.files.sha256(path)})
+        elif result['status'] == 'passed':
+            result.update(status='failed', reason=f'Missing output artifact: {path}')
     return result
+
+
+def verify_evidence(output: Path) -> tuple[dict, dict]:
+    state = sync.read_json(output / 'result.json')
+    config = sync.read_json(output / 'config.json')
+    check_config(config)
+    if state['config_digest'] != sync.digest(config) or state.get('error'):
+        raise ValueError('Validation config changed or validation infrastructure failed')
+    if [r['id'] for r in state['results']] != [c['id'] for c in config['checks']]:
+        raise ValueError('Validation checks are incomplete')
+    for result in state['results']:
+        for stream in ('stdout', 'stderr'):
+            if stream + '_sha256' in result:
+                path = output / result[stream]
+                if not path.is_file() or sync.files.sha256(path) != result[stream + '_sha256']:
+                    raise ValueError(f'Validation log changed: {path}')
+        for item in result.get('artifacts', []):
+            verify_file(item)
+    for item in state.get('inputs', []):
+        verify_file(item)
+    return state, config
+
+
+def verify_file(item):
+    path = Path(item['path'])
+    if not path.is_file() or sync.files.sha256(path) != item['sha256']:
+        raise ValueError(f'Evidence missing or changed: {path}')
+
+
+def suite(config, output, paths, state, guard, final_guard=lambda: None):
+    check_config(config)
+    output.mkdir(exist_ok=False)
+    state.update(schema_version=1, status='running', config_digest=sync.digest(config),
+                 started_at=datetime.now(timezone.utc).isoformat(), results=[],
+                 tool_sha256=sync.files.sha256(Path(__file__)),
+                 environment={'platform': platform.platform(), 'python': platform.python_version()})
+    sync.write_json(output / 'config.json', config)
+    sync.write_json(output / 'result.json', state)
+    try:
+        state['inputs'] = [{'path': str(resource_path(item['path'], paths)), 'sha256': item['sha256']}
+                           for item in config.get('inputs', [])]
+        for item in state['inputs']:
+            verify_file(item)
+        for check in config['checks']:
+            guard()
+            state['active_check'] = check['id']
+            sync.write_json(output / 'result.json', state)
+            state['results'].append(execute_check(check, output, paths, state['results']))
+            sync.write_json(output / 'result.json', state)
+            guard()
+        for item in state['inputs']:
+            # Keep the established diagnostic for callers of schema 1.
+            try:
+                verify_file(item)
+            except ValueError as error:
+                raise ValueError(f'Pinned validation input changed: {item["path"]}') from error
+        final_guard()
+        statuses = {result['status'] for result in state['results']}
+        if statuses & {'failed', 'error', 'timeout'}:
+            state['status'] = 'failed'
+        elif any(r['required'] and r['status'] != 'passed' for r in state['results']):
+            state['status'] = 'incomplete'
+        else:
+            state['status'] = 'passed'
+    except BaseException as error:
+        state.update(status='failed', error=str(error))
+        raise
+    finally:
+        state.pop('active_check', None)
+        state['finished_at'] = datetime.now(timezone.utc).isoformat()
+        sync.write_json(output / 'result.json', state)
+        lines = ['# Validation', '', f'Status: **{state["status"]}**', '',
+                 f'Config: `{state["config_digest"]}`', '',
+                 'This result covers only the configured checks. It does not authorize acceptance.', '',
+                 '| Check | Required | Status | Logs |', '| --- | --- | --- | --- |']
+        for result in state['results']:
+            logs = (f'[stdout]({result["stdout"]}) / [stderr]({result["stderr"]})'
+                    if 'stdout' in result else result.get('reason', ''))
+            lines.append(f'| {result["id"]} | {result["required"]} | {result["status"]} | {logs} |')
+        if state.get('error'):
+            lines += ['', str(state['error'])]
+        sync.files.atomic_write_text(output / 'report.md', '\n'.join(lines) + '\n')
+    return 0 if state['status'] == 'passed' else 2
 
 
 def run(args) -> int:
@@ -150,61 +253,15 @@ def run(args) -> int:
         config = sync.read_json(args.config)
         check_config(config)
         output = resolutions.child(bundle, args.output_name)
-        output.mkdir(exist_ok=False)
         paths = {'candidate': bundle / 'candidate',
                  'subtree': bundle / 'candidate' / plan['versions']['subdir'],
                  'output': output, 'bundle': bundle}
-        state = {'schema_version': 1, 'status': 'running', **binding, 'config_digest': sync.digest(config),
-                 'started_at': datetime.now(timezone.utc).isoformat(), 'results': [],
-                 'tool_sha256': sync.files.sha256(Path(__file__)),
-                 'environment': {'platform': platform.platform(), 'python': platform.python_version(),
-                                 'git': sync.git(internal, '--version').decode().strip()}}
-        sync.write_json(output / 'config.json', config)
-        sync.write_json(output / 'result.json', state)
-        try:
-            pinned = []
-            for item in config.get('inputs', []):
-                path = resource_path(item['path'], paths)
-                if not path.is_file() or sync.files.sha256(path) != item['sha256']:
-                    raise ValueError(f'Pinned validation input missing or changed: {path}')
-                pinned.append((path, item['sha256']))
-            state['inputs'] = [{'path': str(path), 'sha256': checksum} for path, checksum in pinned]
-            for check in config['checks']:
-                check_binding(bundle, plan, internal, binding)
-                state['active_check'] = check['id']
-                sync.write_json(output / 'result.json', state)
-                result = execute_check(check, output, paths)
-                state['results'].append(result)
-                sync.write_json(output / 'result.json', state)
-                check_binding(bundle, plan, internal, binding)
-            for path, checksum in pinned:
-                if not path.is_file() or sync.files.sha256(path) != checksum:
-                    raise ValueError(f'Pinned validation input changed: {path}')
-            statuses = {result['status'] for result in state['results']}
-            if statuses & {'failed', 'error', 'timeout'}:
-                state['status'] = 'failed'
-            elif any(result['required'] and result['status'] != 'passed' for result in state['results']):
-                state['status'] = 'incomplete'
-            else:
-                state['status'] = 'passed'
-        except BaseException as error:
-            state.update(status='failed', error=str(error))
-            raise
-        finally:
-            state.pop('active_check', None)
-            state['finished_at'] = datetime.now(timezone.utc).isoformat()
-            sync.write_json(output / 'result.json', state)
-            lines = ['# Candidate validation', '', f'Status: **{state["status"]}**', '',
-                     f'Candidate tree: `{binding["candidate_tree_digest"]}`', '',
-                     f'Config: `{state["config_digest"]}`', '',
-                     'This result covers only the configured checks. It does not authorize acceptance.', '',
-                     '| Check | Required | Status | Logs |', '| --- | --- | --- |']
-            for result in state['results']:
-                logs = (f'[stdout]({result["stdout"]}) / [stderr]({result["stderr"]})'
-                        if 'stdout' in result else result.get('reason', ''))
-                lines.append(f'| {result["id"]} | {result["required"]} | {result["status"]} | {logs} |')
-            if state.get('error'):
-                lines += ['', str(state['error'])]
-            sync.files.atomic_write_text(output / 'report.md', '\n'.join(lines) + '\n')
+        state = dict(binding)
+        if 'regression' in config:
+            import sync_official_regression as regression
+            regression.verify_profile(config, plan['versions']['internal'], plan['versions']['subdir'])
+        code = suite(config, output, paths, state,
+                     lambda: check_binding(bundle, plan, internal, binding),
+                     lambda: regression.verify_environment(config) if 'regression' in config else None)
     print(f'Validation {state["status"]}: {output / "report.md"}')
-    return 0 if state['status'] == 'passed' else 2
+    return code

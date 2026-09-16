@@ -9,6 +9,7 @@
     },
     {
       "id": "build-tools",
+      "depends_on": ["configure-cpu"],
       "argv": ["cmake", "--build", "{output}/cpu-build", "--target", "llama-cli", "llama-perplexity", "llama-quantize", "--parallel", "2"],
       "timeout_seconds": 1800
     },

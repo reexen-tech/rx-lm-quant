@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "model": {"path": "/absolute/path/model-BF16.gguf", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+  "dataset": {"path": "/absolute/path/evaluation.txt", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+  "context": 4096,
+  "chunks": 8,
+  "vocab_size": 151936,
+  "batch": 2048,
+  "ubatch": 512,
+  "threads": 8,
+  "ngl": 0,
+  "seed": 42,
+  "parallel": 2,
+  "mode": "prefill",
+  "cmake_flags": ["-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=OFF", "-DGGML_USE_REEX_Q64=ON"],
+  "executor": {"kind": "host"},
+  "python": "python3",
+  "environment_probe": ["sh", "-c", "uname -m && lscpu -p=CPU,SOCKET,CORE,ONLINE && cmake --version && c++ --version"],
+  "env": {},
+  "timeout_seconds": 3600
+}
