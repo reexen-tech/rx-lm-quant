@@ -47,41 +47,49 @@ cmake --build "$sync_build" --target llama-cli llama-perplexity llama-quantize -
 sync_eval_args=(-f "$sync_dataset" -c "$sync_ctx" --chunks "$sync_chunks"
   -b "$sync_batch" -ub "$sync_ubatch" -t "$sync_threads" -ngl "$sync_ngl")
 
-# 同步前原始模型：生成 PPL 和本轮唯一的共同参考 logits。
+# 同步前原始模型：生成 PPL 和BF16 对应的基线参考 logits。
 "$sync_build/bin/llama-perplexity" -m "$sync_model" "${sync_eval_args[@]}" \
   --save-all-logits "$sync_reference_logits"
 
-# 同步前 Q8 模型：单独计算 Final estimate PPL。
-"$sync_build/bin/llama-perplexity" -m "$sync_q8" "${sync_eval_args[@]}"
+# 同步前 Q8 模型：计算 PPL，并保存独立的 Q8 基线参考 logits。
+"$sync_build/bin/llama-perplexity" -m "$sync_q8" "${sync_eval_args[@]}" \
+  --save-all-logits "$sync_q8_reference_logits"
 
-# 原始和 Q8 各调用一次，均以刚生成的同一个参考缓存计算 Mean KLD。
-"$sync_build/bin/llama-perplexity" -m "$sync_eval_model" "${sync_eval_args[@]}" \
-  --kl-divergence --kl-divergence-base "$sync_reference_logits"
 ```
 
-原始模型对自身缓存的 KL 不一定精确为 0（缓存有量化误差），必须实际测得，不能填 0。PPL 取 `Final estimate: PPL = ...`；KL 取 `Mean KLD`，不把 `Mean PPL(Q)` 或 `Mean PPL(base)` 混入 PPL 前后比较。每次调用用独立日志，保存误差项。检查数值有限、PPL > 0、KL ≥ 0；缺失/异常指标视为失败。
+同步前不运行 KL，不计算基线与自身的散度，也不计算 Q8 相对 BF16 的量化损失作为同步门禁。保存的 BF16 与 Q8 两份 logits 分别是同步后对应模型的参照。基线只要求编译、量化、两组冒烟、PPL 和两份参考 logits 完整有效；PPL 取 `Final estimate: PPL = ...`，必须有限且 > 0，并保存误差项。缓存检查 magic、context、词表、chunks 和预期长度；计分 token 与词表语义一并固定。
 
-所有编译、量化、两组冒烟及 PPL/KL 均成功后，记录基线通过、完整资源与命令清单及日志哈希，才允许开始同步。参考 logits 生成前估算磁盘空间，生成后记 SHA256 并冻结；后续不得覆盖。基线的意义是本轮实际可编译、可运行且数值可测，不代表模型质量已达到外部绝对标准。
+所有编译、量化、两组冒烟及 PPL/参考 logits 均成功后，记录基线通过、完整资源与命令清单及日志哈希，才允许开始同步。两份参考 logits 生成前估算磁盘空间，生成后分别记 SHA256 并冻结；后续不得覆盖。基线的意义是本轮实际可编译、可运行且数值可测，不代表模型质量已达到外部绝对标准。
 
 ## 同步后复跑与数值判定
 
-为最终候选创建新的构建目录，用同一配置重新编译三个目标，用候选量化器重新量化 Q8_0_64，重跑两组冒烟、两组 PPL 和两组 KL。候选的原始模型 PPL 命令不带 `--save-all-logits`，两组 KL 都读取**同步前冻结的同一份原始模型 logits**。原始输入、数据、token/词表语义、运行模式和计分范围须一致；词表/缓存格式变化无法对齐时报告不可比较，不能另生成一个候选参考缓存后仍声称同口径通过。
+为最终候选创建新的构建目录，用同一配置重新编译三个目标，用候选量化器从同一原始模型重新量化 Q8_0_64，重跑两组冒烟、两组 PPL。候选 PPL 命令均不带 `--save-all-logits`。
 
-将上述候选命令登记到正式 validate 配置，并把基线报告、基线日志、原始模型、数据、共同参考 logits、指标比较脚本固定为 `inputs` 的 SHA256。每项 required=true，资源缺失或失败不得变成可选。候选输出写 `{output}`，不要污染候选源码。现有 validate 在单条命令失败后仍可能收集其他结果，因此必须使用新的输出目录并确保下游只使用本轮实际生成的产物；整体任何失败都不能放行。
+KL 只在同步后运行：BF16 候选读取同步前 BF16 logits，Q8_0_64 候选读取同步前 Q8_0_64 logits。固定使用 llama-perplexity 的方向 **D_KL(P_baseline || P_candidate)**，不要把两份模型的参考缓存交叉使用，也不要减去一次 baseline-versus-baseline KL。
+
+```bash
+# sync_eval_model 与 sync_matched_reference 必须属于同一测试项（BF16 或 Q8）。
+"$sync_build/bin/llama-perplexity" -m "$sync_eval_model" "${sync_eval_args[@]}" \
+  --kl-divergence --kl-divergence-base "$sync_matched_reference"
+```
+
+原始输入、数据、token/词表语义、运行模式和计分范围须一致；词表/缓存格式变化无法对齐时报告不可比较，不能改为候选自身生成的 logits 后声称通过。KL 取最终 `Mean KLD`，不把 `Mean PPL(Q)` 或 `Mean PPL(base)` 混入前后 PPL。
+
+将上述候选命令登记到正式 validate 配置，并把基线报告、基线日志、原始模型、数据、两份对应模型的基线 logits、指标比较脚本固定为 `inputs` 的 SHA256。每项 required=true，资源缺失或失败不得变成可选。候选输出写 `{output}`，不要污染候选源码。现有 validate 在单条命令失败后仍可能收集其他结果，因此必须使用新的输出目录并确保下游只使用本轮实际生成的产物；整体任何失败都不能放行。
 
 用户已确认的阈值，分别应用到**原始模型**和 **Q8_0_64** 两组结果：
 
 - PPL 相对增幅：`100 × (PPL_after / PPL_before − 1) ≤ 1%`。
-- Mean KL 绝对增幅：`KL_after − KL_before ≤ 0.001`。
+- 新版本相对对应基线的 Mean KL：`D_KL(P_baseline || P_candidate) ≤ 0.001`；没有 KL_before，也不要求基线自比。缓存量化及截断会令估计值略为负数：保留真实有符号值并注明，比较器以 `|Mean KLD estimate| ≤ 0.001` 为数值容差，较大的负估计也不能通过。缺指标、NaN/Inf 均失败，不将负数写成 0。
 - 两项均须满足，边界包含等号；改善允许通过，不能用一项改善抵消另一项退化。不能按全体均值掩盖某个测试项失败，也不能把统计误差自动当成额外放宽幅度。
 
-使用自带比较器，将每组日志比较作为一个 required validate 检查。日志必须来自已确认成功的单次调用，可传实际记录指标的 stderr 日志；该工具只比数值，不替代输入一致性、编译和运行检查：
+使用自带比较器，将每组前后 PPL 和候选对基线的 KL 判定作为一个 required validate 检查。日志必须来自已确认成功的单次调用，可传实际记录指标的 stderr 日志；该工具只比数值，不替代输入一致性、编译和运行检查：
 
 ```bash
 python3 "$sync_skill_dir/scripts/compare_sync_metrics.py" \
   --before-ppl "$sync_before_ppl_log" --after-ppl "$sync_after_ppl_log" \
-  --before-kl "$sync_before_kl_log" --after-kl "$sync_after_kl_log" \
-  --max-ppl-increase-percent 1 --max-kl-increase 0.001 \
+  --after-kl "$sync_after_kl_log" \
+  --max-ppl-increase-percent 1 --max-kl 0.001 \
   --output-dir "$sync_comparison_output"
 ```
 
@@ -98,8 +106,8 @@ python3 "$sync_skill_dir/scripts/compare_sync_metrics.py" \
 | 编译（后端、开关、三个工具） | 状态/日志 | 状态/日志 | 通过或失败 |
 | 原始模型与 Q8_0_64 冒烟 | 状态/日志 | 状态/日志 | 通过或失败 |
 | 原始模型 PPL | 数值及误差 | 数值及误差 | 相对增幅，≤ 1% |
-| 原始模型 Mean KL | 数值及误差 | 数值及误差 | 绝对增幅，≤ 0.001 |
+| 原始模型 Mean KL | 基线 logits（无需自比） | 候选对该基线的数值及误差 | ≤ 0.001，负估计受同量级容差约束 |
 | Q8_0_64 PPL | 数值及误差 | 数值及误差 | 相对增幅，≤ 1% |
-| Q8_0_64 Mean KL | 数值及误差 | 数值及误差 | 绝对增幅，≤ 0.001 |
+| Q8_0_64 Mean KL | Q8 基线 logits（无需自比） | 候选对 Q8 基线的数值及误差 | ≤ 0.001，负估计受同量级容差约束 |
 
 同时列 L/U/候选摘要、模型和数据名称/哈希、评测参数、硬件与构建配置、阈值、日志与报告路径、跳过或未覆盖范围。不要只写“测试通过”。本轮编译、运行及以上两组数值门禁全部通过才称本轮小模型回归成功；最终仍按 workflow 提示人工确认并手动合入 main。

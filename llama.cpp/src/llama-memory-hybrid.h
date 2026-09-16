@@ -88,6 +88,9 @@ public:
     llama_kv_cache * get_mem_attn() const;
     llama_memory_recurrent * get_mem_recr() const;
 
+protected:
+    bool use_reex_custom_unified_split() const { return reex_custom_unified_split; }
+
 private:
     const llama_hparams & hparams;
     // Official upstream unified-KV mode used by the attention cache path.

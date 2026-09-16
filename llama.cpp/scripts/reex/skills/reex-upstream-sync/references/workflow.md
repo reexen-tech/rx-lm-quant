@@ -37,7 +37,7 @@ git -C "$sync_repo" rev-parse HEAD
 
 将最后输出的完整 SHA 赋给 `sync_internal`，再次确认当前分支为 `auto-upstream-sync` 且工作区干净。拉取后重新读取仓库规则与 manifest。在源码之外的运行证据中记录分支名、L 和拉取结果，不修改脚本生成的冻结文件。之后才执行 plan；所有候选仍在 detached worktree 中组装，但必须基于此 L。
 
-**执行下面的 plan 之前**，按 [model-regression.md](model-regression.md) 搜索小模型与数据，在独立 L worktree 完成编译、两组冒烟、Q8_0_64 量化及 PPL/KL 基线；任何失败或资源缺失均停止。基线证据放源码外的单独目录，不能预先占用 plan 要求的新 run-dir。记录基线目录及摘要供本轮恢复与最终验证引用。
+**执行下面的 plan 之前**，按 [model-regression.md](model-regression.md) 搜索小模型与数据，在独立 L worktree 完成编译、两组冒烟、Q8_0_64 量化、两组 PPL 及各自的参考 logits（不做基线自身 KL）；任何失败或资源缺失均停止。基线证据放源码外的单独目录，不能预先占用 plan 要求的新 run-dir。记录基线目录及摘要供本轮恢复与最终验证引用。
 
 ```bash
 python3 "$sync_driver" plan \
@@ -85,7 +85,7 @@ python3 "$sync_driver" validate --run-dir "$sync_run" --bundle resolutions \
 
 `sync_profile` 必须是本轮实际检查配置，不默认把示例当正式门禁。validate 的候选为 `resolutions/candidate`；其 `{subtree}` 是该候选里的 llama.cpp，不能把 `{candidate}` 当成 llama.cpp 根。构建结果放 `{output}`，避免工具检测到候选新增缓存或构建文件。
 
-本流程 profile 应落实 [小模型回归](model-regression.md) 的候选构建、重新量化、两组冒烟/PPL/KL，以及两次 compare_sync_metrics.py 数值检查；原始和 Q8_0_64 均为 required。将成功基线、模型/数据、共同 logits 与比较器哈希绑定到 inputs。阈值为 PPL 增幅 ≤ 1%、KL 增幅 ≤ 0.001，不再默认要求历史全部量化类型。
+本流程 profile 应落实 [小模型回归](model-regression.md) 的候选构建、重新量化、两组冒烟/PPL/KL，以及两次 compare_sync_metrics.py 数值检查；原始和 Q8_0_64 均为 required。将成功基线、模型/数据、两份对应模型的基线 logits 与比较器哈希绑定到 inputs。阈值为 PPL 增幅 ≤ 1%、候选对对应基线的 KL ≤ 0.001；KL 只在同步后计算，不减去基线自身 KL，不再默认要求历史全部量化类型。
 
 修订流程：
 
@@ -127,7 +127,9 @@ python3 "$sync_driver" validate --run-dir "$sync_run" --bundle resolutions-v2 \
 
 核对交付后的完整文件树与已验证候选逐文件内容及模式一致，包括新增、删除、二进制和符号链接；可用独立临时 index 比较 Git tree，不在候选中暂存或提交来改变验证现场。不一致就报告交付未完成，不沿用 passed；不得自动清理现场。交付本身会产生预期的暂存改动，不把本轮产物误认为启动时应由人清理的脏目录。
 
-报告候选证据、分支名、是否已提交和所需人工步骤。没有明确提交授权时不 commit；提示先审核确认并提交 `auto-upstream-sync` 上的改动，再由人手动合并到 `main`。不要替人执行最终 merge 或 push。若审核期间 main 已前进，应重新整合并验证，不能把旧验证当作最终合入结果的证明。正式接纳时由人工流程配套更新同步日志及 baseline manifest；在此之前 manifest 仍表示上一轮已接纳官方版本。
+报告候选证据、分支名、是否已提交和所需人工步骤。没有明确提交授权时不 commit；提示先审核确认并提交 `auto-upstream-sync` 上的改动，再由人手动合并到 `main`。不要替人执行最终 merge 或 push。若审核期间 main 已前进，应重新整合并验证，不能把旧验证当作最终合入结果的证明。验证与接纳完成后，在最终同步提交中配套更新 baseline manifest 的 accepted_upstream/source_log、本期日志与精度表、日志索引、OUR_CHANGES；文档描述完成后的源码和结论，不保留“待合入后补更新”的项目。这不表示已经执行 Git commit 或 merge，实际 Git 状态仅在交付消息和外部运行记录中说明。
+
+若仅收尾文档、manifest 或 skill 说明在已验证交付后修改，逐项记录这些差异和最终树摘要，保留原始候选/验证证据；确认运行源码未变后不必重跑模型测试。若修改运行源码，则必须重新验证。用户授权的质量例外另记范围、依据、候选及结果摘要，不篡改自动验证状态。
 
 ## 门禁记录与当前工具限制
 

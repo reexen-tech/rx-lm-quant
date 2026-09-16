@@ -10,9 +10,11 @@
 
 使用 `reex-upstream-sync` skill 开始或继续同步时，先检查内部仓库整个工作区干净（包括暂存、未暂存、未跟踪文件），且没有未结束的 Git 操作。不满足时提示人工清理并停止，不自动 stash、提交或清理。新一轮依次执行 `git switch main`、`git pull --ff-only origin main`、`git switch -c auto-upstream-sync`，成功后才冻结内部 L 并开始同步。已有同名分支不重置、不覆盖；恢复时核实该分支与已有运行的 L 匹配，不重新拉取改变冻结基线。具体分支准备与恢复规则见 [skill 工作流](../../scripts/reex/skills/reex-upstream-sync/references/workflow.md)。
 
-完整同步通过所需门禁后，将已验证候选交付到 `auto-upstream-sync` 并核对内容一致，提示人工审核确认、提交后手动合并到 `main`；不自动合入主分支或 push。未完成门禁只交付候选和缺失项。正式基线与日志在人工接纳时配套更新。此分支流程由 skill 编排，下面的底层 CLI 本身不负责工作区清洁检查、切换分支或拉取远端。
+完整同步通过所需门禁后，将已验证候选交付到 `auto-upstream-sync` 并核对内容一致，提示人工审核确认、提交后手动合并到 `main`；不自动合入主分支或 push。未完成门禁只交付候选和缺失项。验证与接纳完成后，正式基线、合并日志、精度表、索引和 OUR_CHANGES 在同一次同步提交中配套更新，文档使用完成状态，不留合入 `main` 后的收尾待办。此分支流程由 skill 编排，下面的底层 CLI 本身不负责工作区清洁检查、切换分支或拉取远端。
 
-本 skill 的默认运行门禁已按用户要求收窄为**一个本机已有小模型、一份固定数据、原始 F16/BF16 与唯一量化项 Q8_0_64（--pure）**。同步前先搜索模型/数据，缺失时请人工提供；先从冻结 L 全新编译 cli/perplexity/quantize，完成量化、冒烟及 PPL/KL 基线，全部成功后才开始 plan/trial 与源码同步。同步后从同一原始模型重新量化并复跑，保持输入、参数和后端一致，KL 共用同步前原始模型的参考 logits。两组均须 PPL 相对增幅 ≤ 1%、Mean KL 绝对增幅 ≤ 0.001，结束时报告前后数值、变化、编译/运行状态和日志。流程及比较器见 [小模型回归](../../scripts/reex/skills/reex-upstream-sync/references/model-regression.md)。这取代历史全量矩阵作为此 skill 的默认验收范围，也取代“已有失败仍可开始同步”的旧规则；不代表其他功能矩阵已验证。
+本 skill 的默认运行门禁已按用户要求收窄为**一个本机已有小模型、一份固定数据、原始 F16/BF16 与唯一量化项 Q8_0_64（--pure）**。同步前先搜索模型/数据，缺失时请人工提供；先从冻结 L 全新编译 cli/perplexity/quantize，完成量化、冒烟、两组 PPL 及对应模型的参考 logits（不计算基线自身 KL），全部成功后才开始 plan/trial 与源码同步。同步后从同一原始模型重新量化并复跑，保持输入、参数和后端一致，KL 只在同步后计算：BF16 新版本对 BF16 基线 logits，Q8_0_64 新版本对 Q8_0_64 基线 logits。两组均须 PPL 相对增幅 ≤ 1%、候选对对应基线的 Mean KL ≤ 0.001；缓存近似产生的小负值保留原值并按回归文档检查容差，结束时报告前后 PPL、PPL 变化、候选对对应基线的 KL、编译/运行状态和日志。流程及比较器见 [小模型回归](../../scripts/reex/skills/reex-upstream-sync/references/model-regression.md)。这取代历史全量矩阵作为此 skill 的默认验收范围，也取代“已有失败仍可开始同步”的旧规则；不代表其他功能矩阵已验证。
+
+本期交付与例外见 [20260916 合并日志](official-merge-log/20260916-e13469a.md)：用户授权经正确性判断后，仅放行该候选两项 GDN 修正引起的 KL 超限。原始自动验证仍记为 failed，默认阈值不变；后续同步不能自动复用本次例外。
 
 `scripts/reex/skills/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。官方仓库只读；脚本不 fetch、不创建提交、不 push，也不推进正式基线。验证仅由显式 validate 命令及其配置触发。
 
@@ -38,7 +40,7 @@ python3 "$sync_driver" apply \
   --run-dir ../sync-work/<本轮名称>
 ```
 
-`--base <旧官方SHA>` 可以代替 `--manifest`；`--subdir` 默认 `llama.cpp`。manifest 的基线来源是既有同步日志，不表示本工具重新验证了那次移植。只有后续完整同步被正式接纳后，才与新日志一起更新 manifest。目标必须等于基线或是其后代；非祖先目标拒绝按普通增量处理。
+`--base <旧官方SHA>` 可以代替 `--manifest`；`--subdir` 默认 `llama.cpp`。manifest 的基线来源是既有同步日志，不表示本工具重新验证了那次移植。完整同步验证与接纳完成后，在最终同步提交中与日志一起更新 manifest。目标必须等于基线或是其后代；非祖先目标拒绝按普通增量处理。
 
 运行目录必须是两个源码仓库之外的新目录。plan 不创建候选，不受源码工作区已修改、暂存或未跟踪文件影响。全部已提交文件均纳入，包括 `models/` 源码和被 `.gitignore` 匹配但已经跟踪的文件；本入口不隐式按名字过滤生成物。如果提交中含有不应跟踪的产物，应单独审核处理。
 

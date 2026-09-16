@@ -5,6 +5,17 @@
 # so they do not pull in tests/get-model.cpp.
 
 # === REEX BEGIN: thin-hook and LUT tests ===
+add_executable(test-reex-gdn-norm src/test-reex-gdn-norm.cpp)
+target_link_libraries(test-reex-gdn-norm PRIVATE ggml)
+target_include_directories(test-reex-gdn-norm PRIVATE
+  ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
+if (GGML_USE_REEX)
+  target_compile_definitions(test-reex-gdn-norm PRIVATE GGML_USE_REEX)
+endif()
+add_test(NAME test-reex-gdn-norm COMMAND test-reex-gdn-norm CPU)
+# CUDA is explicitly requested by the sync validation on a GPU-equipped host:
+# test-reex-gdn-norm CUDA0
+
 llama_build_and_test(src/test-reex-custom-switch.cpp)
 llama_build_and_test(src/test-reex-fattn-policy.cpp)
 
