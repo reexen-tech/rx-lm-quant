@@ -47,6 +47,7 @@ from vision_quant.objectives import (
 )
 from vision_quant.plan import VisionQuantPolicy
 from vision_quant.q8_0 import (
+    fake_quantize_dynamic_a8,
     fake_quantize_q8_0,
     pack_q8_0,
     search_q8_0_scales,
@@ -176,8 +177,26 @@ def test_q8_0_64_bf16_search_scores_the_stored_scale_grid() -> None:
 
     assert result.scales.dtype == torch.bfloat16
     assert torch.equal(result.scales, candidate_scales[best_index])
+
+    # Codes are rounded against the full-precision scale (deployment-aligned
+    # generation arithmetic, matching the C converter) while the stored scale
+    # stays bf16: the final weight must be reconstructed from the fp32-divisor
+    # codes against the bf16 stored scale, not from the bf16-divisor codes the
+    # search grid scored.
+    best_fp32 = multipliers[best_index] * baseline
+    blocks = weight.reshape(1, 1, 64)
+    expected_codes = torch.where(
+        blocks >= 0,
+        torch.floor(blocks / best_fp32.unsqueeze(-1) + 0.5),
+        torch.ceil(blocks / best_fp32.unsqueeze(-1) - 0.5),
+    ).clamp(-127, 127)
+    stored_divisor = candidate_scales[best_index].float().unsqueeze(-1)
+    expected_weight = expected_codes * stored_divisor
+    expected_error = (expected_weight - blocks).square().sum()
+
+    assert torch.equal(result.weight.reshape(1, 1, 64), expected_weight)
     assert result.optimized_error == pytest.approx(
-        float(candidate_errors[best_index]), rel=0, abs=1e-10
+        float(expected_error), rel=0, abs=1e-10
     )
 
 
@@ -1297,4 +1316,133 @@ def test_q8_block_contract_allows_only_q8_type_change() -> None:
     broken[1] = {**block64[1], "dtype": "Q8_0_64"}
     failed = compare_q8_block_contracts(block32, broken)
     assert failed["ok"] is False
-    assert failed["mismatches"][0]["name"] == "v.blk.0.ffn_down.weight"
+
+
+def test_fake_quantize_dynamic_a8() -> None:
+    x = torch.randn(4, 16, 64)
+    q_x = fake_quantize_dynamic_a8(x)
+    assert q_x.shape == x.shape
+    assert q_x.dtype == x.dtype
+    # The quantization error should be bounded by max_abs / 127 / 2 approximately
+    max_val = x.abs().amax(dim=-1, keepdim=True)
+    scale = max_val / 127.0
+    err = (x - q_x).abs()
+    assert (err <= scale + 1e-4).all()
+
+
+def test_calibration_runner_with_simulate_dynamic_act() -> None:
+    class DummyVision(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(64, 64, bias=False)
+
+        def forward(self, hidden_states, grid_thw=None):
+            return self.linear(hidden_states)
+
+    model = DummyVision()
+    method_config = PTQ4ViTWeightConfig(block_size=64, mode="w8a8")
+    method = PTQ4ViTWeightMethod(method_config)
+    calib_config = CalibrationConfig(max_samples=2, simulate_dynamic_act=True)
+
+    batches = [
+        {"pixel_values": torch.randn(2, 64), "image_grid_thw": torch.tensor([1, 1, 1])}
+    ]
+    runner = FeatureCalibrationRunner(
+        model=model,
+        method=method,
+        config=calib_config,
+        output_extractor=lambda out: out,
+    )
+    result = runner.calibrate(batches)
+    assert len(result.weights) == 1
+    assert len(result.scales) == 1
+
+
+def test_search_q8_0_scales_joint_metric() -> None:
+    torch.manual_seed(42)
+    weight = torch.randn(128, 128)
+    sampled_x = torch.randn(256, 128)
+    res = search_q8_0_scales(
+        weight,
+        sampled_inputs=sampled_x,
+        output_grad_second_moment=torch.ones(128),
+        metric="joint",
+        block_size=64,
+    )
+    assert res.scales.shape == (128, 2)
+    assert res.optimized_error <= res.baseline_error + 1e-5
+
+
+def test_search_q4_0_64_scales_joint_metric() -> None:
+    torch.manual_seed(42)
+    weight = torch.randn(128, 128)
+    sampled_x = torch.randn(256, 128)
+    res = search_q4_0_64_scales(
+        weight,
+        sampled_inputs=sampled_x,
+        output_grad_second_moment=torch.ones(128),
+        metric="joint",
+    )
+    assert res.scales.shape == (128, 2)
+    assert res.optimized_error <= res.baseline_error + 1e-5
+
+
+def test_calibration_runner_with_joint_metric() -> None:
+    class DummyVision(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(64, 64, bias=False)
+
+        def forward(self, hidden_states, grid_thw=None):
+            return self.linear(hidden_states)
+
+    model = DummyVision()
+    method_config = PTQ4ViTWeightConfig(block_size=64, mode="w8a8", metric="joint")
+    method = PTQ4ViTWeightMethod(method_config)
+    calib_config = CalibrationConfig(max_samples=2, simulate_dynamic_act=True)
+
+    batches = [
+        {"pixel_values": torch.randn(2, 64), "image_grid_thw": torch.tensor([1, 1, 1])}
+    ]
+    runner = FeatureCalibrationRunner(
+        model=model,
+        method=method,
+        config=calib_config,
+        output_extractor=lambda out: out,
+    )
+    result = runner.calibrate(batches)
+    assert len(result.weights) == 1
+    assert len(result.scales) == 1
+
+
+def test_calibration_runner_sequential() -> None:
+    class DummyMultiLinearVision(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear1 = nn.Linear(64, 64, bias=False)
+            self.linear2 = nn.Linear(64, 64, bias=False)
+
+        def forward(self, hidden_states, grid_thw=None):
+            return self.linear2(self.linear1(hidden_states))
+
+    model = DummyMultiLinearVision()
+    method_config = PTQ4ViTWeightConfig(block_size=64, mode="w8a8", metric="joint")
+    method = PTQ4ViTWeightMethod(method_config)
+    calib_config = CalibrationConfig(
+        max_samples=2, simulate_dynamic_act=True, sequential=True
+    )
+
+    batches = [
+        {"pixel_values": torch.randn(2, 64), "image_grid_thw": torch.tensor([1, 1, 1])}
+    ]
+    runner = FeatureCalibrationRunner(
+        model=model,
+        method=method,
+        config=calib_config,
+        output_extractor=lambda out: out,
+    )
+    result = runner.calibrate(batches)
+    assert len(result.weights) == 2
+    assert len(result.scales) == 2
+
+

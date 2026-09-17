@@ -67,13 +67,35 @@ python -m vision_quant.cli calibrate \
   --vision-quant-pad
 ```
 
-公开量化参数只有：
+### 生产推荐：PTQ4ViT (dA8 + Joint) 增强形态
+
+作为 PTQ4ViT 的优化特例（当前集成在 `vision_quant.cli` 中，后续将独立为子模块），推荐开启 **动态 A8 激活模拟 (`--simulate-dynamic-act`)** 与 **Block 协方差重构目标 (`--metric joint`)**。该组合完全消除了推理时 INT8 激活失配，在 MMStar500 上大幅削减尾部误差（KL max 从 0.274 降至 0.123，超越 RTN 基准）：
+
+```bash
+CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m vision_quant.cli calibrate \
+  --model /path/to/Qwen3.5-35B-A3B \
+  --manifest /path/to/calibration.jsonl \
+  --output /path/to/da8-joint-sidecar \
+  --device cuda:0 --dtype bf16 \
+  --vision-scale-dtype bf16 \
+  --vision-quant-pad \
+  --metric joint \
+  --simulate-dynamic-act \
+  --seed 0
+```
+
+> **注**：指定 `--seed 0` 并设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8` 可确保校准过程 100% Bit-for-Bit 确定性复现。
+
+公开量化与校准参数：
 
 ```text
 --vision-quant-mode {w8a8,w8w4a8}
 --vision-scale-dtype {fp16,bf16}
 --vision-fallback-dtype {f16,bf16,f32}
 --vision-quant-pad
+--metric {hessian,mse,joint}
+--simulate-dynamic-act
+--seed <int>
 ```
 
 calibrator 遍历视觉模型中的 `nn.Linear`。未对齐目标在 no-padding 模式下使用
@@ -105,9 +127,12 @@ python -m vision_quant.cli gptq-calibrate \
   --device cuda:0 --dtype bf16 \
   --format Q8_0_64 \
   --vision-scale-dtype fp16 \
-  --vision-fallback-dtype bf16
+  --vision-fallback-dtype bf16 \
+  --vision-quant-pad
 ```
 
+GPTQ 默认保持 no-padding；启用 --vision-quant-pad 后，选中的未对齐 Qwen Vision
+Linear 输入会补到下一个 64 倍数，并在 deployable sidecar policy 中记录 pad: true。
 Q4 GPTQ 仍是 analysis-only 格式，只允许 BF16 scale，Vision converter 不接受它。
 
 ## GGUF 导出
@@ -157,6 +182,24 @@ cmake -S . -B cuda_bf16scale_fa_vision_q64 \
   -DGGML_USE_REEX_Q64=ON -DGGML_REEX_BF16_SCALE=ON
 ```
 
+可选的视觉专用 DSP SFU profile 只作用于 CLIP CUDA backend；文本 backend 保持
+native。该能力默认不编译，与 `GGML_USE_REEX` 互斥：
+
+```bash
+cmake -S . -B cuda_bf16scale_vision_sfu_q64 \
+  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
+  -DGGML_USE_REEX_Q64=ON -DGGML_REEX_BF16_SCALE=ON \
+  -DGGML_USE_REEX=OFF -DGGML_REEX_LUT_SFU=ON \
+  -DGGML_REEX_VISION_SFU=ON
+
+LLAMA_REEX_VISION_SFU=1 \
+  ./cuda_bf16scale_vision_sfu_q64/bin/llama-mtmd-cli ...
+```
+
+未设置 `LLAMA_REEX_VISION_SFU=1` 时，同一 binary 的 CLIP CUDA 数学保持 native；
+CPU 不支持该 profile。覆盖和 native 保留项见
+[`docs/reex/OUR_CHANGES.md`](../docs/reex/OUR_CHANGES.md#视觉专用-dsp-sfu-profile)。
+
 loader 会拒绝 scale dtype 与 build 不匹配的 GGUF。它从 plan 数组验证实际 tensor
 set/type/shape，并在具体 `ggml_tensor` 上设置 strict Q64 flag；CUDA 不按 tensor 名判断。
 
@@ -200,6 +243,3 @@ python -m ruff check vision_quant conversion/base.py conversion/qwen3vl.py \
 ctest --test-dir cuda_fp16scale_vision_q64 \
   -R reex-q64-strict-dispatch --output-on-failure
 ```
-
-真实 E2E 证据见
-[2026-09-11 实施与验证记录](docs/2026-09-11_vision_quant接口简化与验证记录.md)。

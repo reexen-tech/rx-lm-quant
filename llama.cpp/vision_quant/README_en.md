@@ -89,8 +89,14 @@ python -m vision_quant.cli gptq-calibrate \
   --output /path/to/new-gptq-sidecar \
   --device cuda:0 --dtype bf16 --format Q8_0_64 \
   --vision-scale-dtype fp16 \
-  --vision-fallback-dtype bf16
+  --vision-fallback-dtype bf16 \
+  --vision-quant-pad
 ```
+
+GPTQ uses no padding by default. With --vision-quant-pad, selected unaligned
+Qwen Vision Linear inputs are padded to the next 64-wide block, and deployable
+sidecars record pad: true in their policy. Q4 GPTQ remains analysis-only and is
+not accepted by the Vision GGUF adapter.
 
 ## Export
 
@@ -151,7 +157,3 @@ python -m pytest -q \
 python -m ruff check vision_quant conversion/base.py conversion/qwen3vl.py \
   convert_hf_to_gguf.py
 ```
-
-See the
-[2026-09-11 implementation record](docs/2026-09-11_vision_quant接口简化与验证记录.md)
-for real GGUF and GPU evidence.
