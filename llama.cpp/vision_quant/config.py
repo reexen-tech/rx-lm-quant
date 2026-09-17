@@ -10,7 +10,7 @@ from typing import Any, Literal
 class PTQ4ViTWeightConfig:
     """PTQSL search settings for deployment-compatible vision weights."""
 
-    metric: Literal["hessian", "mse"] = "hessian"
+    metric: Literal["hessian", "mse", "joint"] = "hessian"
     eq_alpha: float = 0.01
     eq_beta: float = 1.2
     eq_n: int = 100
@@ -48,6 +48,7 @@ class CalibrationConfig:
 
     max_samples: int = 32
     max_tokens_per_module: int = 131_072
+    sampled_tokens_for_search: int = 2048
     cosine_weight: float = 1.0
     relative_mse_weight: float = 1.0
     seed: int = 0

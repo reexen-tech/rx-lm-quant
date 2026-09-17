@@ -141,6 +141,7 @@ def search_q8_0_scales(
     input_second_moment: torch.Tensor | None = None,
     output_grad_second_moment: torch.Tensor | None = None,
     weight_hessian: torch.Tensor | None = None,
+    sampled_inputs: torch.Tensor | None = None,
     metric: str = "hessian",
     eq_alpha: float = 0.01,
     eq_beta: float = 1.2,
@@ -153,13 +154,15 @@ def search_q8_0_scales(
     """Search independent clipping scales for each deployable Q8 block.
 
     ``hessian`` uses a diagonal Gauss-Newton proxy,
-    ``E[x²] * E[(dL/dy)²] * (w_q - w)²``.  ``mse`` uses uniform weights.
+    ``E[x²] * E[(dL/dy)²] * (w_q - w)²``. ``joint`` uses block-wise covariance
+    ``(w_q - w) @ (X_b^T X_b / T) @ (w_q - w)^T * E[(dL/dy)²]``.
+    ``mse`` uses uniform weights.
     """
 
     if weight.ndim != 2:
         raise ValueError(f"Q8 linear search expects a matrix, got {tuple(weight.shape)}")
     _require_q8_shape(weight, block_size)
-    if metric not in {"hessian", "mse"}:
+    if metric not in {"hessian", "mse", "joint"}:
         raise ValueError(f"unsupported Q8 search metric: {metric}")
     if eq_alpha <= 0 or eq_beta < eq_alpha or eq_n < 1:
         raise ValueError("invalid PTQSL candidate range")
@@ -172,7 +175,15 @@ def search_q8_0_scales(
     reference = weight.detach().float().reshape(rows, n_blocks, block_size)
     baseline_scales = reference.abs().amax(dim=-1) / Q8_0_QMAX
 
-    if metric == "hessian":
+    block_covariance: torch.Tensor | None = None
+    if metric == "joint" and sampled_inputs is not None:
+        flat_x = sampled_inputs.detach().float().reshape(-1, columns).to(weight.device)
+        t_tokens = flat_x.shape[0]
+        if t_tokens > 0:
+            x_blocks = flat_x.reshape(t_tokens, n_blocks, block_size)
+            block_covariance = torch.einsum("tbi,tbj->bij", x_blocks, x_blocks) / max(t_tokens, 1)
+
+    if metric == "hessian" or (metric == "joint" and block_covariance is None):
         if input_second_moment is None:
             raise ValueError("hessian search requires input_second_moment")
         if input_second_moment.numel() != columns:
@@ -243,6 +254,11 @@ def search_q8_0_scales(
         base_chunk = baseline_scales[row_start:row_stop]
         score_chunk = best_scores[row_start:row_stop]
         scale_chunk = best_scales[row_start:row_stop]
+        grad_chunk = (
+            output_weight[row_start:row_stop].reshape(1, -1, 1)
+            if block_covariance is not None
+            else None
+        )
 
         for candidate_start in range(0, multipliers.numel(), candidate_chunk_size):
             candidate_stop = min(
@@ -267,11 +283,16 @@ def search_q8_0_scales(
             dequantized = (
                 codes * candidate_scales.to(stored_scale_dtype).float()[..., None]
             )
-            scores = _weighted_error(
-                reference_chunk.unsqueeze(0),
-                dequantized,
-                weight_chunk.unsqueeze(0),
-            )
+            if block_covariance is not None and grad_chunk is not None:
+                diff = dequantized - reference_chunk.unsqueeze(0)
+                diff_cov = torch.einsum("crbi,bij->crbj", diff, block_covariance)
+                scores = (diff_cov * diff).sum(dim=-1) * grad_chunk
+            else:
+                scores = _weighted_error(
+                    reference_chunk.unsqueeze(0),
+                    dequantized,
+                    weight_chunk.unsqueeze(0),
+                )
             local_scores, local_indices = scores.min(dim=0)
             improved = local_scores < score_chunk
             selected = torch.gather(

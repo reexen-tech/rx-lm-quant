@@ -159,6 +159,7 @@ class PTQ4ViTWeightMethod:
         input_second_moment: torch.Tensor,
         output_grad_second_moment: torch.Tensor | None,
         weight_hessian: torch.Tensor | None = None,
+        sampled_inputs: torch.Tensor | None = None,
     ) -> tuple[Q8SearchResult, dict[str, Any]]:
         weight_name = f"{name}.weight"
         decision = self._classify(weight_name, module.weight)
@@ -175,6 +176,11 @@ class PTQ4ViTWeightMethod:
                 weight_hessian,
                 (0, weight.shape[-1] - weight_hessian.shape[-1]),
             )
+        if sampled_inputs is not None and weight.shape[-1] != sampled_inputs.shape[-1]:
+            sampled_inputs = torch.nn.functional.pad(
+                sampled_inputs,
+                (0, weight.shape[-1] - sampled_inputs.shape[-1]),
+            )
         search = (
             search_q4_0_64_scales
             if decision.target_dtype == "Q4_0_64"
@@ -185,6 +191,7 @@ class PTQ4ViTWeightMethod:
             input_second_moment=input_second_moment,
             output_grad_second_moment=output_grad_second_moment,
             weight_hessian=weight_hessian,
+            sampled_inputs=sampled_inputs,
             **{
                 key: value
                 for key, value in self.config.to_dict().items()

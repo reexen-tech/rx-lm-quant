@@ -214,6 +214,8 @@ class FeatureCalibrationRunner:
         hessian_sum = torch.zeros((module.out_features, input_dim), dtype=torch.float32, device=device)
         token_count = 0
         captured_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
+        sampled_inputs_list: list[torch.Tensor] = []
+        sampled_tokens = 0
 
         def capture_output(
             _module: nn.Module,
@@ -288,6 +290,13 @@ class FeatureCalibrationRunner:
                         flat_grad.square().transpose(0, 1)
                         @ flat_input.square()
                     )
+                    if (
+                        self.method.config.metric == "joint"
+                        and sampled_tokens < getattr(self.config, "sampled_tokens_for_search", 2048)
+                    ):
+                        needed = getattr(self.config, "sampled_tokens_for_search", 2048) - sampled_tokens
+                        sampled_inputs_list.append(flat_input[:needed].detach().cpu())
+                        sampled_tokens += min(flat_input.shape[0], needed)
                     token_count += count
         finally:
             forward_hook.remove()
@@ -298,10 +307,16 @@ class FeatureCalibrationRunner:
 
         if token_count == 0:
             raise RuntimeError("calibration hooks did not observe inputs and gradients")
+        sampled_inputs_tensor = (
+            torch.cat(sampled_inputs_list, dim=0).to(device)
+            if sampled_inputs_list
+            else None
+        )
         return (
             (input_sum / token_count).float(),
             (grad_sum / token_count).float(),
             hessian_sum / token_count,
+            sampled_inputs_tensor,
         )
 
     @torch.no_grad()
@@ -346,7 +361,7 @@ class FeatureCalibrationRunner:
         tensor_stats: list[dict[str, Any]] = []
         for index, (name, module) in enumerate(targets.items(), start=1):
             print(f"calibrating {index}/{len(targets)} {name}", flush=True)
-            input_moment, grad_moment, weight_hessian = self._collect_moments(
+            input_moment, grad_moment, weight_hessian, sampled_inputs = self._collect_moments(
                 name, module, materialized, teachers
             )
             result, stats = self.method.quantize(
@@ -355,6 +370,7 @@ class FeatureCalibrationRunner:
                 input_second_moment=input_moment,
                 output_grad_second_moment=grad_moment,
                 weight_hessian=weight_hessian,
+                sampled_inputs=sampled_inputs,
             )
             source_name = f"{self.source_prefix}{name}.weight"
             quantized_weights[source_name] = result.weight.detach().cpu()

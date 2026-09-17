@@ -1355,3 +1355,61 @@ def test_calibration_runner_with_simulate_dynamic_act() -> None:
         output_extractor=lambda out: out,
     )
     result = runner.calibrate(batches)
+    assert len(result.weights) == 1
+    assert len(result.scales) == 1
+
+
+def test_search_q8_0_scales_joint_metric() -> None:
+    torch.manual_seed(42)
+    weight = torch.randn(128, 128)
+    sampled_x = torch.randn(256, 128)
+    res = search_q8_0_scales(
+        weight,
+        sampled_inputs=sampled_x,
+        output_grad_second_moment=torch.ones(128),
+        metric="joint",
+        block_size=64,
+    )
+    assert res.scales.shape == (128, 2)
+    assert res.optimized_error <= res.baseline_error + 1e-5
+
+
+def test_search_q4_0_64_scales_joint_metric() -> None:
+    torch.manual_seed(42)
+    weight = torch.randn(128, 128)
+    sampled_x = torch.randn(256, 128)
+    res = search_q4_0_64_scales(
+        weight,
+        sampled_inputs=sampled_x,
+        output_grad_second_moment=torch.ones(128),
+        metric="joint",
+    )
+    assert res.scales.shape == (128, 2)
+    assert res.optimized_error <= res.baseline_error + 1e-5
+
+
+def test_calibration_runner_with_joint_metric() -> None:
+    class DummyVision(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(64, 64, bias=False)
+
+        def forward(self, hidden_states, grid_thw=None):
+            return self.linear(hidden_states)
+
+    model = DummyVision()
+    method_config = PTQ4ViTWeightConfig(block_size=64, mode="w8a8", metric="joint")
+    method = PTQ4ViTWeightMethod(method_config)
+    calib_config = CalibrationConfig(max_samples=2, simulate_dynamic_act=True)
+
+    batches = [
+        {"pixel_values": torch.randn(2, 64), "image_grid_thw": torch.tensor([1, 1, 1])}
+    ]
+    runner = FeatureCalibrationRunner(
+        model=model,
+        method=method,
+        config=calib_config,
+        output_extractor=lambda out: out,
+    )
+    result = runner.calibrate(batches)
+    assert len(result.weights) == 1
