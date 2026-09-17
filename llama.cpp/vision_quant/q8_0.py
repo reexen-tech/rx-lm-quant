@@ -268,8 +268,14 @@ def search_q8_0_scales(
         scale_dtype=scale_dtype,
     ).reshape_as(reference)
     stored_best_scales = best_scales.to(stored_scale_dtype)
+    # Codes are rounded against the full-precision scale so the generation
+    # arithmetic matches the C converter path (roundf(w * (1/d_fp32)));
+    # rounding against the stored-dtype-cast divisor instead measurably
+    # hurts end-to-end tail KL under bf16 scales (armF3 0.295 vs armF4p 0.156
+    # on MMStar500).  The stored scale itself stays bf16 per the deployment
+    # contract; only the intermediate division keeps full precision.
     optimized_weight = fake_quantize_q8_0(
-        weight.float(), stored_best_scales, block_size=block_size,
+        weight.float(), best_scales, block_size=block_size,
         scale_dtype=scale_dtype,
     )
     optimized_blocks = optimized_weight.float().reshape_as(reference)

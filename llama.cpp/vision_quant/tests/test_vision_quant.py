@@ -176,8 +176,26 @@ def test_q8_0_64_bf16_search_scores_the_stored_scale_grid() -> None:
 
     assert result.scales.dtype == torch.bfloat16
     assert torch.equal(result.scales, candidate_scales[best_index])
+
+    # Codes are rounded against the full-precision scale (deployment-aligned
+    # generation arithmetic, matching the C converter) while the stored scale
+    # stays bf16: the final weight must be reconstructed from the fp32-divisor
+    # codes against the bf16 stored scale, not from the bf16-divisor codes the
+    # search grid scored.
+    best_fp32 = multipliers[best_index] * baseline
+    blocks = weight.reshape(1, 1, 64)
+    expected_codes = torch.where(
+        blocks >= 0,
+        torch.floor(blocks / best_fp32.unsqueeze(-1) + 0.5),
+        torch.ceil(blocks / best_fp32.unsqueeze(-1) - 0.5),
+    ).clamp(-127, 127)
+    stored_divisor = candidate_scales[best_index].float().unsqueeze(-1)
+    expected_weight = expected_codes * stored_divisor
+    expected_error = (expected_weight - blocks).square().sum()
+
+    assert torch.equal(result.weight.reshape(1, 1, 64), expected_weight)
     assert result.optimized_error == pytest.approx(
-        float(candidate_errors[best_index]), rel=0, abs=1e-10
+        float(expected_error), rel=0, abs=1e-10
     )
 
 
