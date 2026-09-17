@@ -101,18 +101,25 @@ Y = XW^\mathsf{T} + b
 - <code>merger.linear_fc1</code>
 - <code>merger.linear_fc2</code>
 
-真实 Qwen3.5 Vision 拓扑中共有：
+真实 Qwen3.5 Vision 拓扑在默认 no-padding 下共有：
 
 \[
 27\times 3 + 2 = 83
 \]
 
-个目标权重，并划分为 28 个顺序校准组：
+个目标权重，并划分为 28 个顺序校准组。启用 <code>--vision-quant-pad</code> 后，Qwen 命名且
+输入宽度未对齐的 Linear（例如 <code>blocks.*.mlp.linear_fc2.weight</code> 的 \(K=4304\)）
+也进入目标集合，存储输入宽度补到下一个 64 倍数；可部署的 Q8 plan sidecar 的
+<code>logical_shape</code> 仍记录原始形状，<code>stored_shape</code> 记录补齐后的形状。
 
 - 27 个 Transformer block；
 - 1 个 merger。
 
-<code>blocks.*.mlp.linear_fc2.weight</code> 的输入宽度 \(K=4304\)，不能被 64 整除，因此不进入当前 Q64 GPTQ 目标集合。Bias、Norm、patch embedding、position embedding 和其他非白名单张量也不由 GPTQ 处理。
+默认 no-padding 时，<code>blocks.*.mlp.linear_fc2.weight</code> 的输入宽度
+\(K=4304\) 不能被 64 整除，因此不进入 Q64 GPTQ 目标集合；启用
+<code>--vision-quant-pad</code> 后该类 Qwen 命名 Linear 会以补齐后的物理宽度进入
+目标集合。Bias、Norm、patch embedding、position embedding 和其他非白名单张量仍不由
+GPTQ 处理。
 
 ## 4. Vision 校准数据
 
@@ -565,7 +572,8 @@ CUDA_VISIBLE_DEVICES=2 python -m vision_quant.cli gptq-calibrate \
   --max-tokens-per-image 4096 \
   --lazy-block-size 128 \
   --damp-percent 0.01 \
-  --hessian-input a8
+  --hessian-input a8 \
+  --vision-quant-pad
 ~~~
 
 Q8 使用相同流程，只需改成：
@@ -587,6 +595,7 @@ Q8 使用相同流程，只需改成：
 | <code>--damp-percent</code> | 0.01 | Hessian 平均对角值的 damping 比例 |
 | <code>--lazy-block-size</code> | 128 | GPTQ 列更新块大小，必须是 64 的倍数 |
 | <code>--no-normalize-per-image</code> | false | 开启后取消按图等权，改为 token 多的图片权重更大 |
+| <code>--vision-quant-pad</code> | false | 将选中的未对齐 Qwen Linear 输入补到 64 倍数；仅可部署 Q8 plan sidecar 在 policy 中记录 |
 | <code>--dtype</code> | bf16 | Vision PyTorch 前向 dtype |
 
 ## 14. 如何判断一次校准是否正常
@@ -639,7 +648,8 @@ Q8 使用相同流程，只需改成：
 
 ## 15. 当前限制
 
-1. 只支持输入宽度能被 64 整除的 <code>nn.Linear</code>。
+1. 默认只处理输入宽度能被 64 整除的 <code>nn.Linear</code>；使用
+   <code>--vision-quant-pad</code> 可处理选中的未对齐 Qwen Linear。
 2. 使用完整 \(K\times K\) Hessian；显存和 Cholesky 时间随 \(K^2\)、\(K^3\) 增长。
 3. 没有 act-order、GPTQ column permutation 或 true-sequential layer 模式。
 4. 同一个 Transformer block 内的目标 Linear 同时采集，只有 block 之间是 sequential。
