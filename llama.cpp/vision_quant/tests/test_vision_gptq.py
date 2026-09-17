@@ -82,6 +82,37 @@ class _TinyVision(nn.Module):
         return SimpleNamespace(pooler_output=self.merger(value).squeeze(0))
 
 
+class _TinyUnalignedBlock(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.mlp = nn.Module()
+        self.mlp.linear_fc2 = nn.Linear(67, 3, bias=False)
+
+    def forward(self, value: torch.Tensor) -> torch.Tensor:
+        padding = torch.zeros(
+            *value.shape[:-1], 3, dtype=value.dtype, device=value.device
+        )
+        return self.mlp.linear_fc2(torch.cat((value, padding), dim=-1))
+
+
+class _TinyUnalignedVision(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocks = nn.ModuleList([_TinyUnalignedBlock()])
+
+    def forward(
+        self,
+        *,
+        hidden_states: torch.Tensor,
+        grid_thw: torch.Tensor,
+    ) -> SimpleNamespace:
+        del grid_thw
+        value = hidden_states
+        for block in self.blocks:
+            value = block(value)
+        return SimpleNamespace(pooler_output=value)
+
+
 def _batches() -> list[dict[str, torch.Tensor]]:
     generator = torch.Generator().manual_seed(7)
     return [
@@ -103,6 +134,85 @@ def test_gptq_target_method_does_not_pad_unaligned_linear() -> None:
 
     assert runner.target_method.config.pad is False
     assert "blocks.0.mlp.linear_fc2" not in runner.target_method.target_modules(model)
+
+
+def test_gptq_pad_quantizes_unaligned_target_and_restores_model(
+    tmp_path: Path,
+) -> None:
+    torch.manual_seed(23)
+    model = _TinyUnalignedVision().eval()
+    module = model.blocks[0].mlp.linear_fc2
+    original_parameter = module.weight
+    original_weight = module.weight.detach().clone()
+    config = VisionGPTQConfig(
+        lazy_block_size=64,
+        max_tokens_per_image=8,
+        hessian_input="bf16",
+        pad=True,
+    )
+
+    result = VisionGPTQRunner(model, config).calibrate(_batches())
+
+    source_name = "model.visual.blocks.0.mlp.linear_fc2.weight"
+    assert set(result.weights) == {source_name}
+    assert result.weights[source_name].shape == (3, 128)
+    assert result.scales[source_name].shape == (3, 2)
+    assert result.tensor_stats[0]["shape"] == [3, 67]
+    assert result.tensor_stats[0]["method"] == "gptq"
+    assert module.weight is original_parameter
+    assert module.weight.shape == (3, 67)
+    assert module.in_features == 67
+    assert torch.equal(module.weight, original_weight)
+
+    source = tmp_path / "model"
+    source.mkdir()
+    (source / "config.json").write_text("{}", encoding="utf-8")
+    manifest = write_vision_sidecar(
+        tmp_path / "sidecar",
+        weights=result.weights,
+        scales=result.scales,
+        source_signature=build_source_signature(source),
+        quantization_config={
+            "method": config.to_dict(),
+            "vision_policy": {
+                "mode": "w8a8",
+                "scale_dtype": config.scale_dtype,
+                "fallback_dtype": config.fallback_dtype,
+                "pad": config.pad,
+                "weight_quantization": "gptq",
+                "block_size": 64,
+            },
+        },
+        calibration_samples=[],
+        tensor_stats=result.tensor_stats,
+        skipped_tensors=result.skipped_tensors,
+        feature_metrics=asdict(result.feature_metrics),
+        format=FORMAT_VISION_QUANT_PLAN,
+        tensor_formats=result.formats,
+    )
+    loaded = load_vision_sidecar(manifest)
+    assert loaded.manifest["vision_policy"]["pad"] is True
+    plan_entry = loaded.manifest["source_tensor_plan"][source_name]
+    assert plan_entry["logical_shape"] == [3, 67]
+    assert plan_entry["stored_shape"] == [3, 128]
+
+
+def test_gptq_parser_accepts_padding_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vision_quant.cli import build_parser
+
+    args = build_parser().parse_args(
+        [
+            "gptq-calibrate",
+            "--model",
+            "model",
+            "--manifest",
+            "manifest",
+            "--output",
+            "output",
+            "--vision-quant-pad",
+        ]
+    )
+    assert args.vision_quant_pad is True
 
 
 def test_analysis_q4_gptq_rejects_fp16_scales() -> None:

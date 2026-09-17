@@ -24,7 +24,11 @@ from .calibration import (
     move_batch,
 )
 from .config import PTQ4ViTWeightConfig
-from .methods.ptq4vit import PTQ4ViTWeightMethod, classify_qwen_weight
+from .methods.ptq4vit import (
+    PTQ4ViTWeightMethod,
+    classify_qwen_weight,
+    pad_vision_linear_weight,
+)
 from .objectives import FeatureReconstructionObjective
 
 
@@ -40,6 +44,7 @@ class VisionGPTQConfig:
     normalize_per_image: bool = True
     scale_dtype: str = "fp16"
     fallback_dtype: str = "bf16"
+    pad: bool = False
 
     def __post_init__(self) -> None:
         if self.format_name not in {"Q4_0_64", "Q8_0_64"}:
@@ -96,7 +101,7 @@ class VisionGPTQRunner:
                 block_size=64,
                 scale_dtype=self.config.scale_dtype,
                 fallback_dtype=self.config.fallback_dtype,
-                pad=False,
+                pad=self.config.pad,
             )
         )
         self.block_format = format_for_name(
@@ -189,6 +194,7 @@ class VisionGPTQRunner:
                 tensor,
                 block_size=64,
                 fallback_dtype=self.config.fallback_dtype,
+                pad=self.config.pad,
             )
             if name.endswith(("weight", "bias")) and not decision.quantize:
                 skipped.append(
@@ -221,6 +227,72 @@ class VisionGPTQRunner:
             for group_name, entries in grouped.items()
         ]
 
+    def _temporarily_pad_targets(
+        self, targets: dict[str, nn.Linear]
+    ) -> tuple[dict[str, tuple[nn.Parameter, int]], list[Any]]:
+        """Install padded weights and input hooks for unaligned GPTQ targets."""
+        originals: dict[str, tuple[nn.Parameter, int]] = {}
+        hooks: list[Any] = []
+        if not self.config.pad:
+            return originals, hooks
+        try:
+            for name, module in targets.items():
+                width = module.in_features
+                if width % self.block_format.group_size == 0:
+                    continue
+                original_parameter = module.weight
+                padded_weight = pad_vision_linear_weight(
+                    original_parameter,
+                    block_size=self.block_format.group_size,
+                )
+                originals[name] = (original_parameter, width)
+                module.weight = nn.Parameter(
+                    padded_weight, requires_grad=original_parameter.requires_grad
+                )
+                module.in_features = padded_weight.shape[-1]
+                padding = padded_weight.shape[-1] - width
+
+                def pad_input(
+                    _module: nn.Module,
+                    inputs: tuple[torch.Tensor, ...],
+                    *,
+                    target_name: str = name,
+                    original_width: int = width,
+                    padded_width: int = padded_weight.shape[-1],
+                    pad_width: int = padding,
+                ) -> tuple[torch.Tensor, ...]:
+                    if not inputs or not isinstance(inputs[0], torch.Tensor):
+                        raise TypeError(
+                            f"{target_name} did not receive a tensor input"
+                        )
+                    value = inputs[0]
+                    if value.shape[-1] == original_width:
+                        value = torch.nn.functional.pad(value, (0, pad_width))
+                    elif value.shape[-1] != padded_width:
+                        raise ValueError(
+                            f"{target_name} received input width {value.shape[-1]}, "
+                            f"expected {original_width} or {padded_width}"
+                        )
+                    return (value, *inputs[1:])
+
+                hooks.append(module.register_forward_pre_hook(pad_input))
+        except Exception:
+            for hook in hooks:
+                hook.remove()
+            self._restore_padded_targets(targets, originals)
+            raise
+        return originals, hooks
+
+    @staticmethod
+    def _restore_padded_targets(
+        targets: dict[str, nn.Linear],
+        originals: dict[str, tuple[nn.Parameter, int]],
+    ) -> None:
+        for name, (parameter, in_features) in originals.items():
+            module = targets[name]
+            module.weight = parameter
+            module.in_features = in_features
+
     def calibrate(
         self, batches: Iterable[dict[str, torch.Tensor]]
     ) -> CalibrationResult:
@@ -236,12 +308,18 @@ class VisionGPTQRunner:
             name: module.weight.detach().clone()
             for name, module in targets.items()
         }
+        logical_shapes = {
+            name: list(module.weight.shape) for name, module in targets.items()
+        }
         quantized_weights: dict[str, torch.Tensor] = {}
         scales: dict[str, torch.Tensor] = {}
         tensor_stats: list[dict[str, Any]] = []
         device = self._device()
+        padded_originals: dict[str, tuple[nn.Parameter, int]] = {}
+        padding_hooks: list[Any] = []
 
         try:
+            padded_originals, padding_hooks = self._temporarily_pad_targets(targets)
             groups = self._target_groups(targets)
             for group_index, (group_name, owner, entries) in enumerate(
                 groups, start=1
@@ -319,9 +397,10 @@ class VisionGPTQRunner:
                     source_name = f"{self.source_prefix}{name}.weight"
                     decision = classify_qwen_weight(
                         f"{name}.weight",
-                        module.weight,
+                        originals[name],
                         block_size=64,
                         fallback_dtype=self.config.fallback_dtype,
+                        pad=self.config.pad,
                     )
                     quantized_weights[source_name] = result.dequant.detach().cpu()
                     scales[source_name] = result.scales.detach().cpu()
@@ -332,7 +411,7 @@ class VisionGPTQRunner:
                             "name": name,
                             "group": group_name,
                             "source_name": source_name,
-                            "shape": list(module.weight.shape),
+                            "shape": logical_shapes[name],
                             "target_dtype": self.config.format_name,
                             "role": decision.role,
                             "method": result.method,
@@ -353,9 +432,13 @@ class VisionGPTQRunner:
 
             objective_metrics = self._evaluate(materialized, teachers)
         finally:
+            for hook in padding_hooks:
+                hook.remove()
+            self._restore_padded_targets(targets, padded_originals)
             with torch.no_grad():
                 for name, original in originals.items():
-                    targets[name].weight.copy_(original)
+                    if name not in padded_originals:
+                        targets[name].weight.copy_(original)
 
         return CalibrationResult(
             weights=quantized_weights,

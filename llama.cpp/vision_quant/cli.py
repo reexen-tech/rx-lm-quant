@@ -58,7 +58,23 @@ def _calibrated_sidecar_format(config: PTQ4ViTWeightConfig) -> str:
     return FORMAT_VISION_QUANT_PLAN
 
 
+def _seed_everything(seed: int) -> None:
+    import os
+    import random
+    import numpy as np
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    try:
+        torch.use_deterministic_algorithms(True)
+    except Exception:
+        pass
+
+
 def _calibrate(args: argparse.Namespace) -> None:
+    _seed_everything(args.seed)
     policy = VisionQuantPolicy(
         mode=args.vision_quant_mode,
         scale_dtype=args.vision_scale_dtype,
@@ -72,6 +88,7 @@ def _calibrate(args: argparse.Namespace) -> None:
         cosine_weight=args.cosine_weight,
         relative_mse_weight=args.relative_mse_weight,
         seed=args.seed,
+        simulate_dynamic_act=getattr(args, "simulate_dynamic_act", False),
     )
     method_config = PTQ4ViTWeightConfig(
         metric=args.metric,
@@ -168,6 +185,7 @@ def _gptq_calibrate(args: argparse.Namespace) -> None:
         normalize_per_image=not args.no_normalize_per_image,
         scale_dtype=args.vision_scale_dtype,
         fallback_dtype=args.vision_fallback_dtype,
+        pad=args.vision_quant_pad,
     )
     result = VisionGPTQRunner(model, config).calibrate(batches)
     metrics = asdict(result.objective_metrics)
@@ -176,7 +194,7 @@ def _gptq_calibrate(args: argparse.Namespace) -> None:
         mode="w8a8",
         scale_dtype=config.scale_dtype,
         fallback_dtype=config.fallback_dtype,
-        pad=False,
+        pad=config.pad,
         weight_quantization="gptq",
     )
     sidecar_output_format = (
@@ -351,7 +369,15 @@ def build_parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--dtype", type=_dtype, default=torch.bfloat16)
     calibrate.add_argument("--max-samples", type=int, default=32)
     calibrate.add_argument("--max-tokens", type=int, default=131_072)
-    calibrate.add_argument("--metric", choices=["hessian", "mse"], default="hessian")
+    calibrate.add_argument(
+        "--metric", choices=["hessian", "mse", "joint"], default="hessian"
+    )
+    calibrate.add_argument(
+        "--simulate-dynamic-act",
+        action="store_true",
+        default=False,
+        help="simulate dynamic INT8 activation quantization during calibration",
+    )
     calibrate.add_argument("--eq-alpha", type=float, default=0.01)
     calibrate.add_argument("--eq-beta", type=float, default=1.2)
     calibrate.add_argument("--eq-n", type=int, default=100)
@@ -411,6 +437,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--vision-fallback-dtype",
         choices=["f16", "bf16", "f32"],
         default="bf16",
+    )
+    gptq.add_argument(
+        "--vision-quant-pad",
+        action="store_true",
+        help="pad unaligned GPTQ Linear inputs to the Q64 block size",
     )
     gptq.add_argument("--max-tokens-per-image", type=int, default=4096)
     gptq.add_argument("--lazy-block-size", type=int, default=128)
