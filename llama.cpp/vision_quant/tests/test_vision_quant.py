@@ -47,6 +47,7 @@ from vision_quant.objectives import (
 )
 from vision_quant.plan import VisionQuantPolicy
 from vision_quant.q8_0 import (
+    fake_quantize_dynamic_a8,
     fake_quantize_q8_0,
     pack_q8_0,
     search_q8_0_scales,
@@ -1316,3 +1317,41 @@ def test_q8_block_contract_allows_only_q8_type_change() -> None:
     failed = compare_q8_block_contracts(block32, broken)
     assert failed["ok"] is False
     assert failed["mismatches"][0]["name"] == "v.blk.0.ffn_down.weight"
+
+
+def test_fake_quantize_dynamic_a8() -> None:
+    x = torch.randn(4, 16, 64)
+    q_x = fake_quantize_dynamic_a8(x)
+    assert q_x.shape == x.shape
+    assert q_x.dtype == x.dtype
+    # The quantization error should be bounded by max_abs / 127 / 2 approximately
+    max_val = x.abs().amax(dim=-1, keepdim=True)
+    scale = max_val / 127.0
+    err = (x - q_x).abs()
+    assert (err <= scale + 1e-4).all()
+
+
+def test_calibration_runner_with_simulate_dynamic_act() -> None:
+    class DummyVision(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(64, 64, bias=False)
+
+        def forward(self, hidden_states, grid_thw=None):
+            return self.linear(hidden_states)
+
+    model = DummyVision()
+    method_config = PTQ4ViTWeightConfig(block_size=64, mode="w8a8")
+    method = PTQ4ViTWeightMethod(method_config)
+    calib_config = CalibrationConfig(max_samples=2, simulate_dynamic_act=True)
+
+    batches = [
+        {"pixel_values": torch.randn(2, 64), "image_grid_thw": torch.tensor([1, 1, 1])}
+    ]
+    runner = FeatureCalibrationRunner(
+        model=model,
+        method=method,
+        config=calib_config,
+        output_extractor=lambda out: out,
+    )
+    result = runner.calibrate(batches)

@@ -21,6 +21,7 @@ from .objectives import (
     FeatureMetrics,
     FeatureReconstructionObjective,
 )
+from .q8_0 import fake_quantize_dynamic_a8
 
 
 def _as_token_matrix(value: torch.Tensor) -> torch.Tensor:
@@ -220,9 +221,26 @@ class FeatureCalibrationRunner:
             output: torch.Tensor,
         ) -> None:
             output.retain_grad()
-            captured_pairs.append((inputs[0].detach(), output))
+            in_tensor = inputs[0].detach()
+            if self.config.simulate_dynamic_act:
+                in_tensor = fake_quantize_dynamic_a8(
+                    in_tensor, scale_dtype=self.method.config.scale_dtype
+                )
+            captured_pairs.append((in_tensor, output))
+
+        def pre_hook(
+            _module: nn.Module,
+            inputs: tuple[torch.Tensor, ...],
+        ) -> tuple[torch.Tensor, ...] | None:
+            if self.config.simulate_dynamic_act and len(inputs) > 0 and isinstance(inputs[0], torch.Tensor):
+                quant_in = fake_quantize_dynamic_a8(
+                    inputs[0], scale_dtype=self.method.config.scale_dtype
+                )
+                return (quant_in,) + inputs[1:]
+            return None
 
         forward_hook = module.register_forward_hook(capture_output)
+        pre_forward_hook = module.register_forward_pre_hook(pre_hook)
         original_weight = module.weight.detach().clone()
         search_weight = self.method._deployment_weight(weight_name, original_weight)
         format_name = self.method._classify(weight_name, original_weight).target_dtype
@@ -273,6 +291,7 @@ class FeatureCalibrationRunner:
                     token_count += count
         finally:
             forward_hook.remove()
+            pre_forward_hook.remove()
             with torch.no_grad():
                 module.weight.copy_(original_weight)
             self.model.zero_grad(set_to_none=True)

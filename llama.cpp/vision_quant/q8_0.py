@@ -76,6 +76,28 @@ def fake_quantize_q8_0(
     return dequantized
 
 
+def fake_quantize_dynamic_a8(
+    value: torch.Tensor,
+    *,
+    dim: int = -1,
+    scale_dtype: ScaleDType = "fp16",
+) -> torch.Tensor:
+    """Dynamically fake-quantize activations to INT8 along the given dimension (per-token)."""
+
+    original_dtype = value.dtype
+    val_float = value.float()
+    abs_max = val_float.abs().amax(dim=dim, keepdim=True)
+    raw_scale = abs_max / Q8_0_QMAX
+    stored_scale = raw_scale.to(resolve_scale_dtype(scale_dtype)).float()
+    safe_scale = torch.where(
+        stored_scale == 0, torch.ones_like(stored_scale), stored_scale
+    )
+    codes = _round_away_from_zero(val_float / safe_scale).clamp(-128, 127)
+    codes = torch.where(stored_scale == 0, torch.zeros_like(codes), codes)
+    dequantized = codes * stored_scale
+    return dequantized.to(original_dtype)
+
+
 def pack_q8_0(
     value: torch.Tensor,
     scales: torch.Tensor | None = None,
