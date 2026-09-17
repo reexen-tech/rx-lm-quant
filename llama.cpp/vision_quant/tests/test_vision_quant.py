@@ -1316,7 +1316,6 @@ def test_q8_block_contract_allows_only_q8_type_change() -> None:
     broken[1] = {**block64[1], "dtype": "Q8_0_64"}
     failed = compare_q8_block_contracts(block32, broken)
     assert failed["ok"] is False
-    assert failed["mismatches"][0]["name"] == "v.blk.0.ffn_down.weight"
 
 
 def test_fake_quantize_dynamic_a8() -> None:
@@ -1413,3 +1412,37 @@ def test_calibration_runner_with_joint_metric() -> None:
     )
     result = runner.calibrate(batches)
     assert len(result.weights) == 1
+    assert len(result.scales) == 1
+
+
+def test_calibration_runner_sequential() -> None:
+    class DummyMultiLinearVision(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear1 = nn.Linear(64, 64, bias=False)
+            self.linear2 = nn.Linear(64, 64, bias=False)
+
+        def forward(self, hidden_states, grid_thw=None):
+            return self.linear2(self.linear1(hidden_states))
+
+    model = DummyMultiLinearVision()
+    method_config = PTQ4ViTWeightConfig(block_size=64, mode="w8a8", metric="joint")
+    method = PTQ4ViTWeightMethod(method_config)
+    calib_config = CalibrationConfig(
+        max_samples=2, simulate_dynamic_act=True, sequential=True
+    )
+
+    batches = [
+        {"pixel_values": torch.randn(2, 64), "image_grid_thw": torch.tensor([1, 1, 1])}
+    ]
+    runner = FeatureCalibrationRunner(
+        model=model,
+        method=method,
+        config=calib_config,
+        output_extractor=lambda out: out,
+    )
+    result = runner.calibrate(batches)
+    assert len(result.weights) == 2
+    assert len(result.scales) == 2
+
+

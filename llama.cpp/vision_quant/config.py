@@ -54,6 +54,7 @@ class CalibrationConfig:
     seed: int = 0
     simulate_dynamic_act: bool = False
     use_sage_attn: bool = False
+    sequential: bool = False
 
     def __post_init__(self) -> None:
         if self.max_samples < 1 or self.max_tokens_per_module < 1:

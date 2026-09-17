@@ -359,35 +359,43 @@ class FeatureCalibrationRunner:
         scales: dict[str, torch.Tensor] = {}
         formats: dict[str, str] = {}
         tensor_stats: list[dict[str, Any]] = []
-        for index, (name, module) in enumerate(targets.items(), start=1):
-            print(f"calibrating {index}/{len(targets)} {name}", flush=True)
-            input_moment, grad_moment, weight_hessian, sampled_inputs = self._collect_moments(
-                name, module, materialized, teachers
-            )
-            result, stats = self.method.quantize(
-                name,
-                module,
-                input_second_moment=input_moment,
-                output_grad_second_moment=grad_moment,
-                weight_hessian=weight_hessian,
-                sampled_inputs=sampled_inputs,
-            )
-            source_name = f"{self.source_prefix}{name}.weight"
-            quantized_weights[source_name] = result.weight.detach().cpu()
-            scales[source_name] = result.scales.detach().cpu()
-            formats[source_name] = stats["target_dtype"]
-            tensor_stats.append({**stats, "source_name": source_name})
-            print(
-                f"  weighted_error_ratio={stats['error_ratio']:.6f}",
-                flush=True,
-            )
-
-        originals: dict[str, torch.Tensor] = {}
+        originals: dict[str, torch.Tensor] = {
+            name: module.weight.detach().clone()
+            for name, module in targets.items()
+        }
         try:
+            for index, (name, module) in enumerate(targets.items(), start=1):
+                print(f"calibrating {index}/{len(targets)} {name}", flush=True)
+                input_moment, grad_moment, weight_hessian, sampled_inputs = self._collect_moments(
+                    name, module, materialized, teachers
+                )
+                result, stats = self.method.quantize(
+                    name,
+                    module,
+                    input_second_moment=input_moment,
+                    output_grad_second_moment=grad_moment,
+                    weight_hessian=weight_hessian,
+                    sampled_inputs=sampled_inputs,
+                )
+                source_name = f"{self.source_prefix}{name}.weight"
+                quantized_weights[source_name] = result.weight.detach().cpu()
+                scales[source_name] = result.scales.detach().cpu()
+                formats[source_name] = stats["target_dtype"]
+                tensor_stats.append({**stats, "source_name": source_name})
+                print(
+                    f"  weighted_error_ratio={stats['error_ratio']:.6f}",
+                    flush=True,
+                )
+                if getattr(self.config, "sequential", False):
+                    with torch.no_grad():
+                        quantized_slice = result.weight
+                        if quantized_slice.shape[-1] != module.in_features:
+                            quantized_slice = quantized_slice[..., : module.in_features]
+                        module.weight.copy_(quantized_slice.to(module.weight))
+
             with torch.no_grad():
                 for name, module in targets.items():
                     source_name = f"{self.source_prefix}{name}.weight"
-                    originals[name] = module.weight.detach().clone()
                     quantized = quantized_weights[source_name]
                     if quantized.shape[-1] != module.in_features:
                         quantized = quantized[..., : module.in_features]
