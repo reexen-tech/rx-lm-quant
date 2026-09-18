@@ -880,19 +880,47 @@ __global__ void reex_sage_zero_pv_dst_kernel(
     *reinterpret_cast<float *>(out) = 0.0f;
 }
 
-// 2D tile over (Q, K). Pack P once per tile, then sweep DV. Partial O uses atomicAdd.
+// Left-fold K-tile partials in ks=0..n_ksplit-1 order. add_to_dst continues a previous wave.
+__global__ void reex_sage_pv_reduce_ktile_kernel(
+        const float * part_o, float * dst_data,
+        const int DV, const int NQ, const int n_head, const int n_batch, const int n_ksplit, const int add_to_dst,
+        const size_t dst_nb0, const size_t dst_nb1, const size_t dst_nb2, const size_t dst_nb3) {
+    const int c = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+    const int q_idx = int(blockIdx.y);
+    const int hb = int(blockIdx.z);
+    const int head = hb % n_head;
+    const int batch = hb / n_head;
+    if (c >= DV || q_idx >= NQ) {
+        return;
+    }
+    char * out = reinterpret_cast<char *>(dst_data) + batch * dst_nb3 + head * dst_nb2 + q_idx * dst_nb1 + c * dst_nb0;
+    float * dst = reinterpret_cast<float *>(out);
+    float acc = add_to_dst ? *dst : 0.0f;
+    const size_t inner = (size_t(batch) * n_head + head) * NQ + q_idx;
+    const size_t plane = size_t(n_batch) * n_head * NQ * DV;
+    for (int ks = 0; ks < n_ksplit; ++ks) {
+        acc += part_o[size_t(ks) * plane + inner * DV + c];
+    }
+    *dst = acc;
+}
+
+// 2D tile over (Q, K). Pack P once per tile, then sweep DV.
+// Each block writes one K-tile partial. Cross-tile FP32 reduction is ordered
+// (part_o + left-fold, or a single writer) so atomicAdd order cannot change bits.
 __global__ void reex_sage_full_pv_tc64_ktile_kernel(
         const char * p_data, const int8_t * v8_all,
         const float * v_scale_all,
         float * dst_data,
+        float * part_o,
         const int DV, const int NK, const int NQ, const int GQA, const int n_head, const int n_kv_head,
-        const int n_v_blocks, const int cap_nk, const int p_block,
+        const int n_batch, const int n_v_blocks, const int cap_nk, const int p_block,
+        const int ks_off, const int accum_dst,
         const size_t p_nb0, const size_t p_nb1, const size_t p_nb2, const size_t p_nb3,
         const size_t dst_nb0, const size_t dst_nb1, const size_t dst_nb2, const size_t dst_nb3) {
     const int tid = int(threadIdx.x);
     const int warp = tid >> 5;
     const int q0 = int(blockIdx.x) * REEX_SAGE_TC_BM;
-    const int t0_blk = int(blockIdx.y) * REEX_SAGE_TC_BN;
+    const int t0_blk = (ks_off + int(blockIdx.y)) * REEX_SAGE_TC_BN;
     const int head = int(blockIdx.z) % n_head;
     const int batch = int(blockIdx.z) / n_head;
     if (q0 >= NQ || t0_blk >= NK) {
@@ -1026,9 +1054,18 @@ __global__ void reex_sage_full_pv_tc64_ktile_kernel(
             const int q_idx = q0 + qi;
             const int c = c0 + ci;
             if (q_idx < NQ && c < DV) {
-                float * out = reinterpret_cast<float *>(
-                    reinterpret_cast<char *>(dst_data) + batch * dst_nb3 + head * dst_nb2 + q_idx * dst_nb1 + c * dst_nb0);
-                atomicAdd(out, fout[qi][ci]);
+                if (part_o != nullptr) {
+                    part_o[(((size_t(blockIdx.y) * n_batch + batch) * n_head + head) * NQ + q_idx) * DV + c] =
+                        fout[qi][ci];
+                } else {
+                    float * out = reinterpret_cast<float *>(
+                        reinterpret_cast<char *>(dst_data) + batch * dst_nb3 + head * dst_nb2 + q_idx * dst_nb1 + c * dst_nb0);
+                    if (accum_dst) {
+                        *out += fout[qi][ci];
+                    } else {
+                        *out = fout[qi][ci];
+                    }
+                }
             }
         }
         __syncthreads();
@@ -1293,6 +1330,74 @@ static bool reex_sage_full_pv_ok(const ggml_tensor * v, const ggml_tensor * p, c
         nk <= REEX_SAGE_MAX_K && dv <= REEX_SAGE_MAX_D;
 }
 
+// Bound part_o workspace so long prefill does not allocate NK/64 full output planes.
+static int reex_sage_pv_ktile_wave_ks(
+        const int n_ksplit, const int n_batch, const int n_head, const int NQ, const int DV) {
+    const size_t plane = size_t(n_batch) * size_t(n_head) * size_t(NQ) * size_t(DV);
+    if (n_ksplit <= 1 || plane == 0) {
+        return 1;
+    }
+    constexpr size_t k_max_bytes = 256ull << 20;
+    const size_t max_ks = k_max_bytes / (plane * sizeof(float));
+    if (max_ks == 0) {
+        return 1;
+    }
+    return max_ks < size_t(n_ksplit) ? int(max_ks) : n_ksplit;
+}
+
+static void reex_sage_launch_pv_ktile(
+        ggml_backend_cuda_context & ctx,
+        const ggml_tensor * p,
+        const int8_t * v8_ptr,
+        const float * vsc_ptr,
+        ggml_tensor * dst,
+        const int DV, const int NK, const int NQ, const int gqa,
+        const int n_head, const int n_kv_head, const int n_batch,
+        const int n_blocks, const int cap_nk, const int p_block) {
+    const int n_ksplit = (NK + REEX_SAGE_TC_BN - 1) / REEX_SAGE_TC_BN;
+    const unsigned grid_x = (unsigned) ((NQ + REEX_SAGE_TC_BM - 1) / REEX_SAGE_TC_BM);
+    const unsigned grid_z = (unsigned) (n_head * n_batch);
+    const dim3 reduce_grid((unsigned) ((DV + 255) / 256), (unsigned) NQ, grid_z);
+
+    const auto launch_ktile = [&](float * part_o, unsigned grid_y, int ks_off, int accum_dst) {
+        reex_sage_full_pv_tc64_ktile_kernel<<<dim3(grid_x, grid_y, grid_z), REEX_SAGE_TC_THREADS, 0, ctx.stream()>>>(
+            (const char *) p->data, v8_ptr, vsc_ptr,
+            (float *) dst->data, part_o,
+            DV, NK, NQ, gqa, n_head, n_kv_head, n_batch,
+            n_blocks, cap_nk, p_block, ks_off, accum_dst,
+            p->nb[0], p->nb[1], p->nb[2], p->nb[3],
+            dst->nb[0], dst->nb[1], dst->nb[2], dst->nb[3]);
+    };
+
+    if (n_ksplit <= 1) {
+        launch_ktile(nullptr, 1, 0, 0);
+        return;
+    }
+
+    const int wave_ks = reex_sage_pv_ktile_wave_ks(n_ksplit, n_batch, n_head, NQ, DV);
+    if (wave_ks <= 1) {
+        reex_sage_zero_pv_dst_kernel<<<reduce_grid, 256, 0, ctx.stream()>>>(
+            (float *) dst->data, DV, NQ, n_head,
+            dst->nb[0], dst->nb[1], dst->nb[2], dst->nb[3]);
+        for (int ks = 0; ks < n_ksplit; ++ks) {
+            launch_ktile(nullptr, 1, ks, 1);
+        }
+        return;
+    }
+
+    const size_t plane = size_t(n_batch) * n_head * NQ * DV;
+    ggml_cuda_pool_alloc<float> part_alloc(ctx.pool(), size_t(wave_ks) * plane);
+    float * part_o = part_alloc.get();
+    for (int ks0 = 0; ks0 < n_ksplit; ks0 += wave_ks) {
+        const int this_ks = n_ksplit - ks0 < wave_ks ? n_ksplit - ks0 : wave_ks;
+        launch_ktile(part_o, (unsigned) this_ks, ks0, 0);
+        reex_sage_pv_reduce_ktile_kernel<<<reduce_grid, 256, 0, ctx.stream()>>>(
+            part_o, (float *) dst->data,
+            DV, NQ, n_head, n_batch, this_ks, ks0 > 0 ? 1 : 0,
+            dst->nb[0], dst->nb[1], dst->nb[2], dst->nb[3]);
+    }
+}
+
 } // namespace
 
 bool reex_sage_try_full_mm(
@@ -1511,21 +1616,10 @@ bool reex_sage_try_full_mm(
 
             if (NQ >= REEX_SAGE_TC_BM && NK >= REEX_SAGE_TC_BN && DV >= REEX_SAGE_TC_BN) {
                 reex_sage_ev ev(ctx.stream());
-                reex_sage_zero_pv_dst_kernel<<<
-                    dim3((unsigned) ((DV + 255) / 256), (unsigned) NQ, (unsigned) (n_head * n_batch)),
-                    256, 0, ctx.stream()>>>(
-                    (float *) dst->data, DV, NQ, n_head,
-                    dst->nb[0], dst->nb[1], dst->nb[2], dst->nb[3]);
-                const dim3 grid(
-                    (unsigned) ((NQ + REEX_SAGE_TC_BM - 1) / REEX_SAGE_TC_BM),
-                    (unsigned) ((NK + REEX_SAGE_TC_BN - 1) / REEX_SAGE_TC_BN),
-                    (unsigned) (n_head * n_batch));
-                reex_sage_full_pv_tc64_ktile_kernel<<<grid, REEX_SAGE_TC_THREADS, 0, ctx.stream()>>>(
-                    (const char *) src1->data, v8_ptr, vsc_ptr,
-                    (float *) dst->data, DV, NK, NQ, gqa, n_head, n_kv_head,
-                    n_blocks, cap_nk, p_block,
-                    src1->nb[0], src1->nb[1], src1->nb[2], src1->nb[3],
-                    dst->nb[0], dst->nb[1], dst->nb[2], dst->nb[3]);
+                reex_sage_launch_pv_ktile(
+                    ctx, src1, v8_ptr, vsc_ptr, dst,
+                    DV, NK, NQ, gqa, n_head, n_kv_head, n_batch,
+                    n_blocks, cap_nk, p_block);
                 g_reex_sage_time.pv_ms += ev.stop();
                 g_reex_sage_time.pv_n += 1;
             } else if (NQ >= REEX_SAGE_TC_BM && DV >= REEX_SAGE_TC_BN) {
