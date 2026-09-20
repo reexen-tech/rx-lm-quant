@@ -25,7 +25,8 @@ padding. Block size is fixed, not a CLI option. There is no
 - Non-target tensors use `--vision-fallback-dtype`.
 - Shared sidecar, converter, and runtime code contain no Qwen layer count, tensor
   name, or fixed shape. Converter adapters exist for Qwen3VL and YoutuVL; the
-  calibration loader currently supports Qwen3VL only.
+  calibration loader instantiates the Qwen3.5 dense or MoE vision tower from the
+  checkpoint `model_type` / `architectures`.
 
 ## Calibration
 

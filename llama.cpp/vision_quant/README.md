@@ -20,7 +20,8 @@ block size 固定，不是 CLI 参数。没有 `--vision-compute-dtype`。
   MatMul 激活由 mtmd 根据 GGUF plan 局部补零。
 - 非目标 tensor 按 `--vision-fallback-dtype` 保存。
 - 共享 sidecar、converter 和 runtime 不识别 Qwen 层数、tensor 名或固定 shape；
-  当前 converter 有 Qwen3VL/YoutuVL adapter，calibration loader 目前只实现 Qwen3VL。
+  当前 converter 有 Qwen3VL/YoutuVL adapter；calibration loader 按 checkpoint 的
+  `model_type` / `architectures` 实例化 Qwen3.5 dense 或 MoE 视觉塔。
 
 ## Calibration Manifest
 

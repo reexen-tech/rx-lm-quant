@@ -1446,3 +1446,78 @@ def test_calibration_runner_sequential() -> None:
     assert len(result.scales) == 2
 
 
+def _fake_vision_modules():
+    class DenseVision:
+        pass
+
+    class MoeVision:
+        pass
+
+    dense = DenseVision
+    moe = MoeVision
+
+    def fake_import(name: str):
+        if name.endswith("modeling_qwen3_5_moe"):
+            return SimpleNamespace(Qwen3_5MoeVisionModel=moe)
+        if name.endswith("modeling_qwen3_5"):
+            return SimpleNamespace(Qwen3_5VisionModel=dense)
+        raise ImportError(name)
+
+    return dense, moe, fake_import
+
+
+def test_vision_model_class_selects_dense_for_qwen3_5(monkeypatch) -> None:
+    from vision_quant.qwen3vl import _vision_model_class
+
+    dense, _, fake_import = _fake_vision_modules()
+    monkeypatch.setattr("vision_quant.qwen3vl.importlib.import_module", fake_import)
+    selected = _vision_model_class(
+        SimpleNamespace(
+            model_type="qwen3_5",
+            architectures=["Qwen3_5ForConditionalGeneration"],
+        )
+    )
+    assert selected is dense
+
+
+def test_vision_model_class_selects_moe_for_qwen3_5_moe(monkeypatch) -> None:
+    from vision_quant.qwen3vl import _vision_model_class
+
+    _, moe, fake_import = _fake_vision_modules()
+    monkeypatch.setattr("vision_quant.qwen3vl.importlib.import_module", fake_import)
+    selected = _vision_model_class(
+        SimpleNamespace(
+            model_type="qwen3_5_moe",
+            architectures=["Qwen3_5MoeForConditionalGeneration"],
+        )
+    )
+    assert selected is moe
+
+
+def test_vision_model_class_selects_moe_from_architecture_when_model_type_missing(
+    monkeypatch,
+) -> None:
+    from vision_quant.qwen3vl import _vision_model_class
+
+    _, moe, fake_import = _fake_vision_modules()
+    monkeypatch.setattr("vision_quant.qwen3vl.importlib.import_module", fake_import)
+    selected = _vision_model_class(
+        SimpleNamespace(
+            model_type="",
+            architectures=["Qwen3_5MoeForConditionalGeneration"],
+        )
+    )
+    assert selected is moe
+
+
+def test_vision_model_class_missing_dense_class_raises(monkeypatch) -> None:
+    from vision_quant.qwen3vl import _vision_model_class
+
+    monkeypatch.setattr(
+        "vision_quant.qwen3vl.importlib.import_module",
+        lambda name: SimpleNamespace(),
+    )
+    with pytest.raises(RuntimeError, match="Qwen3_5VisionModel"):
+        _vision_model_class(SimpleNamespace(model_type="qwen3_5", architectures=[]))
+
+

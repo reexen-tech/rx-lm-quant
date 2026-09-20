@@ -15,15 +15,25 @@ from .calibration import CalibrationRecord
 VISION_PREFIXES = ("model.visual.", "visual.")
 
 
-def _vision_model_class():
-    module = importlib.import_module(
-        "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe"
-    )
+def _vision_model_class(outer_config: Any):
+    model_type = str(getattr(outer_config, "model_type", "") or "")
+    architectures = [
+        str(name)
+        for name in (getattr(outer_config, "architectures", None) or [])
+    ]
+    is_moe = model_type == "qwen3_5_moe" or any("Moe" in name for name in architectures)
+    if is_moe:
+        module_name = "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe"
+        class_name = "Qwen3_5MoeVisionModel"
+    else:
+        module_name = "transformers.models.qwen3_5.modeling_qwen3_5"
+        class_name = "Qwen3_5VisionModel"
+    module = importlib.import_module(module_name)
     try:
-        return module.Qwen3_5MoeVisionModel
+        return getattr(module, class_name)
     except AttributeError as error:
         raise RuntimeError(
-            "installed transformers does not expose Qwen3_5MoeVisionModel"
+            f"installed transformers does not expose {class_name}"
         ) from error
 
 
@@ -98,7 +108,7 @@ def load_qwen35_vision_model(
     vision_config = getattr(outer_config, "vision_config", None)
     if vision_config is None:
         raise ValueError(f"model has no vision_config: {root}")
-    model = _vision_model_class()(vision_config)
+    model = _vision_model_class(outer_config)(vision_config)
     state = load_vision_state_dict(root)
     missing, unexpected = model.load_state_dict(state, strict=False)
     missing = [
