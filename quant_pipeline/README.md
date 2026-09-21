@@ -18,5 +18,6 @@ python -m quant_pipeline examples/config/llm_quant.json
 ```
 
 配置字段见 [examples/config/README.md](../examples/config/README.md)。
+量化方法支持 RTN、GPTQ、AWQ、SmoothQuant 和安全的 SpinQuant R1+GPTQ preset。
 
 二进制查找顺序：`$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` → `llama.cpp/build_cuda|build_cpu`。

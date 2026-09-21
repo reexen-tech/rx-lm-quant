@@ -58,6 +58,11 @@ REQUIRED_BIN=(
     llama-perplexity
     reex-hw-convert
     convert_hf_to_gguf.py
+    export_awq_hf.py
+    export_gptq_hf.py
+    export_smoothquant_hf.py
+    export_spinquant_hf.py
+    validate_gptq_gguf.py
 )
 
 NATIVE_TARGETS=(
@@ -132,6 +137,13 @@ cp -a "${native_libraries[@]}" "${LIB}/"
 # llama.cpp's CMake install only owns compiled targets. Assemble the Python
 # converter beside its import packages so it remains self-contained at runtime.
 install -m 0755 "${LLAMA}/convert_hf_to_gguf.py" "${BIN}/convert_hf_to_gguf.py"
+install -m 0755 "${LLAMA}/export_awq_hf.py" "${BIN}/export_awq_hf.py"
+install -m 0755 "${LLAMA}/export_gptq_hf.py" "${BIN}/export_gptq_hf.py"
+install -m 0755 \
+    "${LLAMA}/llm_quant/smoothquant/scripts/export_smoothquant_hf.py" \
+    "${BIN}/export_smoothquant_hf.py"
+install -m 0755 "${LLAMA}/export_spinquant_hf.py" "${BIN}/export_spinquant_hf.py"
+install -m 0755 "${LLAMA}/validate_gptq_gguf.py" "${BIN}/validate_gptq_gguf.py"
 for directory in "${REQUIRED_PYTHON_DIRS[@]}"; do
     if [[ ! -d "${LLAMA}/${directory}" ]]; then
         log "ERROR: missing Python converter directory: ${LLAMA}/${directory}"
@@ -186,7 +198,15 @@ for name in llama-quantize llama-imatrix llama-perplexity reex-hw-convert; do
 done
 
 if [[ "${RX_LM_QUANT_VERIFY_CONVERTER:-0}" == "1" ]]; then
-    "${RX_LM_QUANT_PYTHON:-python3}" "${BIN}/convert_hf_to_gguf.py" --help >/dev/null
+    for tool in \
+        convert_hf_to_gguf.py \
+        export_awq_hf.py \
+        export_gptq_hf.py \
+        export_smoothquant_hf.py \
+        export_spinquant_hf.py \
+        validate_gptq_gguf.py; do
+        "${RX_LM_QUANT_PYTHON:-python3}" "${BIN}/${tool}" --help >/dev/null
+    done
 fi
 
 mkdir -p "${OUT_DIR}"

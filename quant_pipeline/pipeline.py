@@ -19,6 +19,7 @@ fingerprints of the inputs, so reproducibility is auditable byte by byte.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import hashlib
 import json
@@ -50,6 +51,13 @@ from .schema import (
     load_config,
     quantized_path,
     resolve_config,
+)
+from .methods import (
+    MethodPlan,
+    build_gptq_validation_command,
+    build_packed_conversion_command,
+    plan_quantization_method,
+    prepared_output_ready,
 )
 
 
@@ -118,6 +126,9 @@ class LLMQuantPipeline:
         self.config: Dict[str, Any] = resolve_config(config)
         self.output_dir: Path = Path(self.config["experiment"]["output_dir"]).resolve()
         self.cache = PipelineCache(self.config, version=__version__, force=force)
+        self.method_plan: MethodPlan = plan_quantization_method(
+            self.config, force=force
+        )
         self.results: List[StageResult] = []
         self.manifest: Dict[str, Any] = {}
         self._cache_metadata: Dict[str, Dict[str, Any]] = {}
@@ -143,9 +154,20 @@ class LLMQuantPipeline:
         self._started_at = datetime.datetime.now().isoformat(timespec="seconds")
         t0 = time.time()
 
-        self._run_hf_convert()
-        self._run_imatrix()
-        self._run_quantize()
+        if self.method_plan.finalizer == "rtn":
+            self._run_method_preprocess()
+            self._activate_prepared_hf()
+            self._run_hf_convert()
+            self._run_imatrix()
+            self._run_quantize()
+        else:
+            self._run_method_preprocess()
+            self._run_stage(
+                "imatrix",
+                None,
+                skip_reason=f"not used by {self.method_plan.method}",
+            )
+            self._run_packed_quantization()
         self._run_hw_export()
         self._run_perplexity()
 
@@ -164,14 +186,34 @@ class LLMQuantPipeline:
     def plan(self) -> Dict[str, List[str]]:
         """Return the exact CLI commands this run would execute. Side-effect free."""
         plan: Dict[str, List[str]] = {}
-        hf = self._build_hf_convert_cmd()
+        if self.method_plan.preprocessing is not None:
+            plan[self.method_plan.preprocessing.name] = (
+                self.method_plan.preprocessing.command
+            )
+        if self.method_plan.finalizer == "packed_converter":
+            plan["quantize"] = build_packed_conversion_command(
+                self.config, self.method_plan
+            )
+            plan["validate"] = build_gptq_validation_command(
+                self.config, self.method_plan
+            )
+            ppl = build_perplexity_cmd(self.config)
+            if ppl is not None:
+                plan["perplexity"] = ppl
+            return plan
+        plan_config = self.config
+        if self.method_plan.prepared_hf is not None:
+            plan_config = copy.deepcopy(self.config)
+            plan_config["model"]["hf_path"] = str(self.method_plan.prepared_hf)
+            plan_config["model"]["gguf_path"] = None
+        hf = self._build_hf_convert_cmd(plan_config)
         if hf is not None:
             plan["hf_convert"] = hf
-        imat = build_imatrix_cmd(self.config)
+        imat = build_imatrix_cmd(plan_config)
         if imat is not None:
             plan["imatrix"] = imat
-        plan["quantize"] = build_quantize_cmd(self.config)
-        hw = build_hw_export_cmd(self.config)
+        plan["quantize"] = build_quantize_cmd(plan_config)
+        hw = build_hw_export_cmd(plan_config)
         if hw is not None:
             plan["hw_export"] = hw
         ppl = build_perplexity_cmd(self.config)
@@ -255,6 +297,11 @@ class LLMQuantPipeline:
                     cfg["evaluation"]["perplexity"].get("dataset_file")
                 ),
                 "reuse_imatrix": _safe_hash(cfg["calibration"].get("reuse_imatrix")),
+                "method_calibration": _safe_hash(
+                    cfg["quantization"].get("method_config", {})
+                    .get("calibration", {})
+                    .get("dataset")
+                ),
             },
             "binaries": {
                 "llama_quantize": _safe_hash(shutil.which(b["llama_quantize"]) or b["llama_quantize"]),
@@ -379,16 +426,64 @@ class LLMQuantPipeline:
 
     # --- stage runners ------------------------------------------------
 
-    def _build_hf_convert_cmd(self) -> Optional[List[str]]:
-        model = self.config["model"]
+    def _run_method_preprocess(self) -> None:
+        stage = self.method_plan.preprocessing
+        if stage is None:
+            return
+        decision = self.cache.lookup("preprocess", stage.artifact)
+        if decision.hit and prepared_output_ready(self.config, self.method_plan):
+            self._reuse_cached_stage(stage.name, stage.artifact, decision)
+            return
+        if decision.hit:
+            decision = CacheDecision(
+                False,
+                "prepared output is incomplete",
+                decision.sidecar,
+            )
+        self._log_cache_miss(stage.name, decision)
+        self._run_stage(stage.name, stage.command)
+        if not prepared_output_ready(self.config, self.method_plan):
+            raise RuntimeError(
+                f"{self.method_plan.method} did not produce a complete staging directory"
+            )
+        self._record_cached_artifact("preprocess", stage.artifact)
+
+    def _activate_prepared_hf(self) -> None:
+        if self.method_plan.prepared_hf is None:
+            return
+        self.config["model"]["hf_path"] = str(self.method_plan.prepared_hf)
+        self.config["model"]["gguf_path"] = None
+
+    def _run_packed_quantization(self) -> None:
+        out_gguf = quantized_path(self.config)
+        decision = self.cache.lookup("quantize", out_gguf)
+        if decision.hit:
+            self._reuse_cached_stage("quantize", out_gguf, decision)
+            return
+        self._log_cache_miss("quantize", decision)
+        command = build_packed_conversion_command(self.config, self.method_plan)
+        self._run_stage("quantize", command)
+        if not out_gguf.is_file():
+            raise RuntimeError(f"packed conversion did not produce: {out_gguf}")
+        self._run_stage(
+            "gptq_validate",
+            build_gptq_validation_command(self.config, self.method_plan),
+        )
+        self._record_cached_artifact("quantize", out_gguf)
+
+    def _build_hf_convert_cmd(
+        self, config: Optional[Dict[str, Any]] = None
+    ) -> Optional[List[str]]:
+        cfg = config or self.config
+        model = cfg["model"]
         if model.get("gguf_path"):
             return None
         hf_path = model.get("hf_path")
         if not hf_path:
             raise ConfigError("model: expected HuggingFace directory or GGUF file")
-        out_gguf = hf_intermediate_gguf_path(self.config)
-        script = self.config["binaries"]["convert_hf_to_gguf"]
-        outtype = self.config["conversion"]["outtype"]
+        out_gguf = hf_intermediate_gguf_path(cfg)
+        script = cfg["binaries"]["convert_hf_to_gguf"]
+        outtype = cfg["conversion"]["outtype"]
         return [
             sys.executable,
             script,
@@ -536,6 +631,7 @@ class LLMQuantPipeline:
                      f"(python {self.manifest['host']['python']})")
 
         lines.append("\n## Configuration summary\n")
+        lines.append(f"- method: **{cfg['quantization'].get('method', 'rtn')}**")
         lines.append(f"- default_type: **{cfg['quantization']['default_type']}**")
         if cfg["quantization"].get("output_tensor_type"):
             lines.append(

@@ -126,6 +126,7 @@ def export_spinquant_hf(
     bits: int = 4,
     format_name: str | None = None,
     scale_dtype: ScaleDTypeName = DEFAULT_SCALE_DTYPE,
+    calib_data: str = "pileval",
     n_samples: int = 128,
     seq_len: int = 512,
 ) -> str:
@@ -335,6 +336,7 @@ def export_spinquant_hf(
         bits=bits,
         format_name=block_format.name,
         scale_dtype=block_format.scale_dtype,
+        calib_data=calib_data,
         n_samples=n_samples,
         seq_len=seq_len,
     )
@@ -478,6 +480,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="route_squared",
     )
     parser.add_argument(
+        "--calib_data",
+        default="pileval",
+        help="Calibration jsonl path, or pileval (default: pileval)",
+    )
+    parser.add_argument(
         "--n_samples",
         type=int,
         default=128,
@@ -521,6 +528,7 @@ def main(argv: list[str] | None = None) -> None:
         bits=args.bits,
         format_name=args.format_name,
         scale_dtype=args.scale_dtype,
+        calib_data=args.calib_data,
         n_samples=args.n_samples,
         seq_len=args.seq_len,
     )

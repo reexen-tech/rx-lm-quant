@@ -7,6 +7,7 @@
 
 - Hugging Face 权重转换为 GGUF
 - REEX block-64 和混合精度量化
+- RTN、GPTQ、AWQ、SmoothQuant 和安全 SpinQuant 流程
 - imatrix 校准与 PPL 评估
 - Linux x86_64 多 CUDA Docker 交付
 

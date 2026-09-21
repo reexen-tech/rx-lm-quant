@@ -4,7 +4,11 @@
 
 | 文件 | 用途 | 入口 |
 | ---- | ---- | ---- |
-| `llm_quant.json` | 大模型量化 | `rx-lm-quant <config.json>` |
+| `llm_quant.json` | RTN 大模型量化 | `rx-lm-quant <config.json>` |
+| `llm_quant_gptq.json` | GPTQ packed Q64 | `rx-lm-quant <config.json>` |
+| `llm_quant_awq.json` | AWQ 预处理 + RTN | `rx-lm-quant <config.json>` |
+| `llm_quant_smoothquant.json` | SmoothQuant 预处理 + RTN | `rx-lm-quant <config.json>` |
+| `llm_quant_spinquant.json` | 安全 SpinQuant R1 + GPTQ | `rx-lm-quant <config.json>` |
 
 未写出的字段使用默认值。路径一律填容器/运行环境内路径，不要填宿主机绝对路径（除非你在宿主机直接跑）。
 
@@ -49,13 +53,51 @@
 | ---- | ---- | ---- |
 | `model` | 是 | HF 模型目录，或已有未量化 GGUF 文件路径 |
 | `quant` | 是 | 硬件 block-64 量化类型，如 `Q4_0_64`、`Q5_0_64` |
-| `output` | 否 | 输出目录；默认 `./runs/<model_stem>-<quant>/` |
+| `output` | 否 | 输出目录；RTN 默认 `./runs/<model>-<format>/`，其他方法默认包含 method 名 |
 | `calib.dataset` | 否 | 校准文本；有则跑 imatrix，无则跳过 |
 | `calib.chunks` | 否 | imatrix 采样块数；默认 `100` |
 | `eval.dataset` | 否 | PPL 数据集；有则评估，无则跳过 |
 | `eval.context` | 否 | PPL 上下文长度；默认 `512` |
 | `eval.chunks` | 否 | PPL 采样块数；默认 `8` |
 | `mixed_precision` | 否 | `[{pattern, type}, ...]`，按 tensor 名正则覆盖量化类型 |
+
+### 量化方法
+
+字符串形式的 `quant` 使用默认 RTN。GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用
+对象形式，且校准数据必须是本地 JSONL：
+
+```json
+{
+  "model": "/models/Qwen3.5-35B-A3B",
+  "quant": {
+    "method": "gptq",
+    "format": "Q4_0_64",
+    "calibration": {
+      "dataset": "/datasets/calibration.jsonl",
+      "samples": 128,
+      "sequence_length": 512
+    },
+    "scale_dtype": "bf16",
+    "expert_hessian_weighting": "route_squared",
+    "resume": true
+  },
+  "output": "/workspace/runs/gptq-q4-0-64"
+}
+```
+
+| 方法 | 格式 | 流程 |
+| ---- | ---- | ---- |
+| `rtn` | 全部六种硬件 block-64 类型 | 浮点 GGUF → `llama-quantize --pure` |
+| `gptq` | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | packed sidecar → converter 直出并验证 |
+| `awq` | `Q4_0_64`、`Q4_1_64` | AWQ 浮点 staging → RTN |
+| `smoothquant` | 全部六种硬件 block-64 类型 | SmoothQuant 浮点 staging → RTN |
+| `spinquant` | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | R1（禁用 R2/R4）→ GPTQ → converter 直出 |
+
+AWQ 可配置 `dtype`、`calibration_batch_size` 和 `scale_max_sequences`；
+SmoothQuant 可配置 `dtype`、`alpha` 和 `calibration_mode`；SpinQuant 可配置
+`seed`。所有方法都支持 `device`；GPTQ/SpinQuant 支持 layer resume，SmoothQuant
+支持 activation cache resume。AWQ/SmoothQuant 还可使用顶层 `calib` 在 staging
+之后生成 imatrix。方法配置和校准数据会进入缓存签名。
 
 ## 3. 默认值（无需配置）
 

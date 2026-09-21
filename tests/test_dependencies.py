@@ -43,7 +43,16 @@ class DependencyConfigurationTest(unittest.TestCase):
             for requirement in requirements
         }
         self.assertEqual(
-            {"gguf", "protobuf", "pyyaml", "sentencepiece", "tqdm", "transformers"},
+            {
+                "accelerate",
+                "datasets",
+                "gguf",
+                "protobuf",
+                "pyyaml",
+                "sentencepiece",
+                "tqdm",
+                "transformers",
+            },
             names,
         )
 

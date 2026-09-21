@@ -4,7 +4,7 @@ variable "VERSION" { default = "1.0.0" }
 variable "IMAGE_TAG" { default = "v1.0.0" }
 variable "IMAGE_REPOSITORY" { default = "rx-lm-quant" }
 variable "SOURCE_REVISION" { default = "unknown" }
-variable "ENV_VERSION" { default = "deps-v1" }
+variable "ENV_VERSION" { default = "deps-v2" }
 variable "BUILD_ENV_REPOSITORY" { default = "rx-lm-quant-build-env" }
 variable "RUNTIME_ENV_REPOSITORY" { default = "rx-lm-quant-runtime-env" }
 

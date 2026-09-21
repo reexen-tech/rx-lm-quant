@@ -89,6 +89,8 @@ import gguf
 import quant_pipeline
 import torch
 import transformers
+import accelerate
+import datasets
 
 assert quant_pipeline.__version__ == os.environ["EXPECTED_VERSION"]
 assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPECTED_TORCH"]
@@ -96,11 +98,19 @@ assert torch.version.cuda is None
 assert not torch.cuda.is_available()
 assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
 subprocess.run(["rx-lm-quant", "--help"], check=True, stdout=subprocess.DEVNULL)
-subprocess.run(
-    ["/opt/rx-lm-quant/bin/convert_hf_to_gguf.py", "--help"],
-    check=True,
-    stdout=subprocess.DEVNULL,
-)
+for tool in (
+    "convert_hf_to_gguf.py",
+    "export_awq_hf.py",
+    "export_gptq_hf.py",
+    "export_smoothquant_hf.py",
+    "export_spinquant_hf.py",
+    "validate_gptq_gguf.py",
+):
+    subprocess.run(
+        [f"/opt/rx-lm-quant/bin/{tool}", "--help"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
 PY
 
 RUN printf '%s\n' \

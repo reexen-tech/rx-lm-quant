@@ -12,8 +12,8 @@ from typing import Any, Dict, Optional
 
 
 CACHE_SCHEMA_VERSION = 1
-_HASHED_ARTIFACT_STAGES = {"imatrix", "quantize"}
-_SUPPORTED_STAGES = {"hf_convert", "imatrix", "quantize"}
+_HASHED_ARTIFACT_STAGES = {"preprocess", "imatrix", "quantize"}
+_SUPPORTED_STAGES = {"preprocess", "hf_convert", "imatrix", "quantize"}
 
 
 @dataclass(frozen=True)
@@ -215,7 +215,9 @@ class PipelineCache:
     def _signature(self, stage: str) -> Dict[str, Any]:
         if stage not in _SUPPORTED_STAGES:
             raise ValueError(f"unsupported cache stage: {stage}")
-        if stage == "hf_convert":
+        if stage == "preprocess":
+            details = self._preprocess_signature()
+        elif stage == "hf_convert":
             details = self._conversion_signature()
         elif stage == "imatrix":
             details = self._imatrix_signature()
@@ -225,6 +227,35 @@ class PipelineCache:
             "stage": stage,
             "product": self.product_identity,
             **details,
+        }
+
+    def _preprocess_signature(self) -> Dict[str, Any]:
+        cfg = self.config
+        quantization = cfg["quantization"]
+        method = quantization["method"]
+        options = quantization["method_config"]
+        calibration = options["calibration"]
+        exporter_key = f"export_{method}_hf"
+        return {
+            "inputs": {
+                "hf_model": _directory_identity(cfg["model"]["hf_path"]),
+                "calibration_dataset": _file_identity(
+                    calibration["dataset"], hash_content=True
+                ),
+            },
+            "settings": {
+                "method": method,
+                "format": quantization["default_type"],
+                "options": options,
+            },
+            "tools": {
+                "exporter": _file_identity(
+                    cfg["binaries"][exporter_key], hash_content=True
+                ),
+                "llm_quant": _directory_identity(
+                    cfg["binaries"]["llm_quant_root"]
+                ),
+            },
         }
 
     def _conversion_signature(self) -> Dict[str, Any]:
@@ -284,6 +315,38 @@ class PipelineCache:
     def _quantization_signature(self) -> Dict[str, Any]:
         cfg = self.config
         quantization = cfg["quantization"]
+        if quantization.get("method", "rtn") in {"gptq", "spinquant"}:
+            method = quantization["method"]
+            output_dir = Path(cfg["experiment"]["output_dir"]).resolve()
+            marker = output_dir / f"{method}-hf" / (
+                "gptq_export_meta.json"
+                if method == "gptq"
+                else "spinquant_export_meta.json"
+            )
+            return {
+                "inputs": {
+                    "prepared_hf": self._artifact_dependency(marker),
+                },
+                "settings": {
+                    "method": method,
+                    "format": quantization["default_type"],
+                    "options": quantization["method_config"],
+                    "conversion": cfg["conversion"],
+                },
+                "tools": {
+                    "converter": _file_identity(
+                        cfg["binaries"]["convert_hf_to_gguf"],
+                        hash_content=True,
+                    ),
+                    "validator": _file_identity(
+                        cfg["binaries"]["validate_gptq_gguf"],
+                        hash_content=True,
+                    ),
+                    "llm_quant": _directory_identity(
+                        cfg["binaries"]["llm_quant_root"]
+                    ),
+                },
+            }
         settings = {
             key: quantization.get(key)
             for key in (
@@ -325,6 +388,8 @@ class PipelineCache:
 
     def _artifact_dependency(self, artifact: str | Path) -> Dict[str, Any]:
         path = Path(artifact).resolve()
+        if not path.is_file():
+            return {"path": str(path), "missing": True}
         sidecar = self.sidecar_path(path)
         if sidecar.is_file():
             try:

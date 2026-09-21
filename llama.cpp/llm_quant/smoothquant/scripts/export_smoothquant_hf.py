@@ -26,8 +26,13 @@ import torch
 import transformers
 from transformers import AutoConfig, AutoTokenizer
 
-# Ensure repo root is on sys.path when invoked as a script.
-_ROOT = Path(__file__).resolve().parents[3]
+# Support both the source tree and the packaged ``bin/llm_quant`` layout.
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_ROOT = (
+    _SCRIPT_DIR
+    if (_SCRIPT_DIR / "llm_quant").is_dir()
+    else Path(__file__).resolve().parents[3]
+)
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
