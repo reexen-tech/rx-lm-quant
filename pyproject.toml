@@ -22,8 +22,16 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+dependencies = [
+    "tqdm>=4.66",
+    "PyYAML>=6.0",
+    "sentencepiece>=0.2.0",
+    "transformers>=4.44",
+    "gguf>=0.10",
+    "protobuf>=4.25",
+]
 
-dynamic = ["version", "dependencies"]
+dynamic = ["version"]
 
 [project.scripts]
 rx-lm-quant = "quant_pipeline.pipeline:_cli"
@@ -34,7 +42,6 @@ zip-safe = false
 
 [tool.setuptools.dynamic]
 version = { file = ["VERSION"] }
-dependencies = { file = ["requirements.txt"] }
 
 [tool.setuptools.packages.find]
 include = [

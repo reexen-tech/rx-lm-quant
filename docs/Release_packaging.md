@@ -19,7 +19,8 @@ Dockerfile
 
 ## 依赖矩阵
 
-`docker/variants.json` 是唯一手工维护入口。以下文件由
+项目直接依赖及其兼容范围维护在 `pyproject.toml`。Docker 环境的完整精确依赖
+矩阵只在 `docker/variants.json` 中手工维护；以下文件由
 `python3 scripts/dependencies.py lock` 生成，不应直接修改：
 
 - `docker/docker-bake.hcl`

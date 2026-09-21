@@ -46,7 +46,7 @@ RUN [[ "${CUDA_VARIANT}" =~ ^cu(118|126|130)$ ]] \
 
 COPY docker/variants.json docker/docker-bake.hcl /opt/rx-lm-quant-env/docker/
 COPY docker/requirements /opt/rx-lm-quant-env/docker/requirements
-COPY VERSION requirements.txt requirements-release.txt pyproject.toml /opt/rx-lm-quant-env/
+COPY VERSION pyproject.toml /opt/rx-lm-quant-env/
 COPY scripts/dependencies.py /opt/rx-lm-quant-env/scripts/dependencies.py
 COPY scripts/internal/verify_dependency_wheelhouse.py /opt/rx-lm-quant-env/scripts/internal/verify_dependency_wheelhouse.py
 

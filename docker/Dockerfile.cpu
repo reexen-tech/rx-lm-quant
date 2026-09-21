@@ -27,7 +27,7 @@ COPY scripts/package_native.sh /opt/rx-lm-quant-src/scripts/package_native.sh
 
 RUN RX_LM_QUANT_VERSION="${RX_LM_QUANT_VERSION}" ./scripts/package_native.sh
 
-COPY VERSION README.md pyproject.toml requirements.txt /opt/rx-lm-quant-src/
+COPY VERSION README.md pyproject.toml /opt/rx-lm-quant-src/
 COPY quant_pipeline /opt/rx-lm-quant-src/quant_pipeline
 COPY scripts/build_wheel.sh /opt/rx-lm-quant-src/scripts/build_wheel.sh
 

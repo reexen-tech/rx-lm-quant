@@ -36,6 +36,17 @@ class DependencyConfigurationTest(unittest.TestCase):
     def test_project_ranges_accept_all_variants(self) -> None:
         dependencies.validate_project_compatibility(self.matrix)
 
+    def test_project_metadata_declares_runtime_dependencies(self) -> None:
+        _, requirements = dependencies.load_project_metadata()
+        names = {
+            dependencies.canonicalize_name(requirement.name)
+            for requirement in requirements
+        }
+        self.assertEqual(
+            {"gguf", "protobuf", "pyyaml", "sentencepiece", "tqdm", "transformers"},
+            names,
+        )
+
     def test_project_version_is_semver(self) -> None:
         self.assertEqual("1.0.0", dependencies.load_project_version())
 
