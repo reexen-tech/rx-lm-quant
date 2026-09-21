@@ -8,21 +8,10 @@ PYTHON="${RX_LM_QUANT_PYTHON:-python3}"
 
 log() { printf '[build_wheel] %s\n' "$*"; }
 
-if [[ ! -f "${ROOT}/VERSION" ]]; then
-    if [[ -n "${RX_LM_QUANT_VERSION:-}" ]]; then
-        printf '%s\n' "${RX_LM_QUANT_VERSION}" > "${ROOT}/VERSION"
-    else
-        DATE_TAG_RAW="${RX_LM_QUANT_RELEASE_DATE:-$(date +%y%m%d)}"
-        if [[ ! "${DATE_TAG_RAW}" =~ ^[0-9]{6}$ ]]; then
-            log "ERROR: RX_LM_QUANT_RELEASE_DATE must be YYMMDD, got ${DATE_TAG_RAW}"
-            exit 1
-        fi
-        printf '%s\n' \
-            "${DATE_TAG_RAW:0:2}.$((10#${DATE_TAG_RAW:2:2})).$((10#${DATE_TAG_RAW:4:2}))" \
-            > "${ROOT}/VERSION"
-    fi
-    log "wrote ${ROOT}/VERSION ($(tr -d '[:space:]' < "${ROOT}/VERSION"))"
-fi
+[[ -f "${ROOT}/VERSION" ]] || { log "ERROR: missing ${ROOT}/VERSION"; exit 1; }
+VERSION="$(tr -d '[:space:]' < "${ROOT}/VERSION")"
+[[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || { log "ERROR: VERSION must be MAJOR.MINOR.PATCH, got ${VERSION}"; exit 1; }
 
 mkdir -p "${OUT_DIR}"
 rm -f "${OUT_DIR}"/rx_lm_quant-*.whl "${OUT_DIR}"/rx-lm-quant-*.whl

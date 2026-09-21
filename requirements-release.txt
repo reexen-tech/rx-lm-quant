@@ -1,4 +1,5 @@
-# Docker runtime dependencies for CPython 3.10 (LLM-only).
+# Direct Docker runtime inputs. Complete per-variant locks are generated under
+# docker/requirements/ from docker/variants.json.
 tqdm==4.69.1
 PyYAML==6.0.3
 sentencepiece==0.2.0

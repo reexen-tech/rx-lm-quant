@@ -1,11 +1,6 @@
 .git
 .release
 tmp
-release
-scripts/release_build.sh
-scripts/release_build_cpu.sh
-scripts/verify_image.sh
-scripts/verify_image_cpu.sh
 
 **/__pycache__
 **/*.py[cod]
@@ -23,8 +18,6 @@ llama.cpp/**/output
 llama.cpp/**/output_*
 llama.cpp/**/output-*
 llama.cpp/**/*.log
-
-examples
 
 *.pt
 *.pth

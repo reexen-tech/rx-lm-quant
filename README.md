@@ -1,79 +1,87 @@
 # rx-lm-quant
 
-大模型量化仓库：JSON 驱动的 `quant_pipeline` 流水线 + 内嵌 REEX 定制 `llama.cpp`。
+大模型离线量化工具：JSON 驱动的 `quant_pipeline` 流水线，以及内嵌 REEX
+定制 `llama.cpp` 的转换、量化、PPL 和硬件导出工具。
 
-## 核心能力
+## 能力
 
-- Hugging Face 权重转 GGUF，并执行 REEX block-64、混合精度量化
-- PPL 评估与硬件 tiled GGUF 导出
-- `rx-lm-quant` CLI 读取一份 JSON 跑完整流水线
-- CUDA 12.8 或纯 CPU Docker 镜像交付
+- Hugging Face 权重转换为 GGUF
+- REEX block-64 和混合精度量化
+- imatrix 校准与 PPL 评估
+- tiled GGUF 硬件导出
+- Linux x86_64 多 CUDA Docker 交付
 
-## 使用入口
+## Runtime 镜像
 
-- 客户离线使用（GPU）：[release/README.md](release/README.md)
-- 客户离线使用（CPU）：[release/README.cpu.md](release/README.cpu.md)
-- LLM 配置说明：[examples/config/README.md](examples/config/README.md)
-- REEX 变更说明：[llama.cpp/docs/reex/OUR_CHANGES.md](llama.cpp/docs/reex/OUR_CHANGES.md)
-- REEX Q64 用法：[llama.cpp/docs/reex/REEX_Q64_USAGE.md](llama.cpp/docs/reex/REEX_Q64_USAGE.md)
+| 变体 | Python | CUDA | 编译架构 | 最低 NVIDIA Driver |
+| --- | --- | --- | --- | --- |
+| `cpu`（可选） | 3.10 | - | x86_64 | - |
+| `cu118` | 3.10 | 11.8 | 80、86、89、90 | 520.61.05 |
+| `cu126` | 3.10 | 12.6 | 80、86、89、90 | 560.35.05 |
+| `cu130` | 3.12 | 13.0 | 80、86、89、90、120 | 580.126.20 |
 
-## 主要目录
+镜像标签为 `rx-lm-quant:v1.0.0-cpu`、`-cu118`、`-cu126`、`-cu130`。三个
+GPU 镜像分别包含一套 CUDA 用户态环境，不在单个镜像中混装多套 CUDA。
 
-- `quant_pipeline/`：JSON 驱动的大模型量化流水线和 CLI
-- `llama.cpp/`：GGUF 转换、量化和硬件导出工具
-- `examples/`：客户示例与配置
-- `docker/`：CUDA 12.8 与 CPU 多阶段镜像
-- `scripts/`：native、wheel、镜像验证和 Release 构建
-- `release/`：客户离线包文档与启动脚本
-
-## 开发构建
-
-本机编译 llama.cpp（REEX Q64 + CUDA）：
+## 使用
 
 ```bash
-RX_LM_QUANT_ENABLE_CUDA=1 RX_LM_QUANT_CUDA_VERSION=12.8 ./scripts/package_native.sh
+docker run --rm --gpus all \
+  -v /data/models:/models:ro \
+  -v "$PWD/workspace:/workspace" \
+  rx-lm-quant:v1.0.0-cu126 \
+  rx-lm-quant --dry-run /opt/rx-lm-quant/examples/config/llm_quant.json
 ```
 
-开发态二进制默认落在 `llama.cpp/build_release/`，也可自行 cmake 到 `llama.cpp/build_cuda/`。
-`quant_pipeline` 会按 `$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` → `llama.cpp/build_cuda|build_cpu` 查找工具。
+配置说明见 [examples/config/README.md](examples/config/README.md)，REEX Q64
+说明见 [llama.cpp/docs/reex/REEX_Q64_USAGE.md](llama.cpp/docs/reex/REEX_Q64_USAGE.md)。
 
-仅构建 Python 包：
+## 开发
+
+仅安装 Python 编排层：
 
 ```bash
 pip install -e .
 ```
 
-跑示例（需先装好二进制）：
+本机编译 native 工具：
 
 ```bash
-rx-lm-quant --dry-run examples/config/llm_quant.json
-python -m quant_pipeline --dry-run examples/config/llm_quant.json
-python examples/llm_quick_start.py examples/config/llm_quant.json --dry-run
+RX_LM_QUANT_ENABLE_CUDA=1 \
+RX_LM_QUANT_CUDA_VERSION=12.6 \
+RX_LM_QUANT_CUDA_ARCHITECTURES='80;86;89;90' \
+./scripts/package_native.sh
 ```
 
-## 构建离线 Release
+## 构建与发布
 
-版本号在打包装时生成，不写死在仓库里：
-
-- 对外标签：`vYYMMDD`（可用 `RX_LM_QUANT_RELEASE_DATE=260831` 覆盖）
-- wheel / native 内部版本：`YY.M.D`（例如 `260831` → `26.8.31`，满足 PEP 440）
-
-构建机需要 Docker。GPU 包还需要 NVIDIA Driver：
+首次准备可跨产品版本复用的 build/runtime 环境：
 
 ```bash
-./scripts/release_build.sh
-./scripts/release_build_cpu.sh
+./scripts/environment/build.sh --no-export
 ```
 
-默认制品位于 `.release/export/`：
+默认构建并导出三个 GPU runtime 镜像：
 
-```text
-rx-lm-quant-vYYMMDD-release.tar.gz
-rx-lm-quant-vYYMMDD-cpu-release.tar.gz
+```bash
+./scripts/release/build.sh
 ```
+
+CPU 镜像是可选 target，需显式构建：
+
+```bash
+./scripts/release/build.sh cpu
+```
+
+依赖矩阵唯一维护入口是 `docker/variants.json`。修改后执行：
+
+```bash
+python3 scripts/dependencies.py lock
+python3 scripts/dependencies.py check
+```
+
+完整流程见 [docs/Release_packaging.md](docs/Release_packaging.md)。
 
 ## 许可证
 
-BSD-3-Clause
-
-Copyright (c) 2024, Qualcomm Innovation Center, Inc. All rights reserved.
+[BSD-3-Clause](LICENSE)
