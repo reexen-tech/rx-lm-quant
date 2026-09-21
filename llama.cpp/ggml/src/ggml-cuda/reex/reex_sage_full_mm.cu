@@ -1375,6 +1375,15 @@ static void reex_sage_launch_pv_ktile(
     }
 
     const int wave_ks = reex_sage_pv_ktile_wave_ks(n_ksplit, n_batch, n_head, NQ, DV);
+    if (reex_sage_trace_enabled()) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            fprintf(stderr,
+                    "reex_sage_full_pv_ordered: NQ=%d NK=%d DV=%d heads=%d ksplit=%d wave_ks=%d\n",
+                    NQ, NK, DV, n_head, n_ksplit, wave_ks);
+        }
+    }
     if (wave_ks <= 1) {
         reex_sage_zero_pv_dst_kernel<<<reduce_grid, 256, 0, ctx.stream()>>>(
             (float *) dst->data, DV, NQ, n_head,

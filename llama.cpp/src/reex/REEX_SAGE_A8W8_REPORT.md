@@ -333,7 +333,9 @@ Decode 已经接近官方：9B 94%，35B 95%。9B 长 prefill 两刀：WMMA 16×
 
 Fused 一个 block 扫完整段 K，并行度大约 128，远低于 2D tile 的约 8000 block。Split-K 把速度拉回 8734 t/s，但 online softmax 的 m/l/O 合并先出现 `exp(-inf-(-inf))=1`，修好后前 4 chunk PPL 仍到 16–29，对不上 7.644。默认保持整段 K。要试 fused 需显式 `LLAMA_REEX_SAGE_FUSED_PREFILL=1`。
 
-之后还试过并撤回：PV K 切 8 段写缓冲再归约（更慢）、先 pack 整表 P8 再 GEMM（pack 把 PV 拖到数百 ms）。再搬一层 HBM 比 `atomicAdd` 更贵。
+当时还试过并撤回：PV K 切 8 段写缓冲再归约（更慢）、先 pack 整表 P8 再 GEMM（pack 把 PV 拖到数百 ms）。当时的性能取舍认为再搬一层 HBM 比 `atomicAdd` 更贵。
+
+**2026-09-18 勘误**：跨 K tile 的 FP32 `atomicAdd` 归并顺序不确定，seq512 重复运行 logits 不能保证 bit-exact。提交 `59562d2` 重新采用有界 `part_o` workspace（每 wave 上限 256 MiB）和 `ks=0..n_ksplit-1` 有序 left fold；该确定性修复取代上述“保持 atomicAdd”的历史取舍。2026-09-21 在 Qwen3.5-35B-A3B、Wikitext、`NQ=NK=512`、`ksplit=8` 上两次 logits SHA256 均为 `062a74ca939a0acf7d853023039705cf5a8bcb2ecd53133facf8efb9a70c2546`，PPL 均为 `4.4116 +/- 0.63660`。
 
 ---
 
