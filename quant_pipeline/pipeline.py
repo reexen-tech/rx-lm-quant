@@ -4,10 +4,11 @@ Stage order:
 
     1. Resolve config + write ``resolved_config.json`` to ``output_dir``.
     2. Hash all input artifacts (model, dataset, binaries) for the manifest.
-    3. (optional) Run ``llama-imatrix`` to produce the importance matrix.
-    4. Run ``llama-quantize`` with translated CLI flags.
-    5. (optional) Run ``llama-perplexity`` for PPL evaluation.
-    6. Write a Markdown report capturing every command, log file path,
+    3. Convert Hugging Face weights to an all-BF16 GGUF by default when needed.
+    4. (optional) Run ``llama-imatrix`` to produce the importance matrix.
+    5. Run ``llama-quantize`` with translated CLI flags.
+    6. (optional) Run ``llama-perplexity`` for PPL evaluation.
+    7. Write a Markdown report capturing every command, log file path,
        artifact hash and elapsed time.
 
 The whole stage graph is deterministic given the JSON: re-running it
@@ -42,7 +43,7 @@ from .cli import (
 from .schema import (
     ConfigError,
     SCHEMA_VERSION,
-    hf_gguf_intermediate_path,
+    hf_intermediate_gguf_path,
     hw_export_output_gguf,
     imatrix_path,
     load_config,
@@ -214,7 +215,7 @@ class LLMQuantPipeline:
             },
             "inputs": {
                 "hf_model": _safe_hash(cfg["model"].get("hf_path")),
-                "gguf_fp16": _safe_hash(cfg["model"].get("gguf_fp16_path")),
+                "gguf_input": _safe_hash(cfg["model"].get("gguf_path")),
                 "calibration_dataset": _safe_hash(
                     cfg["calibration"].get("dataset_file")
                 ),
@@ -348,18 +349,20 @@ class LLMQuantPipeline:
 
     def _build_hf_convert_cmd(self) -> Optional[List[str]]:
         model = self.config["model"]
-        if model.get("gguf_fp16_path"):
+        if model.get("gguf_path"):
             return None
         hf_path = model.get("hf_path")
         if not hf_path:
             raise ConfigError("model: expected HuggingFace directory or GGUF file")
-        out_gguf = hf_gguf_intermediate_path(self.config)
+        out_gguf = hf_intermediate_gguf_path(self.config)
         script = self.config["binaries"]["convert_hf_to_gguf"]
+        outtype = self.config["conversion"]["outtype"]
         return [
             sys.executable,
             script,
             hf_path,
-            "--outtype", "f16",
+            "--outtype", outtype,
+            "--reex-outtype-all",
             "--outfile", str(out_gguf),
         ]
 
@@ -368,11 +371,11 @@ class LLMQuantPipeline:
         if cmd is None:
             self._run_stage("hf_convert", None, skip_reason="gguf input already set")
             return
-        out_gguf = hf_gguf_intermediate_path(self.config)
+        out_gguf = hf_intermediate_gguf_path(self.config)
         self._run_stage("hf_convert", cmd)
         if not out_gguf.is_file():
             raise RuntimeError(f"HF conversion did not produce: {out_gguf}")
-        self.config["model"]["gguf_fp16_path"] = str(out_gguf.resolve())
+        self.config["model"]["gguf_path"] = str(out_gguf.resolve())
 
     def _run_imatrix(self) -> None:
         cmd = build_imatrix_cmd(self.config)

@@ -18,6 +18,7 @@ from quant_pipeline.schema import (
     ConfigError,
     LEGACY_SCHEMA_VERSION,
     SCHEMA_VERSION,
+    SUPPORTED_QUANT_TYPES,
     resolve_config,
     _deep_merge,
 )
@@ -60,7 +61,7 @@ def _tmp_file(suffix: str = ".gguf") -> Path:
 def _base_config(model_path: Path, ppl_path: Path) -> dict:
     return {
         "model": str(model_path),
-        "quant": "Q4_0",
+        "quant": "Q4_0_64",
         "eval": {"dataset": str(ppl_path)},
     }
 
@@ -74,7 +75,7 @@ def _legacy_config(model_path: Path, ppl_path: Path) -> dict:
         },
         "model": {"gguf_fp16_path": str(model_path)},
         "quantization": {
-            "default_type": "Q4_0",
+            "default_type": "Q4_0_64",
             "output_quantized": "out.gguf",
             "use_imatrix": False,
         },
@@ -98,14 +99,40 @@ def test_defaults_applied():
     expect(resolved["schema_version"] == SCHEMA_VERSION, "schema v2")
 
 
+def test_supported_quant_types_match_hardware_contract():
+    expect(
+        SUPPORTED_QUANT_TYPES
+        == {
+            "Q4_0_64",
+            "Q4_1_64",
+            "Q5_0_64",
+            "Q5_1_64",
+            "Q8_0_64",
+            "Q8_1_64",
+        },
+        "hardware quant types",
+    )
+
+
 def test_user_v2_output_name():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     resolved = resolve_config(_base_config(model, ppl))
-    expect(resolved["quantization"]["output_quantized"].endswith("-Q4_0.gguf"), "output name")
+    expect(
+        resolved["quantization"]["output_quantized"].endswith("-Q4_0_64.gguf"),
+        "output name",
+    )
 
 
-def test_unknown_ggml_type_rejected():
+def test_legacy_gguf_path_is_migrated():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    resolved = resolve_config(_legacy_config(model, ppl))
+    expect(resolved["model"]["gguf_path"] == str(model), "legacy GGUF path")
+    expect("gguf_fp16_path" not in resolved["model"], "legacy key removed")
+
+
+def test_unknown_quant_type_rejected():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
@@ -115,6 +142,19 @@ def test_unknown_ggml_type_rejected():
     except ConfigError:
         return
     raise AssertionError("bad quant type")
+
+
+def test_non_hardware_quant_types_rejected():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    for quant_type in ("Q4_0", "Q4_K", "Q4_K_64", "BF16"):
+        cfg = _base_config(model, ppl)
+        cfg["quant"] = quant_type
+        try:
+            resolve_config(cfg)
+        except ConfigError:
+            continue
+        raise AssertionError(f"unsupported quant type accepted: {quant_type}")
 
 
 def test_plan_is_deterministic():
@@ -128,9 +168,10 @@ def test_quantize_cmd_shape():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
-    cfg["mixed_precision"] = [{"pattern": ".*\\.attn_v\\.weight$", "type": "Q5_K"}]
+    cfg["mixed_precision"] = [{"pattern": ".*\\.attn_v\\.weight$", "type": "Q5_0_64"}]
     argv = build_quantize_cmd(resolve_config(cfg))
-    expect(argv[-2] == "Q4_0", "quant type positional")
+    expect("--pure" in argv, "non-hardware mixtures must be disabled")
+    expect(argv[-2] == "Q4_0_64", "quant type positional")
 
 
 def test_hf_plan_uses_conversion_output():
@@ -141,11 +182,46 @@ def test_hf_plan_uses_conversion_output():
         expected = str(
             Path.cwd()
             / "runs"
-            / f"{Path(model_dir).name}-Q4_0"
-            / f"{Path(model_dir).name}-f16.gguf"
+            / f"{Path(model_dir).name}-Q4_0_64"
+            / f"{Path(model_dir).name}-bf16.gguf"
         )
+        convert = plan["hf_convert"]
+        expect(convert[convert.index("--outtype") + 1] == "bf16", "HF output type")
+        expect("--reex-outtype-all" in convert, "all HF tensors must use BF16")
         expect(plan["quantize"][-4] == expected, "HF quantize input")
         expect("None" not in plan["quantize"], "HF plan must not contain None")
+
+
+def test_hf_intermediate_type_is_configurable():
+    with tempfile.TemporaryDirectory() as model_dir:
+        (Path(model_dir) / "config.json").write_text("{}", encoding="utf-8")
+        ppl = _tmp_file(".txt")
+        for configured_type, outtype in (("FP16", "f16"), ("FP32", "f32")):
+            cfg = _base_config(Path(model_dir), ppl)
+            cfg["advanced"] = {"intermediate_gguf_type": configured_type}
+            plan = LLMQuantPipeline(cfg).plan()
+            convert = plan["hf_convert"]
+            expected = str(
+                Path.cwd()
+                / "runs"
+                / f"{Path(model_dir).name}-Q4_0_64"
+                / f"{Path(model_dir).name}-{outtype}.gguf"
+            )
+            expect(convert[convert.index("--outtype") + 1] == outtype, "HF output type")
+            expect("--reex-outtype-all" in convert, "all HF tensors use selected type")
+            expect(plan["quantize"][-4] == expected, "configurable HF input")
+
+
+def test_quantized_intermediate_type_rejected():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    cfg = _base_config(model, ppl)
+    cfg["advanced"] = {"intermediate_gguf_type": "q8_0"}
+    try:
+        resolve_config(cfg)
+    except ConfigError:
+        return
+    raise AssertionError("quantized intermediate type accepted")
 
 
 def test_imatrix_from_calib_dataset():

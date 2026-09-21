@@ -2,7 +2,7 @@
 
 User-facing config (v2) is minimal::
 
-    {"model": "/path/to/hf_model_dir", "quant": "Q4_K_64"}
+    {"model": "/path/to/hf_model_dir", "quant": "Q4_0_64"}
 
 Resolved pipeline config expands defaults, injects binary paths, and is
 written to ``resolved_config.json`` for audit.
@@ -22,30 +22,22 @@ SCHEMA_VERSION = "2.0"
 LEGACY_SCHEMA_VERSION = "1.0"
 
 
-VALID_GGML_TYPES = {
-    "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0",
-    "Q2_K", "Q2_K_S",
-    "Q3_K", "Q3_K_S", "Q3_K_M", "Q3_K_L",
-    "Q4_K", "Q4_K_S", "Q4_K_M",
-    "Q5_K", "Q5_K_S", "Q5_K_M",
-    "Q6_K",
-    "IQ1_S", "IQ1_M",
-    "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M",
-    "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M",
-    "IQ4_NL", "IQ4_XS",
-    "TQ1_0", "TQ2_0",
-    "MXFP4_MOE", "Q16_0",
-    "F16", "BF16", "F32", "COPY",
-}
-
-VALID_REEX_Q64_TYPES = {
+SUPPORTED_QUANT_TYPES = {
     "Q4_0_64", "Q5_0_64", "Q8_0_64", "Q8_1_64",
     "Q4_1_64", "Q5_1_64",
-    "Q2_K_64", "Q3_K_64", "Q4_K_64", "Q5_K_64", "Q6_K_64",
-    "Q2_K_64S", "Q4_K_64S", "Q5_K_64S",
 }
 
-VALID_GGML_TYPES |= VALID_REEX_Q64_TYPES
+VALID_INTERMEDIATE_GGUF_TYPES = {"bf16", "f16", "f32"}
+INTERMEDIATE_GGUF_TYPE_ALIASES = {
+    "bf16": "bf16",
+    "bfloat16": "bf16",
+    "f16": "f16",
+    "fp16": "f16",
+    "float16": "f16",
+    "f32": "f32",
+    "fp32": "f32",
+    "float32": "f32",
+}
 
 VALID_KV_CACHE_TYPES = {
     "f32", "f16", "bf16",
@@ -69,7 +61,10 @@ def _pipeline_defaults() -> Dict[str, Any]:
         "binaries": {},
         "model": {
             "hf_path": None,
-            "gguf_fp16_path": None,
+            "gguf_path": None,
+        },
+        "conversion": {
+            "outtype": "bf16",
         },
         "calibration": {
             "enabled": False,
@@ -89,7 +84,7 @@ def _pipeline_defaults() -> Dict[str, Any]:
             "in_files": [],
         },
         "quantization": {
-            "default_type": "Q4_K_M",
+            "default_type": "Q4_0_64",
             "output_quantized": "model.quantized.gguf",
             "output_tensor_type": None,
             "token_embedding_type": None,
@@ -98,7 +93,7 @@ def _pipeline_defaults() -> Dict[str, Any]:
             "imatrix_exclude_weights": [],
             "allow_requantize": False,
             "leave_output_tensor": False,
-            "pure": False,
+            "pure": True,
             "keep_split": False,
             "n_threads": n_threads,
             "tensor_type_overrides": [],
@@ -184,7 +179,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     if "model" not in raw:
         raise ConfigError("'model' is required (HF model directory or GGUF file path)")
     if "quant" not in raw:
-        raise ConfigError("'quant' is required (e.g. Q4_K_64)")
+        raise ConfigError("'quant' is required (e.g. Q4_0_64)")
 
     model_in = raw["model"]
     if not isinstance(model_in, str):
@@ -196,10 +191,10 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
 
     model_path = Path(model_in)
     hf_path: Optional[str] = None
-    gguf_fp16_path: Optional[str] = None
+    gguf_path: Optional[str] = None
 
     if model_path.suffix.lower() == ".gguf":
-        gguf_fp16_path = str(model_path)
+        gguf_path = str(model_path)
     else:
         hf_path = str(model_path)
 
@@ -226,6 +221,14 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         raise ConfigError("'hw_export' must be a boolean or object")
 
     advanced = raw.get("advanced") or {}
+    if not isinstance(advanced, dict):
+        raise ConfigError("'advanced' must be an object")
+    intermediate_type = advanced.get("intermediate_gguf_type", "bf16")
+    if isinstance(intermediate_type, str):
+        normalized_type = intermediate_type.lower()
+        intermediate_type = INTERMEDIATE_GGUF_TYPE_ALIASES.get(
+            normalized_type, normalized_type
+        )
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -235,7 +238,10 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         },
         "model": {
             "hf_path": hf_path,
-            "gguf_fp16_path": gguf_fp16_path,
+            "gguf_path": gguf_path,
+        },
+        "conversion": {
+            "outtype": intermediate_type,
         },
         "calibration": {
             "enabled": bool(calib_dataset),
@@ -286,6 +292,9 @@ def _inject_binaries(cfg: Dict[str, Any]) -> None:
 def resolve_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     if is_legacy_v1(raw):
         merged = _deep_merge(_pipeline_defaults(), raw)
+        legacy_gguf = merged["model"].pop("gguf_fp16_path", None)
+        if legacy_gguf and not merged["model"].get("gguf_path"):
+            merged["model"]["gguf_path"] = legacy_gguf
     else:
         normalized = normalize_user_config(raw)
         merged = _deep_merge(_pipeline_defaults(), normalized)
@@ -295,15 +304,15 @@ def resolve_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     return merged
 
 
-def _check_ggml_type(value: Optional[str], field: str) -> None:
+def _check_quant_type(value: Optional[str], field: str) -> None:
     if value is None:
         return
     if not isinstance(value, str):
         raise ConfigError(f"{field} must be a string, got {type(value).__name__}")
-    if value.upper() not in VALID_GGML_TYPES:
+    if value.upper() not in SUPPORTED_QUANT_TYPES:
         raise ConfigError(
-            f"{field}={value!r} is not a recognised ggml type. "
-            f"Valid types: {sorted(VALID_GGML_TYPES)}"
+            f"{field}={value!r} is not a supported hardware block-64 type. "
+            f"Supported types: {sorted(SUPPORTED_QUANT_TYPES)}"
         )
 
 
@@ -319,7 +328,7 @@ def _check_tensor_overrides(overrides: Any) -> None:
             re.compile(item["pattern"])
         except re.error as exc:
             raise ConfigError(f"mixed_precision[{i}].pattern invalid regex: {exc}") from exc
-        _check_ggml_type(item["type"], f"mixed_precision[{i}].type")
+        _check_quant_type(item["type"], f"mixed_precision[{i}].type")
 
 
 def _check_kv_cache_type(value: Optional[str], field: str) -> None:
@@ -341,7 +350,7 @@ def _check_path(value: Optional[str], field: str, must_exist: bool) -> None:
 
 
 def validate_config(cfg: Dict[str, Any]) -> None:
-    gguf_in = cfg["model"].get("gguf_fp16_path")
+    gguf_in = cfg["model"].get("gguf_path")
     hf_path = cfg["model"].get("hf_path")
     if not gguf_in and not hf_path:
         raise ConfigError("'model' must be a HuggingFace directory or GGUF file path")
@@ -356,10 +365,17 @@ def validate_config(cfg: Dict[str, Any]) -> None:
                 f"model: directory missing config.json (not a HF model dir?): {hf_path}"
             )
 
+    outtype = cfg["conversion"].get("outtype")
+    if not isinstance(outtype, str) or outtype not in VALID_INTERMEDIATE_GGUF_TYPES:
+        raise ConfigError(
+            "advanced.intermediate_gguf_type must be one of: "
+            + ", ".join(sorted(VALID_INTERMEDIATE_GGUF_TYPES))
+        )
+
     q = cfg["quantization"]
-    _check_ggml_type(q["default_type"], "quant")
-    _check_ggml_type(q.get("output_tensor_type"), "quant.output_tensor_type")
-    _check_ggml_type(q.get("token_embedding_type"), "quant.token_embedding_type")
+    _check_quant_type(q["default_type"], "quant")
+    _check_quant_type(q.get("output_tensor_type"), "quant.output_tensor_type")
+    _check_quant_type(q.get("token_embedding_type"), "quant.token_embedding_type")
     _check_tensor_overrides(q["tensor_type_overrides"])
 
     inc = q.get("imatrix_include_weights") or []
@@ -417,11 +433,11 @@ def quantized_path(cfg: Dict[str, Any]) -> Path:
     return out_dir / cfg["quantization"]["output_quantized"]
 
 
-def hf_gguf_intermediate_path(cfg: Dict[str, Any]) -> Path:
-    """FP16 GGUF produced from HF conversion inside output_dir."""
+def hf_intermediate_gguf_path(cfg: Dict[str, Any]) -> Path:
+    """GGUF produced from HF conversion inside output_dir."""
     out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
     stem = Path(cfg["model"]["hf_path"]).name if cfg["model"].get("hf_path") else "model"
-    return out_dir / f"{stem}-f16.gguf"
+    return out_dir / f"{stem}-{cfg['conversion']['outtype']}.gguf"
 
 
 def hw_export_input(cfg: Dict[str, Any]) -> Path:

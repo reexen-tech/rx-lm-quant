@@ -1,14 +1,13 @@
 # rx-lm-quant
 
 大模型离线量化工具：JSON 驱动的 `quant_pipeline` 流水线，以及内嵌 REEX
-定制 `llama.cpp` 的转换、量化、PPL 和硬件导出工具。
+定制 `llama.cpp` 的转换、量化和 PPL 工具。
 
 ## 能力
 
 - Hugging Face 权重转换为 GGUF
 - REEX block-64 和混合精度量化
 - imatrix 校准与 PPL 评估
-- tiled GGUF 硬件导出
 - Linux x86_64 多 CUDA Docker 交付
 
 ## Runtime 镜像
@@ -33,8 +32,7 @@ docker run --rm --gpus all \
   rx-lm-quant --dry-run /opt/rx-lm-quant/examples/config/llm_quant.json
 ```
 
-配置说明见 [examples/config/README.md](examples/config/README.md)，REEX Q64
-说明见 [llama.cpp/docs/reex/REEX_Q64_USAGE.md](llama.cpp/docs/reex/REEX_Q64_USAGE.md)。
+配置说明见 [examples/config/README.md](examples/config/README.md)。
 
 ## 开发
 
