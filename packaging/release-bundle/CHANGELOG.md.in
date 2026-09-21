@@ -1,0 +1,5 @@
+# rx-lm-quant @DATE_TAG@
+
+- Product version: `@VERSION@`
+- Exported runtime images: `@TARGETS@`
+- Build and runtime dependency environment: `@ENV_VERSION@`

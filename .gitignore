@@ -21,8 +21,6 @@ env/
 ENV/
 
 # ===== 打包 / 构建产物 =====
-# 发布时按 vYYMMDD 生成，不入库
-/VERSION
 build/
 dist/
 /.release/

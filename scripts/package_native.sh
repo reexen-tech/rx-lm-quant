@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build llama.cpp (REEX Q64; CUDA or CPU) and pack bin/ + lib/ into native/*.tar.gz.
+# Build llama.cpp and package native tools plus their Python conversion modules.
 #
 # RX_LM_QUANT_ENABLE_CUDA=1|0   是否开启 GGML CUDA（默认 1）
-# RX_LM_QUANT_CUDA_VERSION      CUDA 版本号（如 12.8）；ENABLE_CUDA=1 时必填，用于产物命名
+# RX_LM_QUANT_CUDA_VERSION      CUDA 版本号（如 12.6）；ENABLE_CUDA=1 时必填，用于产物命名
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,13 +13,12 @@ if [[ -n "${RX_LM_QUANT_VERSION:-}" ]]; then
 elif [[ -f "${ROOT}/VERSION" ]]; then
     VERSION="$(tr -d '[:space:]' < "${ROOT}/VERSION")"
 else
-    DATE_TAG_RAW="${RX_LM_QUANT_RELEASE_DATE:-$(date +%y%m%d)}"
-    if [[ ! "${DATE_TAG_RAW}" =~ ^[0-9]{6}$ ]]; then
-        printf '[package_native] ERROR: RX_LM_QUANT_RELEASE_DATE must be YYMMDD, got %s\n' \
-            "${DATE_TAG_RAW}" >&2
-        exit 1
-    fi
-    VERSION="${DATE_TAG_RAW:0:2}.$((10#${DATE_TAG_RAW:2:2})).$((10#${DATE_TAG_RAW:4:2}))"
+    printf '[package_native] ERROR: missing %s/VERSION\n' "${ROOT}" >&2
+    exit 1
+fi
+if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    printf '[package_native] ERROR: VERSION must be MAJOR.MINOR.PATCH, got %s\n' "${VERSION}" >&2
+    exit 1
 fi
 ENABLE_CUDA="${RX_LM_QUANT_ENABLE_CUDA:-1}"
 if [[ "${ENABLE_CUDA}" == "1" ]]; then
@@ -61,16 +60,36 @@ REQUIRED_BIN=(
     convert_hf_to_gguf.py
 )
 
+NATIVE_TARGETS=(
+    llama-quantize
+    llama-imatrix
+    llama-perplexity
+    reex-hw-convert
+)
+
+REQUIRED_PYTHON_DIRS=(
+    conversion
+    gguf-py
+    llm_quant
+    vision_quant
+)
+
 log() { printf '[package_native] %s\n' "$*"; }
 
 if [[ "${SKIP_LLAMA_BUILD:-0}" != "1" ]]; then
     log "configure + build -> ${BUILD_DIR} (platform=${PLATFORM_TAG}, enable_cuda=${ENABLE_CUDA})"
     cmake_args=(
         -DCMAKE_BUILD_TYPE=Release
+        -DGGML_NATIVE=OFF
         -DGGML_USE_REEX_Q64=ON
         -DGGML_USE_REEX=ON
         -DLLAMA_BUILD_TOOLS=ON
-        -DLLAMA_TOOLS_INSTALL=ON
+        -DLLAMA_BUILD_TESTS=OFF
+        -DLLAMA_BUILD_EXAMPLES=OFF
+        -DLLAMA_BUILD_SERVER=OFF
+        -DLLAMA_BUILD_APP=OFF
+        -DLLAMA_BUILD_UI=OFF
+        -DGGML_CCACHE=OFF
         -DREEX_HW_CONVERT=ON
     )
     if [[ "${ENABLE_CUDA}" == "1" ]]; then
@@ -82,23 +101,55 @@ if [[ "${SKIP_LLAMA_BUILD:-0}" != "1" ]]; then
         cmake_args+=(-DGGML_CUDA=OFF)
     fi
     cmake -S "${LLAMA}" -B "${BUILD_DIR}" "${cmake_args[@]}"
-    cmake --build "${BUILD_DIR}" -j "${JOBS:-$(nproc)}"
+    build_jobs="${JOBS:-$(nproc)}"
+    if ((build_jobs > 32)); then
+        build_jobs=32
+    fi
+    cmake --build "${BUILD_DIR}" --target "${NATIVE_TARGETS[@]}" -j "${build_jobs}"
 else
     log "SKIP_LLAMA_BUILD=1, using existing ${BUILD_DIR}"
 fi
 
 mkdir -p "${STAGE}"
 rm -rf "${STAGE:?}/"*
-log "install -> ${STAGE}"
-if [[ "${RX_LM_QUANT_STRIP_NATIVE:-1}" == "1" ]]; then
-    cmake --install "${BUILD_DIR}" --prefix "${STAGE}" --strip
-else
-    cmake --install "${BUILD_DIR}" --prefix "${STAGE}"
-fi
-
 BIN="${STAGE}/bin"
 LIB="${STAGE}/lib"
 mkdir -p "${BIN}" "${LIB}"
+
+log "stage selected native tools -> ${STAGE}"
+for name in "${NATIVE_TARGETS[@]}"; do
+    install -m 0755 "${BUILD_DIR}/bin/${name}" "${BIN}/${name}"
+done
+shopt -s nullglob
+native_libraries=("${BUILD_DIR}/bin/"*.so*)
+shopt -u nullglob
+((${#native_libraries[@]} > 0)) || {
+    log "ERROR: no shared libraries found in ${BUILD_DIR}/bin"
+    exit 1
+}
+cp -a "${native_libraries[@]}" "${LIB}/"
+
+# llama.cpp's CMake install only owns compiled targets. Assemble the Python
+# converter beside its import packages so it remains self-contained at runtime.
+install -m 0755 "${LLAMA}/convert_hf_to_gguf.py" "${BIN}/convert_hf_to_gguf.py"
+for directory in "${REQUIRED_PYTHON_DIRS[@]}"; do
+    if [[ ! -d "${LLAMA}/${directory}" ]]; then
+        log "ERROR: missing Python converter directory: ${LLAMA}/${directory}"
+        exit 1
+    fi
+    rm -rf "${BIN:?}/${directory}"
+    cp -a "${LLAMA}/${directory}" "${BIN}/${directory}"
+done
+find "${BIN}" -type d -name __pycache__ -prune -exec rm -rf {} +
+find "${BIN}" -type f -name '*.py[co]' -delete
+
+if [[ "${RX_LM_QUANT_STRIP_NATIVE:-1}" == "1" ]]; then
+    while IFS= read -r -d '' file; do
+        if readelf -h "${file}" >/dev/null 2>&1; then
+            strip --strip-unneeded "${file}"
+        fi
+    done < <(find "${BIN}" "${LIB}" -type f -print0)
+fi
 
 # Some in-tree builds drop shared libs next to binaries; normalize to lib/.
 shopt -s nullglob
@@ -133,6 +184,10 @@ for name in llama-quantize llama-imatrix llama-perplexity reex-hw-convert; do
         exit 1
     fi
 done
+
+if [[ "${RX_LM_QUANT_VERIFY_CONVERTER:-0}" == "1" ]]; then
+    "${RX_LM_QUANT_PYTHON:-python3}" "${BIN}/convert_hf_to_gguf.py" --help >/dev/null
+fi
 
 mkdir -p "${OUT_DIR}"
 log "tar -> ${TARBALL}"

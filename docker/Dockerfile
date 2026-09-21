@@ -1,118 +1,162 @@
-# syntax=docker/dockerfile:1.7
+ARG BUILD_ENV_IMAGE=scratch
+ARG RUNTIME_ENV_IMAGE=scratch
 
-ARG CUDA_VERSION=12.8.0
-ARG UBUNTU_VERSION=22.04
+FROM ${BUILD_ENV_IMAGE} AS project-builder
 
-# ---------------------------------------------------------------------------
-# Builder: CUDA Toolkit and llama.cpp source exist only in this stage.
-# ---------------------------------------------------------------------------
-FROM nvidia/cuda:${CUDA_VERSION}-cudnn-devel-ubuntu${UBUNTU_VERSION} AS builder
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ARG DEBIAN_FRONTEND=noninteractive
+ARG CUDA_VARIANT
+ARG RX_LM_QUANT_CUDA_VERSION
+ARG RX_LM_QUANT_CUDA_ARCHITECTURES
 ARG RX_LM_QUANT_VERSION
-ARG CUDA_ARCHITECTURES=80;86;89;90;120
-ARG TORCH_CUDA_ARCH_LIST=8.0;8.6;8.9;9.0;12.0
+ARG ENV_VERSION
 
-RUN test -n "${RX_LM_QUANT_VERSION}"
+WORKDIR /opt/rx-lm-quant-src
 
-RUN sed -i \
-        -e 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g' \
-        -e 's|http://security.ubuntu.com|https://security.ubuntu.com|g' \
-        /etc/apt/sources.list \
-    && apt-get update && apt-get install -y --no-install-recommends \
-        build-essential \
-        cmake \
-        ninja-build \
-        python3 \
-        python3-dev \
-        python3-pip \
-        libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
+RUN grep -Fx "environment_role=build" /opt/rx-lm-quant-env/environment.env \
+    && grep -Fx "environment_version=${ENV_VERSION}" /opt/rx-lm-quant-env/environment.env \
+    && grep -Fx "cuda_variant=${CUDA_VARIANT}" /opt/rx-lm-quant-env/environment.env \
+    && grep -Fx "cuda_version=${RX_LM_QUANT_CUDA_VERSION}" /opt/rx-lm-quant-env/environment.env \
+    && [[ "${RX_LM_QUANT_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
-# The devel image ships libcuda.so but no SONAME symlink because the real
-# libcuda.so.1 is normally injected by the host driver at runtime.
-RUN ln -sf libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
+ENV RX_LM_QUANT_VERSION=${RX_LM_QUANT_VERSION} \
+    RX_LM_QUANT_ENABLE_CUDA=1 \
+    RX_LM_QUANT_CUDA_VERSION=${RX_LM_QUANT_CUDA_VERSION} \
+    RX_LM_QUANT_CUDA_ARCHITECTURES=${RX_LM_QUANT_CUDA_ARCHITECTURES} \
+    RX_LM_QUANT_NATIVE_OUT=/opt/project-artifacts/native \
+    RX_LM_QUANT_WHEEL_OUT=/opt/project-artifacts/wheels \
+    RX_LM_QUANT_LLAMA_BUILD_DIR=/tmp/rx-lm-quant-build/llama \
+    RX_LM_QUANT_PYTHON=python3 \
+    RX_LM_QUANT_VERIFY_CONVERTER=1 \
+    LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
+    LD_LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH}
 
-RUN --mount=type=cache,id=rx-lm-quant-pip-cu128,target=/root/.cache/pip,sharing=locked \
-    python3 -m pip install \
-        pip==25.2 \
-        setuptools==70.2.0 \
-        wheel==0.45.1
+COPY llama.cpp /opt/rx-lm-quant-src/llama.cpp
+COPY scripts/package_native.sh /opt/rx-lm-quant-src/scripts/package_native.sh
 
-WORKDIR /src
-COPY . .
+RUN printf '%s\n' "${RX_LM_QUANT_VERSION}" > VERSION \
+    && ./scripts/package_native.sh
 
-ENV RX_LM_QUANT_VERSION=${RX_LM_QUANT_VERSION}
-ENV RX_LM_QUANT_ENABLE_CUDA=1
-ENV RX_LM_QUANT_CUDA_VERSION=12.8
-ENV RX_LM_QUANT_CUDA_ARCHITECTURES=${CUDA_ARCHITECTURES}
-ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST}
-ENV RX_LM_QUANT_NATIVE_OUT=/artifacts/native
-ENV RX_LM_QUANT_WHEEL_OUT=/artifacts/wheels
-ENV RX_LM_QUANT_LLAMA_BUILD_DIR=/build/llama
-ENV RX_LM_QUANT_PYTHON=python3
-RUN printf '%s\n' "${RX_LM_QUANT_VERSION}" > /src/VERSION
-# GPU-less image builds link CUDA driver symbols against NVIDIA's stub library.
-# The stub is never copied into the runtime image; the host driver supplies libcuda.
-ENV LIBRARY_PATH=/usr/local/cuda/lib64/stubs
-ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64/stubs:${LD_LIBRARY_PATH}
+COPY README.md pyproject.toml requirements.txt /opt/rx-lm-quant-src/
+COPY quant_pipeline /opt/rx-lm-quant-src/quant_pipeline
+COPY scripts/build_wheel.sh /opt/rx-lm-quant-src/scripts/build_wheel.sh
 
-RUN --mount=type=cache,id=rx-lm-quant-pip-cu128,target=/root/.cache/pip,sharing=locked \
-    ./scripts/package_native.sh
-RUN --mount=type=cache,id=rx-lm-quant-pip-cu128,target=/root/.cache/pip,sharing=locked \
-    ./scripts/build_wheel.sh
+RUN printf '%s\n' "${RX_LM_QUANT_VERSION}" > VERSION \
+    && ./scripts/build_wheel.sh \
+    && cd /opt/project-artifacts \
+    && find native wheels -maxdepth 2 -type f -print0 \
+        | sort -z \
+        | xargs -0 sha256sum > SHA256SUMS
 
-# ---------------------------------------------------------------------------
-# Runtime: no nvcc, compiler, CMake, source tree or build intermediates.
-# ---------------------------------------------------------------------------
-FROM nvidia/cuda:${CUDA_VERSION}-runtime-ubuntu${UBUNTU_VERSION} AS runtime
 
-ARG DEBIAN_FRONTEND=noninteractive
+FROM ${RUNTIME_ENV_IMAGE} AS runtime
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG CUDA_VARIANT
+ARG RX_LM_QUANT_CUDA_VERSION
 ARG RX_LM_QUANT_VERSION
-ARG RX_LM_QUANT_DATE_TAG=""
-ARG RX_LM_QUANT_REVISION=unknown
+ARG RX_LM_QUANT_DATE_TAG
+ARG ENV_VERSION
+ARG TORCH_VERSION
+ARG PYTHON_VERSION
+ARG MIN_DRIVER_VERSION
+ARG SOURCE_REVISION=unknown
 
-RUN test -n "${RX_LM_QUANT_VERSION}"
+ENV CUDA_VARIANT=${CUDA_VARIANT} \
+    RX_LM_QUANT_CUDA_VERSION=${RX_LM_QUANT_CUDA_VERSION} \
+    RX_LM_QUANT_HOME=/opt/rx-lm-quant \
+    RX_LM_QUANT_VERSION=${RX_LM_QUANT_VERSION} \
+    PYTHONUNBUFFERED=1 \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
-LABEL org.opencontainers.image.title="rx-lm-quant" \
-      org.opencontainers.image.version="${RX_LM_QUANT_DATE_TAG:-${RX_LM_QUANT_VERSION}}" \
-      org.opencontainers.image.revision="${RX_LM_QUANT_REVISION}"
+WORKDIR /workspace
 
-RUN sed -i \
-        -e 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g' \
-        -e 's|http://security.ubuntu.com|https://security.ubuntu.com|g' \
-        /etc/apt/sources.list \
-    && apt-get update && apt-get install -y --no-install-recommends \
-        python3 \
-        python3-pip \
-        libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
+RUN grep -Fx "environment_role=runtime" /opt/rx-lm-quant-env/environment.env \
+    && grep -Fx "environment_version=${ENV_VERSION}" /opt/rx-lm-quant-env/environment.env \
+    && grep -Fx "cuda_variant=${CUDA_VARIANT}" /opt/rx-lm-quant-env/environment.env \
+    && grep -Fx "cuda_version=${RX_LM_QUANT_CUDA_VERSION}" /opt/rx-lm-quant-env/environment.env \
+    && [[ "${RX_LM_QUANT_DATE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$|^dev$ ]]
 
-RUN --mount=type=cache,id=rx-lm-quant-pip-cu128,target=/root/.cache/pip,sharing=locked \
-    python3 -m pip install \
-        torch==2.9.1 \
-        --index-url https://download.pytorch.org/whl/cu128
+COPY --from=project-builder /opt/project-artifacts /tmp/project-artifacts
+COPY examples /opt/rx-lm-quant/examples
 
-COPY requirements-release.txt /tmp/requirements-release.txt
-COPY --from=builder /artifacts/wheels/ /tmp/wheels/
-RUN --mount=type=cache,id=rx-lm-quant-pip-cu128,target=/root/.cache/pip,sharing=locked \
-    python3 -m pip install -r /tmp/requirements-release.txt \
-    && python3 -m pip install /tmp/wheels/*.whl \
-    && rm -rf /tmp/wheels /tmp/requirements-release.txt
+RUN cd /tmp/project-artifacts \
+    && sha256sum --check --strict SHA256SUMS \
+    && python3 -m pip install \
+        --no-index \
+        --no-deps \
+        /tmp/project-artifacts/wheels/*.whl \
+    && mkdir -p /opt/rx-lm-quant/metadata \
+    && tar xf /tmp/project-artifacts/native/rx-lm-quant-native-*.tar.gz \
+        -C /opt/rx-lm-quant \
+    && cp SHA256SUMS /opt/rx-lm-quant/metadata/project-SHA256SUMS \
+    && cd / \
+    && rm -rf /tmp/project-artifacts \
+    && python3 -m pip check
 
-COPY --from=builder /artifacts/native/rx-lm-quant-native-*.tar.gz /tmp/
-RUN mkdir -p /opt/rx-lm-quant \
-    && tar xf /tmp/rx-lm-quant-native-*.tar.gz -C /opt/rx-lm-quant \
-    && rm /tmp/rx-lm-quant-native-*.tar.gz
+ENV PATH="${RX_LM_QUANT_HOME}/bin:${PATH}" \
+    LD_LIBRARY_PATH="${RX_LM_QUANT_HOME}/lib:${LD_LIBRARY_PATH}"
 
-ENV RX_LM_QUANT_HOME=/opt/rx-lm-quant
-ENV PATH="${RX_LM_QUANT_HOME}/bin:${PATH}"
-ENV LD_LIBRARY_PATH="${RX_LM_QUANT_HOME}/lib:${LD_LIBRARY_PATH}"
+RUN EXPECTED_VERSION="${RX_LM_QUANT_VERSION}" \
+    EXPECTED_TORCH="${TORCH_VERSION}" \
+    EXPECTED_CUDA="${RX_LM_QUANT_CUDA_VERSION}" \
+    EXPECTED_PYTHON="${PYTHON_VERSION}" \
+    python3 - <<'PY'
+import importlib.metadata
+import os
+import subprocess
+import sys
+
+import gguf
+import quant_pipeline
+import torch
+import transformers
+
+assert quant_pipeline.__version__ == os.environ["EXPECTED_VERSION"]
+assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPECTED_TORCH"]
+assert torch.version.cuda == os.environ["EXPECTED_CUDA"]
+assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
+subprocess.run(["rx-lm-quant", "--help"], check=True, stdout=subprocess.DEVNULL)
+subprocess.run(
+    ["/opt/rx-lm-quant/bin/convert_hf_to_gguf.py", "--help"],
+    check=True,
+    stdout=subprocess.DEVNULL,
+)
+print("rx-lm-quant runtime import check passed", torch.__version__, torch.version.cuda)
+PY
+
+RUN printf '%s\n' \
+        "rx_lm_quant_version=${RX_LM_QUANT_VERSION}" \
+        "release_tag=${RX_LM_QUANT_DATE_TAG}" \
+        "environment_version=${ENV_VERSION}" \
+        "cuda_variant=${CUDA_VARIANT}" \
+        "cuda_version=${RX_LM_QUANT_CUDA_VERSION}" \
+        "torch_version=${TORCH_VERSION}" \
+        "python_version=${PYTHON_VERSION}" \
+        "minimum_driver_version=${MIN_DRIVER_VERSION}" \
+        "source_revision=${SOURCE_REVISION}" \
+        > /opt/rx-lm-quant/metadata/image.env \
+    && python3 -m pip freeze --all > /opt/rx-lm-quant/metadata/pip-freeze.txt \
+    && dpkg-query --show > /opt/rx-lm-quant/metadata/dpkg-packages.txt
 
 RUN groupadd --gid 10001 rxlm \
     && useradd --uid 10001 --gid rxlm --create-home rxlm \
-    && mkdir -p /work \
-    && chown rxlm:rxlm /work
+    && chown -R rxlm:rxlm /workspace
+
+LABEL org.opencontainers.image.title="rx-lm-quant" \
+      org.opencontainers.image.description="Offline LLM quantization and GGUF export" \
+      org.opencontainers.image.vendor="Reexen" \
+      org.opencontainers.image.licenses="BSD-3-Clause" \
+      org.opencontainers.image.version="${RX_LM_QUANT_DATE_TAG}" \
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      com.reexen.rx-lm-quant.environment.version="${ENV_VERSION}" \
+      com.reexen.rx-lm-quant.cuda.variant="${CUDA_VARIANT}" \
+      com.reexen.rx-lm-quant.cuda.version="${RX_LM_QUANT_CUDA_VERSION}" \
+      com.reexen.rx-lm-quant.driver.minimum="${MIN_DRIVER_VERSION}" \
+      com.reexen.rx-lm-quant.torch.version="${TORCH_VERSION}" \
+      com.reexen.rx-lm-quant.python.version="${PYTHON_VERSION}"
 
 USER 10001:10001
-WORKDIR /work
+CMD ["bash"]

@@ -1,0 +1,73 @@
+"""Tests for generated Docker dependency configuration."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+dependencies = _load_module("rx_lm_quant_dependencies", ROOT / "scripts/dependencies.py")
+wheelhouse = _load_module(
+    "rx_lm_quant_wheelhouse",
+    ROOT / "scripts/internal/verify_dependency_wheelhouse.py",
+)
+
+
+class DependencyConfigurationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.matrix = dependencies.load_matrix()
+
+    def test_project_ranges_accept_all_variants(self) -> None:
+        dependencies.validate_project_compatibility(self.matrix)
+
+    def test_project_version_is_semver(self) -> None:
+        self.assertEqual("1.0.0", dependencies.load_project_version())
+
+    def test_cpu_is_optional_in_bake_groups(self) -> None:
+        bake = dependencies.render_bake(self.matrix)
+        default_group = next(line for line in bake.splitlines() if line.startswith('group "default"'))
+        all_group = next(line for line in bake.splitlines() if line.startswith('group "all"'))
+        self.assertNotIn('"cpu"', default_group)
+        self.assertIn('"cpu"', all_group)
+
+    def test_generated_artifacts_are_current(self) -> None:
+        dependencies.check_generated_artifacts(self.matrix)
+
+    def test_variant_locks_are_complete(self) -> None:
+        for name in (*self.matrix["variants"], "cpu"):
+            expected = dependencies.runtime_packages(self.matrix, name)
+            actual = wheelhouse.load_requirements([dependencies.variant_lock_path(self.matrix, name)])
+            self.assertEqual(expected, actual)
+
+    def test_build_lock_matches_manifest(self) -> None:
+        actual = wheelhouse.load_requirements([dependencies.BUILD_LOCK])
+        self.assertEqual(self.matrix["build_packages"], actual)
+
+    def test_sm120_is_rejected_for_cuda_118(self) -> None:
+        invalid = json.loads(dependencies.MATRIX_PATH.read_text(encoding="utf-8"))
+        invalid["variants"]["cu118"]["cuda_architectures"].append("120")
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "variants.json"
+            path.write_text(json.dumps(invalid), encoding="utf-8")
+            with self.assertRaises(dependencies.DependencyError):
+                dependencies.load_matrix(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

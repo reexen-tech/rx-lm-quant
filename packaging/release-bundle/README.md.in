@@ -1,0 +1,46 @@
+# rx-lm-quant @DATE_TAG@
+
+The release matrix supports one CPU and three CUDA Linux x86_64 runtime images.
+This export contains: `@TARGETS@`.
+
+| Variant | CUDA | Python | Minimum NVIDIA driver |
+| --- | --- | --- | --- |
+| `cpu` | - | 3.10 | - |
+| `cu118` | 11.8 | 3.10 | 520.61.05 |
+| `cu126` | 12.6 | 3.10 | 560.35.05 |
+| `cu130` | 13.0 | 3.12 | 580.126.20 |
+
+Verify all files before use:
+
+```bash
+sha256sum --check --strict SHA256SUMS
+```
+
+Load one image, for example `cu126`:
+
+```bash
+zstd -dc rx-lm-quant-@DATE_TAG@-cu126-linux-amd64.tar.zst | docker load
+docker run --rm --gpus all rx-lm-quant:@DATE_TAG@-cu126 rx-lm-quant --help
+```
+
+The CPU image does not require NVIDIA Container Toolkit:
+
+```bash
+zstd -dc rx-lm-quant-@DATE_TAG@-cpu-linux-amd64.tar.zst | docker load
+docker run --rm rx-lm-quant:@DATE_TAG@-cpu rx-lm-quant --help
+```
+
+Mount model, dataset, and output directories for a quantization run:
+
+```bash
+docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /data/models:/models:ro \
+  -v /data/datasets:/datasets:ro \
+  -v "$PWD/workspace:/workspace" \
+  rx-lm-quant:@DATE_TAG@-cu126 \
+  rx-lm-quant /opt/rx-lm-quant/examples/config/llm_quant.json
+```
+
+The Python package version inside every image is `@VERSION@`.

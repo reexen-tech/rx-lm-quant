@@ -115,14 +115,15 @@
 #    define GGML_CUDA_USE_CUB
 #endif  // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11070
 
-// PDL host-side support (cudaLaunchKernelEx) requires CUDART >= 11.8.
-// However, this has been bugged in CTK < 12.3 for MSVC builds, see
+// PDL host-side launch attributes exist in CUDART 11.8, but the device-side
+// cudaGridDependencySynchronize/cudaTriggerProgrammaticLaunchCompletion APIs
+// used below require CUDA 12.0. They are also bugged in CTK < 12.3 on MSVC:
 // https://github.com/ggml-org/llama.cpp/pull/22522#discussion_r3302393293
 // __CUDA_ARCH__  is undefined in host passes; GPU arch check happens in device-side code.
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && \
-    (CUDART_VERSION >= 12030 || (!(defined(_MSC_VER) && !defined(__clang__)) && CUDART_VERSION >= 11080))
+    (CUDART_VERSION >= 12030 || (!(defined(_MSC_VER) && !defined(__clang__)) && CUDART_VERSION >= 12000))
 #    define GGML_CUDA_USE_PDL
-#endif  // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && (CUDART_VERSION >= 12030 || (!(defined(_MSC_VER) && !defined(__clang__)) && CUDART_VERSION >= 11080))
+#endif  // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && supported CUDA PDL toolkit
 
 static __device__ __forceinline__ void ggml_cuda_syncwarp() {
 #ifndef GGML_USE_HIP
