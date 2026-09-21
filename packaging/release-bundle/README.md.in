@@ -43,4 +43,8 @@ docker run --rm --gpus all \
   rx-lm-quant /opt/rx-lm-quant/examples/config/llm_quant.json
 ```
 
+Matching conversion, imatrix, and quantization artifacts are reused through
+their `.rx-cache.json` sidecars. Evaluation inputs do not invalidate the
+quantized GGUF. Pass `--force` before the config path to rebuild every stage.
+
 The Python package version inside every image is `@VERSION@`.

@@ -100,7 +100,22 @@ rx-lm-quant examples/config/llm_quant.json
 rx-lm-quant --dry-run examples/config/llm_quant.json
 ```
 
-## 6. 支持的硬件量化类型（`quant`）
+## 6. 产物复用
+
+转换、imatrix 和量化产物会写入同名 `.rx-cache.json` sidecar。再次运行时，只有
+产品版本、源码 revision、输入模型、校准数据、相关配置和工具二进制均一致才会
+复用。更换 `eval.dataset`、PPL context 或 chunks 不会使量化缓存失效，只重新执行
+评估；更换 `calib.dataset` 会重新生成 imatrix 并重新量化。
+
+强制忽略缓存并重新生成全部阶段：
+
+```bash
+rx-lm-quant --force examples/config/llm_quant.json
+```
+
+产物存在但 sidecar 缺失或不匹配时不会直接复用。
+
+## 7. 支持的硬件量化类型（`quant`）
 
 推荐使用以下 REEX block-64 类型，全部 block=64：
 

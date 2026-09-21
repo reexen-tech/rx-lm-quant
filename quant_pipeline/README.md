@@ -11,6 +11,7 @@ JSON 驱动的大模型量化流水线。一份配置串起 `llama-imatrix` →
 # 安装后或 runtime 镜像内使用正式 CLI
 rx-lm-quant --dry-run examples/config/llm_quant.json
 rx-lm-quant examples/config/llm_quant.json
+rx-lm-quant --force examples/config/llm_quant.json
 
 # 源码开发时也可通过 Python 模块运行
 python -m quant_pipeline examples/config/llm_quant.json

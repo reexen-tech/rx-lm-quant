@@ -13,7 +13,9 @@ _here = Path(__file__).resolve().parent
 sys.path.insert(0, str(_here.parent))
 
 import quant_pipeline.paths as paths_mod
+import quant_pipeline.pipeline as pipeline_mod
 from quant_pipeline import LLMQuantPipeline
+from quant_pipeline.cache import PipelineCache
 from quant_pipeline.schema import (
     ConfigError,
     LEGACY_SCHEMA_VERSION,
@@ -28,7 +30,11 @@ from quant_pipeline.cli import (
     build_perplexity_cmd,
     build_quantize_cmd,
 )
-from quant_pipeline.schema import hw_export_output_gguf, quantized_path
+from quant_pipeline.schema import (
+    hf_intermediate_gguf_path,
+    hw_export_output_gguf,
+    quantized_path,
+)
 
 _FAKE_BIN = None
 
@@ -233,6 +239,180 @@ def test_imatrix_from_calib_dataset():
     resolved = resolve_config(cfg)
     argv = build_imatrix_cmd(resolved)
     expect(argv is not None and "--chunks" in argv, "imatrix when calib set")
+
+
+def test_reused_imatrix_is_passed_to_quantization():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    reused = _tmp_file(".gguf")
+    cfg = _base_config(model, ppl)
+    cfg["calib"] = {"reuse_imatrix": str(reused)}
+    resolved = resolve_config(cfg)
+    expect(build_imatrix_cmd(resolved) is None, "reused imatrix skips calibration")
+    argv = build_quantize_cmd(resolved)
+    expect("--imatrix" in argv, "reused imatrix passed to quantization")
+    expect(argv[argv.index("--imatrix") + 1] == str(reused.resolve()), "imatrix path")
+
+
+def test_hf_conversion_cache_tracks_model_directory():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        weights = model / "weights.safetensors"
+        weights.write_bytes(b"weights-a")
+        evaluation = root / "eval.txt"
+        evaluation.write_text("eval", encoding="utf-8")
+        raw = _base_config(model, evaluation)
+        raw["output"] = str(root / "run")
+        pipeline = LLMQuantPipeline(raw)
+        artifact = hf_intermediate_gguf_path(pipeline.config)
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"bf16")
+        pipeline.cache.record("hf_convert", artifact)
+        expect(
+            pipeline.cache.lookup("hf_convert", artifact).hit,
+            "unchanged HF model reuses conversion",
+        )
+
+        weights.write_bytes(b"weights-b-with-a-different-size")
+        expect(
+            not pipeline.cache.lookup("hf_convert", artifact).hit,
+            "changed HF model invalidates conversion",
+        )
+
+
+def test_quant_cache_ignores_evaluation_dataset():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        eval_a = root / "eval-a.txt"
+        eval_b = root / "eval-b.txt"
+        model.write_bytes(b"model")
+        eval_a.write_text("first", encoding="utf-8")
+        eval_b.write_text("second", encoding="utf-8")
+
+        config_a = _base_config(model, eval_a)
+        config_a["output"] = str(root / "run")
+        pipeline_a = LLMQuantPipeline(config_a)
+        artifact = quantized_path(pipeline_a.config)
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"quantized")
+        pipeline_a.cache.record("quantize", artifact)
+
+        config_b = _base_config(model, eval_b)
+        config_b["output"] = str(root / "run")
+        pipeline_b = LLMQuantPipeline(config_b)
+        pipeline_b._run_quantize()
+        expect(pipeline_b.results[-1].skipped, "evaluation-only change reuses quant")
+        expect("cache hit" in pipeline_b.results[-1].skip_reason, "cache hit reason")
+
+
+def test_pipeline_reruns_evaluation_but_not_quantization():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        eval_a = root / "eval-a.txt"
+        eval_b = root / "eval-b.txt"
+        model.write_bytes(b"model")
+        eval_a.write_text("first", encoding="utf-8")
+        eval_b.write_text("second", encoding="utf-8")
+        counts = {"quantize": 0, "perplexity": 0}
+
+        def fake_run(cmd, *, stdout, stderr, env, check):
+            if "--pure" in cmd:
+                counts["quantize"] += 1
+                Path(cmd[-3]).write_bytes(b"quantized")
+            elif "-f" in cmd:
+                counts["perplexity"] += 1
+                stdout.write("Final estimate: PPL = 1.0 +/- 0.1\n")
+
+            class Result:
+                returncode = 0
+
+            return Result()
+
+        original_run = pipeline_mod.subprocess.run
+        pipeline_mod.subprocess.run = fake_run  # type: ignore[assignment]
+        try:
+            for dataset in (eval_a, eval_b):
+                config = _base_config(model, dataset)
+                config["output"] = str(root / "run")
+                LLMQuantPipeline(config).run()
+        finally:
+            pipeline_mod.subprocess.run = original_run
+
+        expect(counts["quantize"] == 1, "quantization runs once")
+        expect(counts["perplexity"] == 2, "evaluation runs for each dataset")
+
+
+def test_quant_cache_rejects_version_force_and_modified_artifact():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        dataset = root / "eval.txt"
+        artifact = root / "quantized.gguf"
+        model.write_bytes(b"model")
+        dataset.write_text("eval", encoding="utf-8")
+        artifact.write_bytes(b"quantized")
+        config = resolve_config(_base_config(model, dataset))
+
+        cache = PipelineCache(config, version="1.0.0")
+        cache.record("quantize", artifact)
+        expect(cache.lookup("quantize", artifact).hit, "matching cache")
+        expect(
+            not PipelineCache(config, version="2.0.0").lookup(
+                "quantize", artifact
+            ).hit,
+            "version change invalidates cache",
+        )
+        expect(
+            not PipelineCache(config, version="1.0.0", force=True).lookup(
+                "quantize", artifact
+            ).hit,
+            "force invalidates cache",
+        )
+
+        artifact.write_bytes(b"modified artifact")
+        expect(not cache.lookup("quantize", artifact).hit, "modified artifact")
+
+
+def test_calibration_change_invalidates_imatrix_and_quant():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        evaluation = root / "eval.txt"
+        calib_a = root / "calib-a.txt"
+        calib_b = root / "calib-b.txt"
+        model.write_bytes(b"model")
+        evaluation.write_text("eval", encoding="utf-8")
+        calib_a.write_text("first calibration", encoding="utf-8")
+        calib_b.write_text("second calibration", encoding="utf-8")
+
+        raw_a = _base_config(model, evaluation)
+        raw_a["output"] = str(root / "run")
+        raw_a["calib"] = {"dataset": str(calib_a)}
+        config_a = resolve_config(raw_a)
+        cache_a = PipelineCache(config_a, version="1.0.0")
+        imatrix = Path(config_a["experiment"]["output_dir"]) / "imatrix.gguf"
+        imatrix.parent.mkdir(parents=True)
+        imatrix.write_bytes(b"imatrix-a")
+        cache_a.record("imatrix", imatrix)
+        quantized = quantized_path(config_a)
+        quantized.write_bytes(b"quantized-a")
+        cache_a.record("quantize", quantized)
+
+        raw_b = _base_config(model, evaluation)
+        raw_b["output"] = str(root / "run")
+        raw_b["calib"] = {"dataset": str(calib_b)}
+        config_b = resolve_config(raw_b)
+        cache_b = PipelineCache(config_b, version="1.0.0")
+        expect(not cache_b.lookup("imatrix", imatrix).hit, "calibration change")
+
+        imatrix.write_bytes(b"imatrix-b")
+        cache_b.record("imatrix", imatrix)
+        expect(not cache_b.lookup("quantize", quantized).hit, "imatrix change")
 
 
 def test_hw_export_bool():

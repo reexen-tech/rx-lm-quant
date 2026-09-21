@@ -59,6 +59,8 @@ llama.cpp/**/output-*
 # ===== 日志 / 示例输出 =====
 *.log
 logs/
+runs/
+*.rx-cache.json
 examples/output/
 examples/**/output/
 

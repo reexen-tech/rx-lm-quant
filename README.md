@@ -32,6 +32,9 @@ docker run --rm --gpus all \
   rx-lm-quant --dry-run /opt/rx-lm-quant/examples/config/llm_quant.json
 ```
 
+相同版本、模型、校准输入和量化配置会复用已有转换、imatrix 和量化产物；更换
+评估数据集只重新执行 PPL。使用 `rx-lm-quant --force <config.json>` 强制重新生成。
+
 配置说明见 [examples/config/README.md](examples/config/README.md)。
 
 ## 开发

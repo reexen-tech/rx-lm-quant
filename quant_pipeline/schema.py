@@ -56,7 +56,6 @@ def _pipeline_defaults() -> Dict[str, Any]:
             "name": "unnamed_experiment",
             "description": "",
             "output_dir": "./runs/unnamed",
-            "overwrite": False,
         },
         "binaries": {},
         "model": {
@@ -206,6 +205,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     eval_cfg = raw.get("eval") or {}
 
     calib_dataset = calib.get("dataset")
+    reuse_imatrix = calib.get("reuse_imatrix")
     eval_dataset = eval_cfg.get("dataset")
 
     mixed = raw.get("mixed_precision") or []
@@ -244,15 +244,15 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
             "outtype": intermediate_type,
         },
         "calibration": {
-            "enabled": bool(calib_dataset),
+            "enabled": bool(calib_dataset or reuse_imatrix),
             "dataset_file": calib_dataset,
             "n_chunks": calib.get("chunks", 100),
-            "reuse_imatrix": calib.get("reuse_imatrix"),
+            "reuse_imatrix": reuse_imatrix,
         },
         "quantization": {
             "default_type": quant.upper(),
             "output_quantized": output_quantized,
-            "use_imatrix": bool(calib_dataset),
+            "use_imatrix": bool(calib_dataset or reuse_imatrix),
             "tensor_type_overrides": mixed,
             "output_tensor_type": advanced.get("output_tensor_type"),
             "token_embedding_type": advanced.get("token_embedding_type"),

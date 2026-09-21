@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .cache import CacheDecision, PipelineCache
 from .cli import (
     build_hw_export_cmd,
     build_imatrix_cmd,
@@ -111,11 +112,15 @@ class LLMQuantPipeline:
     pre-resolved config dict.
     """
 
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: Dict[str, Any], *, force: bool = False):
+        from . import __version__
+
         self.config: Dict[str, Any] = resolve_config(config)
         self.output_dir: Path = Path(self.config["experiment"]["output_dir"]).resolve()
+        self.cache = PipelineCache(self.config, version=__version__, force=force)
         self.results: List[StageResult] = []
         self.manifest: Dict[str, Any] = {}
+        self._cache_metadata: Dict[str, Dict[str, Any]] = {}
         self._started_at: Optional[str] = None
         self._finished_at: Optional[str] = None
         self._total_elapsed: float = 0.0
@@ -123,8 +128,10 @@ class LLMQuantPipeline:
     # --- construction --------------------------------------------------
 
     @classmethod
-    def from_json(cls, path: str | Path) -> "LLMQuantPipeline":
-        return cls(load_config(path))
+    def from_json(
+        cls, path: str | Path, *, force: bool = False
+    ) -> "LLMQuantPipeline":
+        return cls(load_config(path), force=force)
 
     # --- main entry ----------------------------------------------------
 
@@ -185,15 +192,40 @@ class LLMQuantPipeline:
                 raise ConfigError(
                     f"output_dir exists but is not a directory: {self.output_dir}"
                 )
-            if not self.config["experiment"].get("overwrite", False) and any(
-                self.output_dir.iterdir()
-            ):
-                # Non-empty: allow but warn (we never delete files).
-                print(
-                    f"[rx-lm-quant] WARNING: output_dir is non-empty: {self.output_dir}",
-                    file=sys.stderr,
-                )
         self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def _reuse_cached_stage(
+        self, stage: str, artifact: Path, decision: CacheDecision
+    ) -> StageResult:
+        print(f"[rx-lm-quant] stage={stage} reuse {artifact} ({decision.reason})")
+        result = self._run_stage(stage, None, skip_reason=f"cache hit: {decision.reason}")
+        result.extra["cache"] = {
+            "hit": True,
+            "sidecar": str(decision.sidecar),
+        }
+        if decision.metadata is not None:
+            self._cache_metadata[str(artifact.resolve())] = decision.metadata
+        return result
+
+    @staticmethod
+    def _log_cache_miss(stage: str, decision: CacheDecision) -> None:
+        print(f"[rx-lm-quant] stage={stage} cache miss: {decision.reason}")
+
+    def _record_cached_artifact(self, stage: str, artifact: Path) -> None:
+        metadata = self.cache.record(stage, artifact)
+        self._cache_metadata[str(artifact.resolve())] = metadata
+
+    def _artifact_manifest(self, artifact: Path) -> Optional[Dict[str, Any]]:
+        metadata = self._cache_metadata.get(str(artifact.resolve()))
+        if metadata is not None:
+            cached = metadata.get("artifact", {})
+            if cached.get("sha256"):
+                return {
+                    "path": str(artifact),
+                    "size_bytes": cached["size_bytes"],
+                    "sha256": cached["sha256"],
+                }
+        return _safe_hash(str(artifact))
 
     def _save_resolved_config(self) -> None:
         if not self.config["report"]["save_resolved_config"]:
@@ -244,10 +276,10 @@ class LLMQuantPipeline:
         out = {}
         imat = imatrix_path(self.config)
         if imat and imat.exists():
-            out["imatrix"] = _safe_hash(str(imat))
+            out["imatrix"] = self._artifact_manifest(imat)
         qpath = quantized_path(self.config)
         if qpath.exists():
-            out["quantized_gguf"] = _safe_hash(str(qpath))
+            out["quantized_gguf"] = self._artifact_manifest(qpath)
         if self.config.get("hw_export", {}).get("enabled"):
             hw_gguf = hw_export_output_gguf(self.config)
             if hw_gguf.exists():
@@ -372,10 +404,17 @@ class LLMQuantPipeline:
             self._run_stage("hf_convert", None, skip_reason="gguf input already set")
             return
         out_gguf = hf_intermediate_gguf_path(self.config)
+        decision = self.cache.lookup("hf_convert", out_gguf)
+        if decision.hit:
+            self.config["model"]["gguf_path"] = str(out_gguf.resolve())
+            self._reuse_cached_stage("hf_convert", out_gguf, decision)
+            return
+        self._log_cache_miss("hf_convert", decision)
         self._run_stage("hf_convert", cmd)
         if not out_gguf.is_file():
             raise RuntimeError(f"HF conversion did not produce: {out_gguf}")
         self.config["model"]["gguf_path"] = str(out_gguf.resolve())
+        self._record_cached_artifact("hf_convert", out_gguf)
 
     def _run_imatrix(self) -> None:
         cmd = build_imatrix_cmd(self.config)
@@ -388,11 +427,30 @@ class LLMQuantPipeline:
             )
             self._run_stage("imatrix", None, skip_reason=reason)
             return
+        out_imatrix = imatrix_path(self.config)
+        assert out_imatrix is not None
+        decision = self.cache.lookup("imatrix", out_imatrix)
+        if decision.hit:
+            self._reuse_cached_stage("imatrix", out_imatrix, decision)
+            return
+        self._log_cache_miss("imatrix", decision)
         self._run_stage("imatrix", cmd)
+        if not out_imatrix.is_file():
+            raise RuntimeError(f"imatrix did not produce: {out_imatrix}")
+        self._record_cached_artifact("imatrix", out_imatrix)
 
     def _run_quantize(self) -> None:
+        out_gguf = quantized_path(self.config)
+        decision = self.cache.lookup("quantize", out_gguf)
+        if decision.hit:
+            self._reuse_cached_stage("quantize", out_gguf, decision)
+            return
+        self._log_cache_miss("quantize", decision)
         cmd = build_quantize_cmd(self.config)
         self._run_stage("quantize", cmd)
+        if not out_gguf.is_file():
+            raise RuntimeError(f"quantization did not produce: {out_gguf}")
+        self._record_cached_artifact("quantize", out_gguf)
 
     def _run_hw_export(self) -> None:
         cmd = build_hw_export_cmd(self.config)
@@ -567,9 +625,14 @@ def _cli() -> None:
         action="store_true",
         help="Print the resolved CLI plan and exit (no binaries invoked)",
     )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignore matching artifact caches and rebuild all pipeline stages",
+    )
     args = p.parse_args()
 
-    pipe = LLMQuantPipeline.from_json(args.config)
+    pipe = LLMQuantPipeline.from_json(args.config, force=args.force)
     if args.dry_run:
         pipe.print_plan()
         return
