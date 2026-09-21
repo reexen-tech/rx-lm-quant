@@ -60,7 +60,15 @@ PY
         -e "VERIFY_GPU=${effective_gpu}" \
         "${image}" bash -e -u -o pipefail -c '
             rx-lm-quant --help >/dev/null
-            "${RX_LM_QUANT_HOME}/bin/convert_hf_to_gguf.py" --help >/dev/null
+            for tool in \
+                convert_hf_to_gguf.py \
+                export_awq_hf.py \
+                export_gptq_hf.py \
+                export_smoothquant_hf.py \
+                export_spinquant_hf.py \
+                validate_gptq_gguf.py; do
+                "${RX_LM_QUANT_HOME}/bin/${tool}" --help >/dev/null
+            done
             python3 -m pip check
             python3 - <<"PY"
 import importlib.metadata
@@ -72,6 +80,8 @@ import gguf
 import quant_pipeline
 import torch
 import transformers
+import accelerate
+import datasets
 
 metadata = dict(
     line.split("=", 1)

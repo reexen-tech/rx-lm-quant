@@ -37,7 +37,7 @@ COPY scripts/package_native.sh /opt/rx-lm-quant-src/scripts/package_native.sh
 RUN printf '%s\n' "${RX_LM_QUANT_VERSION}" > VERSION \
     && ./scripts/package_native.sh
 
-COPY README.md pyproject.toml requirements.txt /opt/rx-lm-quant-src/
+COPY README.md pyproject.toml /opt/rx-lm-quant-src/
 COPY quant_pipeline /opt/rx-lm-quant-src/quant_pipeline
 COPY scripts/build_wheel.sh /opt/rx-lm-quant-src/scripts/build_wheel.sh
 
@@ -113,17 +113,27 @@ import gguf
 import quant_pipeline
 import torch
 import transformers
+import accelerate
+import datasets
 
 assert quant_pipeline.__version__ == os.environ["EXPECTED_VERSION"]
 assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPECTED_TORCH"]
 assert torch.version.cuda == os.environ["EXPECTED_CUDA"]
 assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
 subprocess.run(["rx-lm-quant", "--help"], check=True, stdout=subprocess.DEVNULL)
-subprocess.run(
-    ["/opt/rx-lm-quant/bin/convert_hf_to_gguf.py", "--help"],
-    check=True,
-    stdout=subprocess.DEVNULL,
-)
+for tool in (
+    "convert_hf_to_gguf.py",
+    "export_awq_hf.py",
+    "export_gptq_hf.py",
+    "export_smoothquant_hf.py",
+    "export_spinquant_hf.py",
+    "validate_gptq_gguf.py",
+):
+    subprocess.run(
+        [f"/opt/rx-lm-quant/bin/{tool}", "--help"],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
 print("rx-lm-quant runtime import check passed", torch.__version__, torch.version.cuda)
 PY
 

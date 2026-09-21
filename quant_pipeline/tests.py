@@ -13,11 +13,14 @@ _here = Path(__file__).resolve().parent
 sys.path.insert(0, str(_here.parent))
 
 import quant_pipeline.paths as paths_mod
+import quant_pipeline.pipeline as pipeline_mod
 from quant_pipeline import LLMQuantPipeline
+from quant_pipeline.cache import PipelineCache
 from quant_pipeline.schema import (
     ConfigError,
     LEGACY_SCHEMA_VERSION,
     SCHEMA_VERSION,
+    SUPPORTED_QUANT_TYPES,
     resolve_config,
     _deep_merge,
 )
@@ -27,14 +30,37 @@ from quant_pipeline.cli import (
     build_perplexity_cmd,
     build_quantize_cmd,
 )
-from quant_pipeline.schema import hw_export_output_gguf, quantized_path
+from quant_pipeline.schema import (
+    hf_intermediate_gguf_path,
+    hw_export_output_gguf,
+    quantized_path,
+)
 
 _FAKE_BIN = None
+_FAKE_TOOL_ROOT = None
 
 
 def _patch_binaries() -> None:
-    global _FAKE_BIN
+    global _FAKE_BIN, _FAKE_TOOL_ROOT
     _FAKE_BIN = _tmp_file()
+    _FAKE_TOOL_ROOT = Path(tempfile.mkdtemp(prefix="rx-lm-quant-tools-"))
+    awq_exporter = _FAKE_TOOL_ROOT / "export_awq_hf.py"
+    exporter = _FAKE_TOOL_ROOT / "export_gptq_hf.py"
+    smoothquant_exporter = _FAKE_TOOL_ROOT / "export_smoothquant_hf.py"
+    spinquant_exporter = _FAKE_TOOL_ROOT / "export_spinquant_hf.py"
+    validator = _FAKE_TOOL_ROOT / "validate_gptq_gguf.py"
+    awq_exporter.write_text("# fake AWQ exporter\n", encoding="utf-8")
+    exporter.write_text("# fake exporter\n", encoding="utf-8")
+    smoothquant_exporter.write_text(
+        "# fake SmoothQuant exporter\n", encoding="utf-8"
+    )
+    spinquant_exporter.write_text(
+        "# fake SpinQuant exporter\n", encoding="utf-8"
+    )
+    validator.write_text("# fake validator\n", encoding="utf-8")
+    llm_quant_root = _FAKE_TOOL_ROOT / "llm_quant"
+    llm_quant_root.mkdir()
+    (llm_quant_root / "__init__.py").write_text("", encoding="utf-8")
 
     def _fake_resolve() -> Dict[str, str]:
         p = str(_FAKE_BIN)
@@ -43,6 +69,12 @@ def _patch_binaries() -> None:
             "llama_imatrix": p,
             "llama_perplexity": p,
             "convert_hf_to_gguf": p,
+            "export_awq_hf": str(awq_exporter),
+            "export_gptq_hf": str(exporter),
+            "export_smoothquant_hf": str(smoothquant_exporter),
+            "export_spinquant_hf": str(spinquant_exporter),
+            "validate_gptq_gguf": str(validator),
+            "llm_quant_root": str(llm_quant_root),
             "ld_library_path": "/tmp",
             "hw_export": p,
         }
@@ -60,7 +92,7 @@ def _tmp_file(suffix: str = ".gguf") -> Path:
 def _base_config(model_path: Path, ppl_path: Path) -> dict:
     return {
         "model": str(model_path),
-        "quant": "Q4_0",
+        "quant": "Q4_0_64",
         "eval": {"dataset": str(ppl_path)},
     }
 
@@ -74,7 +106,7 @@ def _legacy_config(model_path: Path, ppl_path: Path) -> dict:
         },
         "model": {"gguf_fp16_path": str(model_path)},
         "quantization": {
-            "default_type": "Q4_0",
+            "default_type": "Q4_0_64",
             "output_quantized": "out.gguf",
             "use_imatrix": False,
         },
@@ -82,6 +114,57 @@ def _legacy_config(model_path: Path, ppl_path: Path) -> dict:
             "enabled": True,
             "perplexity": {"dataset_file": str(ppl_path)},
         },
+    }
+
+
+def _gptq_config(
+    model_path: Path,
+    calibration_path: Path,
+    evaluation_path: Path,
+    output_path: Path,
+) -> dict:
+    return {
+        "model": str(model_path),
+        "quant": {
+            "method": "gptq",
+            "format": "Q4_0_64",
+            "calibration": {
+                "dataset": str(calibration_path),
+                "samples": 32,
+                "sequence_length": 128,
+            },
+            "scale_dtype": "bf16",
+            "expert_hessian_weighting": "route_squared",
+            "resume": True,
+        },
+        "eval": {"dataset": str(evaluation_path)},
+        "output": str(output_path),
+    }
+
+
+def _preprocess_config(
+    method: str,
+    model_path: Path,
+    calibration_path: Path,
+    evaluation_path: Path,
+    output_path: Path,
+) -> dict:
+    quant = {
+        "method": method,
+        "format": "Q4_0_64",
+        "calibration": {
+            "dataset": str(calibration_path),
+            "samples": 32,
+            "sequence_length": 128,
+        },
+    }
+    if method != "awq":
+        quant["resume"] = True
+    return {
+        "model": str(model_path),
+        "quant": quant,
+        "eval": {"dataset": str(evaluation_path)},
+        "output": str(output_path),
     }
 
 
@@ -98,14 +181,40 @@ def test_defaults_applied():
     expect(resolved["schema_version"] == SCHEMA_VERSION, "schema v2")
 
 
+def test_supported_quant_types_match_hardware_contract():
+    expect(
+        SUPPORTED_QUANT_TYPES
+        == {
+            "Q4_0_64",
+            "Q4_1_64",
+            "Q5_0_64",
+            "Q5_1_64",
+            "Q8_0_64",
+            "Q8_1_64",
+        },
+        "hardware quant types",
+    )
+
+
 def test_user_v2_output_name():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     resolved = resolve_config(_base_config(model, ppl))
-    expect(resolved["quantization"]["output_quantized"].endswith("-Q4_0.gguf"), "output name")
+    expect(
+        resolved["quantization"]["output_quantized"].endswith("-Q4_0_64.gguf"),
+        "output name",
+    )
 
 
-def test_unknown_ggml_type_rejected():
+def test_legacy_gguf_path_is_migrated():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    resolved = resolve_config(_legacy_config(model, ppl))
+    expect(resolved["model"]["gguf_path"] == str(model), "legacy GGUF path")
+    expect("gguf_fp16_path" not in resolved["model"], "legacy key removed")
+
+
+def test_unknown_quant_type_rejected():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
@@ -115,6 +224,19 @@ def test_unknown_ggml_type_rejected():
     except ConfigError:
         return
     raise AssertionError("bad quant type")
+
+
+def test_non_hardware_quant_types_rejected():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    for quant_type in ("Q4_0", "Q4_K", "Q4_K_64", "BF16"):
+        cfg = _base_config(model, ppl)
+        cfg["quant"] = quant_type
+        try:
+            resolve_config(cfg)
+        except ConfigError:
+            continue
+        raise AssertionError(f"unsupported quant type accepted: {quant_type}")
 
 
 def test_plan_is_deterministic():
@@ -128,9 +250,10 @@ def test_quantize_cmd_shape():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
-    cfg["mixed_precision"] = [{"pattern": ".*\\.attn_v\\.weight$", "type": "Q5_K"}]
+    cfg["mixed_precision"] = [{"pattern": ".*\\.attn_v\\.weight$", "type": "Q5_0_64"}]
     argv = build_quantize_cmd(resolve_config(cfg))
-    expect(argv[-2] == "Q4_0", "quant type positional")
+    expect("--pure" in argv, "non-hardware mixtures must be disabled")
+    expect(argv[-2] == "Q4_0_64", "quant type positional")
 
 
 def test_hf_plan_uses_conversion_output():
@@ -141,11 +264,164 @@ def test_hf_plan_uses_conversion_output():
         expected = str(
             Path.cwd()
             / "runs"
-            / f"{Path(model_dir).name}-Q4_0"
-            / f"{Path(model_dir).name}-f16.gguf"
+            / f"{Path(model_dir).name}-Q4_0_64"
+            / f"{Path(model_dir).name}-bf16.gguf"
         )
+        convert = plan["hf_convert"]
+        expect(convert[convert.index("--outtype") + 1] == "bf16", "HF output type")
+        expect("--reex-outtype-all" in convert, "all HF tensors must use BF16")
         expect(plan["quantize"][-4] == expected, "HF quantize input")
         expect("None" not in plan["quantize"], "HF plan must not contain None")
+
+
+def test_hf_intermediate_type_is_configurable():
+    with tempfile.TemporaryDirectory() as model_dir:
+        (Path(model_dir) / "config.json").write_text("{}", encoding="utf-8")
+        ppl = _tmp_file(".txt")
+        for configured_type, outtype in (("FP16", "f16"), ("FP32", "f32")):
+            cfg = _base_config(Path(model_dir), ppl)
+            cfg["advanced"] = {"intermediate_gguf_type": configured_type}
+            plan = LLMQuantPipeline(cfg).plan()
+            convert = plan["hf_convert"]
+            expected = str(
+                Path.cwd()
+                / "runs"
+                / f"{Path(model_dir).name}-Q4_0_64"
+                / f"{Path(model_dir).name}-{outtype}.gguf"
+            )
+            expect(convert[convert.index("--outtype") + 1] == outtype, "HF output type")
+            expect("--reex-outtype-all" in convert, "all HF tensors use selected type")
+            expect(plan["quantize"][-4] == expected, "configurable HF input")
+
+
+def test_gptq_method_plan_uses_direct_packed_conversion():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text(
+            '{"model_type":"qwen3_5_moe"}', encoding="utf-8"
+        )
+        calibration = root / "calib.jsonl"
+        evaluation = root / "eval.txt"
+        calibration.write_text('{"text":"calibration"}\n', encoding="utf-8")
+        evaluation.write_text("eval", encoding="utf-8")
+        pipeline = LLMQuantPipeline(
+            _gptq_config(model, calibration, evaluation, root / "run")
+        )
+        plan = pipeline.plan()
+        expect(pipeline.config["quantization"]["method"] == "gptq", "method")
+        expect("gptq" in plan, "GPTQ exporter stage")
+        expect("--format" in plan["gptq"], "GPTQ format")
+        expect("--reex-outtype-all" in plan["quantize"], "packed converter")
+        expect("--no-mtp" in plan["quantize"], "Qwen3.5 excludes MTP")
+        expect("--pure" not in plan["quantize"], "no RTN quantizer")
+        expect("--sidecar" in plan["validate"], "GPTQ validation")
+        forced = LLMQuantPipeline(
+            _gptq_config(model, calibration, evaluation, root / "forced"),
+            force=True,
+        ).plan()
+        expect("--resume" not in forced["gptq"], "force disables GPTQ resume")
+
+
+def test_gptq_rejects_unsupported_format():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        calibration = root / "calib.jsonl"
+        evaluation = root / "eval.txt"
+        calibration.write_text('{"text":"calibration"}\n', encoding="utf-8")
+        evaluation.write_text("eval", encoding="utf-8")
+        config = _gptq_config(model, calibration, evaluation, root / "run")
+        config["quant"]["format"] = "Q5_0_64"
+        try:
+            resolve_config(config)
+        except ConfigError:
+            return
+        raise AssertionError("unsupported GPTQ format accepted")
+
+
+def test_method_config_rejects_unknown_fields():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        calibration = root / "calib.jsonl"
+        evaluation = root / "eval.txt"
+        calibration.write_text('{"text":"calibration"}\n', encoding="utf-8")
+        evaluation.write_text("eval", encoding="utf-8")
+        config = _gptq_config(model, calibration, evaluation, root / "run")
+        config["quant"]["sequnce_length"] = 512
+        try:
+            resolve_config(config)
+        except ConfigError:
+            return
+        raise AssertionError("unknown method field accepted")
+
+
+def test_awq_and_smoothquant_method_plans_feed_rtn():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        calibration = root / "calib.jsonl"
+        evaluation = root / "eval.txt"
+        calibration.write_text('{"text":"calibration"}\n', encoding="utf-8")
+        evaluation.write_text("eval", encoding="utf-8")
+
+        awq = LLMQuantPipeline(
+            _preprocess_config("awq", model, calibration, evaluation, root / "awq")
+        ).plan()
+        expect("awq" in awq, "AWQ stage")
+        expect("--no_zero_point" in awq["awq"], "symmetric AWQ search")
+        expect("hf_convert" in awq and "quantize" in awq, "AWQ feeds RTN")
+
+        smooth = LLMQuantPipeline(
+            _preprocess_config(
+                "smoothquant", model, calibration, evaluation, root / "smooth"
+            )
+        ).plan()
+        expect("smoothquant" in smooth, "SmoothQuant stage")
+        expect("--resume_act_scales" in smooth["smoothquant"], "SQ resume")
+        expect("hf_convert" in smooth and "quantize" in smooth, "SQ feeds RTN")
+
+
+def test_spinquant_method_plan_uses_safe_packed_preset():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        calibration = root / "calib.jsonl"
+        evaluation = root / "eval.txt"
+        calibration.write_text('{"text":"calibration"}\n', encoding="utf-8")
+        evaluation.write_text("eval", encoding="utf-8")
+        config = _gptq_config(model, calibration, evaluation, root / "run")
+        config["quant"]["method"] = "spinquant"
+        config["quant"]["seed"] = 7
+        plan = LLMQuantPipeline(config).plan()
+        command = plan["spinquant"]
+        expect("--no-apply_r2" in command, "R2 disabled")
+        expect("--no-apply_r4" in command, "R4 disabled")
+        expect(command[command.index("--seed") + 1] == "7", "SpinQuant seed")
+        expect("--reex-outtype-all" in plan["quantize"], "packed converter")
+        expect("--sidecar" in plan["validate"], "packed validation")
+
+
+def test_quantized_intermediate_type_rejected():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    cfg = _base_config(model, ppl)
+    cfg["advanced"] = {"intermediate_gguf_type": "q8_0"}
+    try:
+        resolve_config(cfg)
+    except ConfigError:
+        return
+    raise AssertionError("quantized intermediate type accepted")
 
 
 def test_imatrix_from_calib_dataset():
@@ -157,6 +433,310 @@ def test_imatrix_from_calib_dataset():
     resolved = resolve_config(cfg)
     argv = build_imatrix_cmd(resolved)
     expect(argv is not None and "--chunks" in argv, "imatrix when calib set")
+
+
+def test_reused_imatrix_is_passed_to_quantization():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    reused = _tmp_file(".gguf")
+    cfg = _base_config(model, ppl)
+    cfg["calib"] = {"reuse_imatrix": str(reused)}
+    resolved = resolve_config(cfg)
+    expect(build_imatrix_cmd(resolved) is None, "reused imatrix skips calibration")
+    argv = build_quantize_cmd(resolved)
+    expect("--imatrix" in argv, "reused imatrix passed to quantization")
+    expect(argv[argv.index("--imatrix") + 1] == str(reused.resolve()), "imatrix path")
+
+
+def test_hf_conversion_cache_tracks_model_directory():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        weights = model / "weights.safetensors"
+        weights.write_bytes(b"weights-a")
+        evaluation = root / "eval.txt"
+        evaluation.write_text("eval", encoding="utf-8")
+        raw = _base_config(model, evaluation)
+        raw["output"] = str(root / "run")
+        pipeline = LLMQuantPipeline(raw)
+        artifact = hf_intermediate_gguf_path(pipeline.config)
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"bf16")
+        pipeline.cache.record("hf_convert", artifact)
+        expect(
+            pipeline.cache.lookup("hf_convert", artifact).hit,
+            "unchanged HF model reuses conversion",
+        )
+
+        weights.write_bytes(b"weights-b-with-a-different-size")
+        expect(
+            not pipeline.cache.lookup("hf_convert", artifact).hit,
+            "changed HF model invalidates conversion",
+        )
+
+
+def test_quant_cache_ignores_evaluation_dataset():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        eval_a = root / "eval-a.txt"
+        eval_b = root / "eval-b.txt"
+        model.write_bytes(b"model")
+        eval_a.write_text("first", encoding="utf-8")
+        eval_b.write_text("second", encoding="utf-8")
+
+        config_a = _base_config(model, eval_a)
+        config_a["output"] = str(root / "run")
+        pipeline_a = LLMQuantPipeline(config_a)
+        artifact = quantized_path(pipeline_a.config)
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"quantized")
+        pipeline_a.cache.record("quantize", artifact)
+
+        config_b = _base_config(model, eval_b)
+        config_b["output"] = str(root / "run")
+        pipeline_b = LLMQuantPipeline(config_b)
+        pipeline_b._run_quantize()
+        expect(pipeline_b.results[-1].skipped, "evaluation-only change reuses quant")
+        expect("cache hit" in pipeline_b.results[-1].skip_reason, "cache hit reason")
+
+
+def test_pipeline_reruns_evaluation_but_not_quantization():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        eval_a = root / "eval-a.txt"
+        eval_b = root / "eval-b.txt"
+        model.write_bytes(b"model")
+        eval_a.write_text("first", encoding="utf-8")
+        eval_b.write_text("second", encoding="utf-8")
+        counts = {"quantize": 0, "perplexity": 0}
+
+        def fake_run(cmd, *, stdout, stderr, env, check):
+            if "--pure" in cmd:
+                counts["quantize"] += 1
+                Path(cmd[-3]).write_bytes(b"quantized")
+            elif "-f" in cmd:
+                counts["perplexity"] += 1
+                stdout.write("Final estimate: PPL = 1.0 +/- 0.1\n")
+
+            class Result:
+                returncode = 0
+
+            return Result()
+
+        original_run = pipeline_mod.subprocess.run
+        pipeline_mod.subprocess.run = fake_run  # type: ignore[assignment]
+        try:
+            for dataset in (eval_a, eval_b):
+                config = _base_config(model, dataset)
+                config["output"] = str(root / "run")
+                LLMQuantPipeline(config).run()
+        finally:
+            pipeline_mod.subprocess.run = original_run
+
+        expect(counts["quantize"] == 1, "quantization runs once")
+        expect(counts["perplexity"] == 2, "evaluation runs for each dataset")
+
+
+def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        (model / "model.safetensors").write_bytes(b"weights")
+        calibration = root / "calib.jsonl"
+        eval_a = root / "eval-a.txt"
+        eval_b = root / "eval-b.txt"
+        calibration.write_text('{"text":"calibration"}\n', encoding="utf-8")
+        eval_a.write_text("first", encoding="utf-8")
+        eval_b.write_text("second", encoding="utf-8")
+        counts = {"gptq": 0, "convert": 0, "validate": 0, "perplexity": 0}
+
+        def fake_run(cmd, *, stdout, stderr, env, check):
+            if "--model_path" in cmd:
+                counts["gptq"] += 1
+                staging = Path(cmd[cmd.index("--output_dir") + 1])
+                staging.mkdir(parents=True, exist_ok=True)
+                (staging / "config.json").write_text("{}", encoding="utf-8")
+                (staging / "model.safetensors").write_bytes(b"staging")
+                (staging / "gptq_q4_0_64.pt").write_bytes(b"sidecar")
+                (staging / "gptq_export_meta.json").write_text(
+                    '{"sidecar":"gptq_q4_0_64.pt"}', encoding="utf-8"
+                )
+            elif "--sidecar" in cmd:
+                counts["validate"] += 1
+            elif "--reex-outtype-all" in cmd:
+                counts["convert"] += 1
+                Path(cmd[cmd.index("--outfile") + 1]).write_bytes(b"packed-gguf")
+            elif "-f" in cmd:
+                counts["perplexity"] += 1
+                stdout.write("Final estimate: PPL = 1.0 +/- 0.1\n")
+
+            class Result:
+                returncode = 0
+
+            return Result()
+
+        original_run = pipeline_mod.subprocess.run
+        pipeline_mod.subprocess.run = fake_run  # type: ignore[assignment]
+        try:
+            for dataset in (eval_a, eval_b):
+                config = _gptq_config(
+                    model, calibration, dataset, root / "run"
+                )
+                LLMQuantPipeline(config).run()
+        finally:
+            pipeline_mod.subprocess.run = original_run
+
+        expect(counts["gptq"] == 1, "GPTQ preprocessing runs once")
+        expect(counts["convert"] == 1, "packed conversion runs once")
+        expect(counts["validate"] == 1, "GPTQ validation runs once")
+        expect(counts["perplexity"] == 2, "each evaluation runs")
+
+
+def test_preprocessing_methods_reuse_staging_across_evaluations():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        (model / "model.safetensors").write_bytes(b"weights")
+        calibration = root / "calib.jsonl"
+        eval_a = root / "eval-a.txt"
+        eval_b = root / "eval-b.txt"
+        calibration.write_text('{"text":"calibration"}\n', encoding="utf-8")
+        eval_a.write_text("first", encoding="utf-8")
+        eval_b.write_text("second", encoding="utf-8")
+        counts = {
+            method: {"preprocess": 0, "convert": 0, "quantize": 0, "ppl": 0}
+            for method in ("awq", "smoothquant")
+        }
+        active_method = ""
+
+        def fake_run(cmd, *, stdout, stderr, env, check):
+            nonlocal active_method
+            if "--w_bit" in cmd or "--calibration-mode" in cmd:
+                active_method = "awq" if "--w_bit" in cmd else "smoothquant"
+                counts[active_method]["preprocess"] += 1
+                staging = Path(cmd[cmd.index("--output_dir") + 1])
+                staging.mkdir(parents=True, exist_ok=True)
+                (staging / "config.json").write_text("{}", encoding="utf-8")
+                (staging / "model.safetensors").write_bytes(b"staging")
+                marker = (
+                    "awq_export_meta.json"
+                    if active_method == "awq"
+                    else "smoothquant_export_meta.json"
+                )
+                (staging / marker).write_text("{}", encoding="utf-8")
+            elif "--reex-outtype-all" in cmd:
+                counts[active_method]["convert"] += 1
+                Path(cmd[cmd.index("--outfile") + 1]).write_bytes(b"float-gguf")
+            elif "--pure" in cmd:
+                counts[active_method]["quantize"] += 1
+                Path(cmd[-3]).write_bytes(b"quantized")
+            elif "-f" in cmd:
+                counts[active_method]["ppl"] += 1
+                stdout.write("Final estimate: PPL = 1.0 +/- 0.1\n")
+
+            class Result:
+                returncode = 0
+
+            return Result()
+
+        original_run = pipeline_mod.subprocess.run
+        pipeline_mod.subprocess.run = fake_run  # type: ignore[assignment]
+        try:
+            for method in ("awq", "smoothquant"):
+                active_method = method
+                for dataset in (eval_a, eval_b):
+                    config = _preprocess_config(
+                        method,
+                        model,
+                        calibration,
+                        dataset,
+                        root / method,
+                    )
+                    LLMQuantPipeline(config).run()
+        finally:
+            pipeline_mod.subprocess.run = original_run
+
+        for method in ("awq", "smoothquant"):
+            expect(counts[method]["preprocess"] == 1, f"{method} preprocess")
+            expect(counts[method]["convert"] == 1, f"{method} conversion")
+            expect(counts[method]["quantize"] == 1, f"{method} quantization")
+            expect(counts[method]["ppl"] == 2, f"{method} evaluations")
+
+
+def test_quant_cache_rejects_version_force_and_modified_artifact():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        dataset = root / "eval.txt"
+        artifact = root / "quantized.gguf"
+        model.write_bytes(b"model")
+        dataset.write_text("eval", encoding="utf-8")
+        artifact.write_bytes(b"quantized")
+        config = resolve_config(_base_config(model, dataset))
+
+        cache = PipelineCache(config, version="1.0.0")
+        cache.record("quantize", artifact)
+        expect(cache.lookup("quantize", artifact).hit, "matching cache")
+        expect(
+            not PipelineCache(config, version="2.0.0").lookup(
+                "quantize", artifact
+            ).hit,
+            "version change invalidates cache",
+        )
+        expect(
+            not PipelineCache(config, version="1.0.0", force=True).lookup(
+                "quantize", artifact
+            ).hit,
+            "force invalidates cache",
+        )
+
+        artifact.write_bytes(b"modified artifact")
+        expect(not cache.lookup("quantize", artifact).hit, "modified artifact")
+
+
+def test_calibration_change_invalidates_imatrix_and_quant():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        evaluation = root / "eval.txt"
+        calib_a = root / "calib-a.txt"
+        calib_b = root / "calib-b.txt"
+        model.write_bytes(b"model")
+        evaluation.write_text("eval", encoding="utf-8")
+        calib_a.write_text("first calibration", encoding="utf-8")
+        calib_b.write_text("second calibration", encoding="utf-8")
+
+        raw_a = _base_config(model, evaluation)
+        raw_a["output"] = str(root / "run")
+        raw_a["calib"] = {"dataset": str(calib_a)}
+        config_a = resolve_config(raw_a)
+        cache_a = PipelineCache(config_a, version="1.0.0")
+        imatrix = Path(config_a["experiment"]["output_dir"]) / "imatrix.gguf"
+        imatrix.parent.mkdir(parents=True)
+        imatrix.write_bytes(b"imatrix-a")
+        cache_a.record("imatrix", imatrix)
+        quantized = quantized_path(config_a)
+        quantized.write_bytes(b"quantized-a")
+        cache_a.record("quantize", quantized)
+
+        raw_b = _base_config(model, evaluation)
+        raw_b["output"] = str(root / "run")
+        raw_b["calib"] = {"dataset": str(calib_b)}
+        config_b = resolve_config(raw_b)
+        cache_b = PipelineCache(config_b, version="1.0.0")
+        expect(not cache_b.lookup("imatrix", imatrix).hit, "calibration change")
+
+        imatrix.write_bytes(b"imatrix-b")
+        cache_b.record("imatrix", imatrix)
+        expect(not cache_b.lookup("quantize", quantized).hit, "imatrix change")
 
 
 def test_hw_export_bool():

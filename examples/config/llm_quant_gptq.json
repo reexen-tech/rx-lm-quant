@@ -1,0 +1,19 @@
+{
+  "model": "/models/Qwen/Qwen3.5-35B-A3B",
+  "quant": {
+    "method": "gptq",
+    "format": "Q4_0_64",
+    "calibration": {
+      "dataset": "/datasets/calibration.jsonl",
+      "samples": 128,
+      "sequence_length": 512
+    },
+    "scale_dtype": "bf16",
+    "expert_hessian_weighting": "route_squared",
+    "resume": true
+  },
+  "eval": {
+    "dataset": "/datasets/test.txt"
+  },
+  "output": "/workspace/runs/Qwen3.5-35B-A3B-gptq-q4-0-64"
+}

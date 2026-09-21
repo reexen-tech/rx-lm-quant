@@ -1,0 +1,17 @@
+{
+  "model": "/models/Qwen/Qwen3.5-35B-A3B",
+  "quant": {
+    "method": "awq",
+    "format": "Q4_0_64",
+    "calibration": {
+      "dataset": "/datasets/calibration.jsonl",
+      "samples": 128,
+      "sequence_length": 512
+    },
+    "dtype": "auto"
+  },
+  "eval": {
+    "dataset": "/datasets/test.txt"
+  },
+  "output": "/workspace/runs/Qwen3.5-35B-A3B-awq-q4-0-64"
+}

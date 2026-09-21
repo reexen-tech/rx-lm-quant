@@ -1,7 +1,0 @@
-# quant_pipeline 运行时（编排层只用标准库；HF→GGUF 需要下列包）
-tqdm>=4.66
-PyYAML>=6.0
-sentencepiece>=0.2.0
-transformers>=4.44
-gguf>=0.10
-protobuf>=4.25

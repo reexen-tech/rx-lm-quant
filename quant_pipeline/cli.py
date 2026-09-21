@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .schema import (
-    hf_gguf_intermediate_path,
+    hf_intermediate_gguf_path,
     imatrix_path,
     quantized_path,
     hw_export_input,
@@ -28,8 +28,8 @@ def _str(value: Any) -> str:
 
 def _input_gguf_path(cfg: Dict[str, Any]) -> Path:
     """Return an existing GGUF input or the planned HF conversion output."""
-    gguf = cfg["model"].get("gguf_fp16_path")
-    return Path(gguf) if gguf else hf_gguf_intermediate_path(cfg)
+    gguf = cfg["model"].get("gguf_path")
+    return Path(gguf) if gguf else hf_intermediate_gguf_path(cfg)
 
 
 def build_imatrix_cmd(cfg: Dict[str, Any]) -> Optional[List[str]]:

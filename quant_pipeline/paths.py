@@ -81,6 +81,29 @@ def resolve_convert_hf_script(bin_dir: Path) -> str:
     )
 
 
+def resolve_python_tool(bin_dir: Path, name: str) -> str:
+    candidates = [bin_dir / name, _LLAMA_CPP_ROOT / name]
+    if name == "export_smoothquant_hf.py":
+        candidates.append(
+            _LLAMA_CPP_ROOT
+            / "llm_quant"
+            / "smoothquant"
+            / "scripts"
+            / name
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate.resolve())
+    raise NativeBinaryError(f"Python tool not found: {name}")
+
+
+def resolve_llm_quant_root(bin_dir: Path) -> str:
+    for candidate in (bin_dir / "llm_quant", _LLAMA_CPP_ROOT / "llm_quant"):
+        if candidate.is_dir():
+            return str(candidate.resolve())
+    raise NativeBinaryError("llm_quant package directory not found")
+
+
 def resolve_hw_export_binary(bin_dir: Path) -> str:
     for cand in (
         bin_dir / "reex-hw-convert",
@@ -106,6 +129,16 @@ def resolve_binaries() -> Dict[str, str]:
         "llama_imatrix": _tool_path(bin_dir, "llama-imatrix"),
         "llama_perplexity": _tool_path(bin_dir, "llama-perplexity"),
         "convert_hf_to_gguf": resolve_convert_hf_script(bin_dir),
+        "export_awq_hf": resolve_python_tool(bin_dir, "export_awq_hf.py"),
+        "export_gptq_hf": resolve_python_tool(bin_dir, "export_gptq_hf.py"),
+        "export_smoothquant_hf": resolve_python_tool(
+            bin_dir, "export_smoothquant_hf.py"
+        ),
+        "export_spinquant_hf": resolve_python_tool(
+            bin_dir, "export_spinquant_hf.py"
+        ),
+        "validate_gptq_gguf": resolve_python_tool(bin_dir, "validate_gptq_gguf.py"),
+        "llm_quant_root": resolve_llm_quant_root(bin_dir),
         "ld_library_path": ":".join(ld_parts),
         "hw_export": resolve_hw_export_binary(bin_dir),
     }

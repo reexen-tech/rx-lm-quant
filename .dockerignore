@@ -1,6 +1,8 @@
 .git
 .release
 tmp
+runs
+**/*.rx-cache.json
 
 **/__pycache__
 **/*.py[cod]

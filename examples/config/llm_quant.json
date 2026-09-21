@@ -4,6 +4,5 @@
   "eval": {
     "dataset": "/datasets/test.txt"
   },
-  "hw_export": true,
   "output": "/workspace/runs/Qwen3.5-35B-A3B-q4-0-64"
 }

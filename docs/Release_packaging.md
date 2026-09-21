@@ -14,12 +14,13 @@ Dockerfile
   runtime-env -> install project artifacts -> user runtime
 ```
 
-环境版本默认是 `deps-v1`，只有 CUDA、Python、Torch、Ubuntu、工具链或锁定依赖
+环境版本默认是 `deps-v2`，只有 CUDA、Python、Torch、Ubuntu、工具链或锁定依赖
 变化时递增。普通源码和产品版本变化继续复用已有环境镜像。
 
 ## 依赖矩阵
 
-`docker/variants.json` 是唯一手工维护入口。以下文件由
+项目直接依赖及其兼容范围维护在 `pyproject.toml`。Docker 环境的完整精确依赖
+矩阵只在 `docker/variants.json` 中手工维护；以下文件由
 `python3 scripts/dependencies.py lock` 生成，不应直接修改：
 
 - `docker/docker-bake.hcl`
@@ -42,19 +43,19 @@ Dockerfile
 每个变体对应一对镜像：
 
 ```text
-rx-lm-quant-build-env:deps-v1-cu118
-rx-lm-quant-runtime-env:deps-v1-cu118
+rx-lm-quant-build-env:deps-v2-cu118
+rx-lm-quant-runtime-env:deps-v2-cu118
 ```
 
 `cu126` 和 `cu130` 同理。导出或加载可搬运环境：
 
-CPU 环境使用 `rx-lm-quant-build-env:deps-v1-cpu` 和
-`rx-lm-quant-runtime-env:deps-v1-cpu`，不包含 CUDA 工具链或 NVIDIA wheel。
+CPU 环境使用 `rx-lm-quant-build-env:deps-v2-cpu` 和
+`rx-lm-quant-runtime-env:deps-v2-cpu`，不包含 CUDA 工具链或 NVIDIA wheel。
 CPU 环境不是默认目标，需要执行 `./scripts/environment/build.sh --no-export cpu`。
 
 ```bash
 ./scripts/environment/export.sh
-./scripts/environment/load.sh --directory .release/environment-images/deps-v1
+./scripts/environment/load.sh --directory .release/environment-images/deps-v2
 ```
 
 ## 产品镜像
@@ -87,7 +88,8 @@ README、ChangeLog 和统一 `SHA256SUMS`。
 - 环境角色、环境版本、CUDA/Python/Torch 版本；
 - `pip check` 和项目 wheel 版本；
 - `rx-lm-quant --help`；
-- `convert_hf_to_gguf.py --help` 及完整 Python 导入链；
+- converter、GPTQ/AWQ/SmoothQuant/SpinQuant exporter 和 GPTQ validator 的
+  `--help` 及完整 Python 导入链；
 - 四个 native 工具及其动态库解析；
 - GPU Torch 张量运算和 native 工具启动。
 

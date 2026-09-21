@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 try:
+    import tomllib
+except ImportError:  # Python 3.10 build images
+    from pip._vendor import tomli as tomllib
+
+try:
     from packaging.requirements import Requirement
     from packaging.specifiers import SpecifierSet
     from packaging.utils import canonicalize_name
@@ -33,7 +38,7 @@ VERSION_PATH = ROOT / "VERSION"
 BAKE_PATH = ROOT / "docker" / "docker-bake.hcl"
 LOCK_DIR = ROOT / "docker" / "requirements"
 BUILD_LOCK = LOCK_DIR / "build.lock"
-PROJECT_REQUIREMENTS = (ROOT / "requirements.txt", ROOT / "requirements-release.txt")
+PYPROJECT_PATH = ROOT / "pyproject.toml"
 WHEELHOUSE_VERIFIER = ROOT / "scripts" / "internal" / "verify_dependency_wheelhouse.py"
 
 
@@ -155,21 +160,25 @@ def variant_lock_path(matrix: Mapping[str, Any], variant_name: str) -> Path:
     return LOCK_DIR / f"{variant_name}-py{python_tag}.lock"
 
 
-def _load_requirements(path: Path) -> list[Requirement]:
-    requirements = []
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if line and not line.startswith("#"):
-            requirements.append(Requirement(line))
-    return requirements
+def load_project_metadata(
+    path: Path = PYPROJECT_PATH,
+) -> tuple[SpecifierSet, list[Requirement]]:
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    project = data.get("project", {})
+
+    python_specifier = project.get("requires-python")
+    if not isinstance(python_specifier, str) or not python_specifier:
+        raise DependencyError("pyproject.toml must define project.requires-python")
+
+    dependencies = project.get("dependencies")
+    if not isinstance(dependencies, list) or not dependencies:
+        raise DependencyError("pyproject.toml must define project.dependencies")
+    requirements = [Requirement(line) for line in dependencies]
+    return SpecifierSet(python_specifier), requirements
 
 
 def validate_project_compatibility(matrix: Mapping[str, Any]) -> None:
-    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    match = re.search(r'^requires-python\s*=\s*"([^"]+)"', pyproject, re.MULTILINE)
-    if not match:
-        raise DependencyError("pyproject.toml has no requires-python")
-    python_range = SpecifierSet(match.group(1))
+    python_range, requirements = load_project_metadata()
     for name, variant in matrix["variants"].items():
         if Version(variant["python_version"]) not in python_range:
             raise DependencyError(f"{name}: Python {variant['python_version']} is outside {python_range}")
@@ -178,15 +187,21 @@ def validate_project_compatibility(matrix: Mapping[str, Any]) -> None:
         raise DependencyError(f"cpu: Python {cpu_python} is outside {python_range}")
 
     release_pins = matrix["common_packages"]
-    for path in PROJECT_REQUIREMENTS:
-        for requirement in _load_requirements(path):
-            name = canonicalize_name(requirement.name)
-            if name not in release_pins:
-                raise DependencyError(f"{path.name}: {name} is missing from common_packages")
-            if Version(release_pins[name]) not in requirement.specifier:
-                raise DependencyError(
-                    f"{path.name}: locked {name}=={release_pins[name]} violates {requirement.specifier}"
-                )
+    for requirement in requirements:
+        if requirement.marker is not None or requirement.url is not None:
+            raise DependencyError(
+                f"project dependency must be an unconditional version range: {requirement}"
+            )
+        name = canonicalize_name(requirement.name)
+        if name not in release_pins:
+            raise DependencyError(f"project dependency is not locked: {name}")
+        version = Version(release_pins[name])
+        if requirement.specifier and not requirement.specifier.contains(
+            version, prereleases=True
+        ):
+            raise DependencyError(
+                f"locked {name}=={version} is outside {requirement.specifier}"
+            )
 
 
 def render_lock(packages: Mapping[str, str], description: str) -> str:
