@@ -1,89 +1,95 @@
 # rx-lm-quant
 
-大模型离线量化工具：JSON 驱动的 `quant_pipeline` 流水线，以及内嵌 REEX
-定制 `llama.cpp` 的转换、量化和 PPL 工具。
+`rx-lm-quant` 是面向 REEX block-64 硬件格式的大模型离线量化工具。项目使用一份
+JSON 配置完成 HuggingFace 模型转换、校准、量化、缓存复用和 PPL 评测，并生成
+可审计的 manifest 与 Markdown 报告。
 
-## 能力
+## 支持范围
 
-- Hugging Face 权重转换为 GGUF
-- REEX block-64 和混合精度量化
-- RTN、GPTQ、AWQ、SmoothQuant 和安全 SpinQuant 流程
-- imatrix 校准与 PPL 评估
-- Linux x86_64 多 CUDA Docker 交付
+- 输入：HuggingFace 模型目录或浮点 GGUF。
+- 输出：`Q4_0_64`、`Q4_1_64`、`Q5_0_64`、`Q5_1_64`、`Q8_0_64`、
+  `Q8_1_64`。
+- 方法：默认 block-64 量化、GPTQ、AWQ、SmoothQuant、SpinQuant R1 + GPTQ。
+- 平台：Linux x86_64、CPU，以及 CUDA 11.8、12.6、13.0 runtime 镜像。
+- 评测：可选 PPL；更换评测数据不会使量化缓存失效。
 
-## Runtime 镜像
+标准 GGML 量化类型和 K-quant 不属于产品输出格式。SpinQuant R2/R4 需要额外的
+推理运行时支持，当前流程固定使用 R1。
 
-| 变体 | Python | CUDA | 编译架构 | 最低 NVIDIA Driver |
-| --- | --- | --- | --- | --- |
-| `cpu`（可选） | 3.10 | - | x86_64 | - |
-| `cu118` | 3.10 | 11.8 | 80、86、89、90 | 520.61.05 |
-| `cu126` | 3.10 | 12.6 | 80、86、89、90 | 560.35.05 |
-| `cu130` | 3.12 | 13.0 | 80、86、89、90、120 | 580.126.20 |
+## 快速开始
 
-镜像标签为 `rx-lm-quant:v1.0.0-cpu`、`-cu118`、`-cu126`、`-cu130`。三个
-GPU 镜像分别包含一套 CUDA 用户态环境，不在单个镜像中混装多套 CUDA。
+以下流程使用 CUDA 12.6 runtime 镜像。宿主机需要 Docker、NVIDIA Container
+Toolkit、兼容驱动、模型目录、评测数据和可写工作目录。镜像选择规则见
+[用户指南](docs/user-guide.md)。
 
-## 使用
+在 `/path/to/workspace/config.json` 写入：
+
+```json
+{
+  "model": "/models/Qwen3.5-9B",
+  "quant": "Q4_0_64",
+  "eval": "/datasets/test.txt",
+  "output": "/workspace/runs/Qwen3.5-9B-Q4_0_64"
+}
+```
+
+在任意宿主机目录执行预检：
 
 ```bash
 docker run --rm --gpus all \
-  -v /data/models:/models:ro \
-  -v "$PWD/workspace:/workspace" \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
   rx-lm-quant:v1.0.0-cu126 \
-  rx-lm-quant --dry-run /opt/rx-lm-quant/examples/config/llm_quant.json
+  rx-lm-quant --dry-run /workspace/config.json
 ```
 
-相同版本、模型、校准输入和量化配置会复用已有转换、imatrix 和量化产物；更换
-评估数据集只重新执行 PPL。使用 `rx-lm-quant --force <config.json>` 强制重新生成。
+预检成功时，命令退出码为 `0`，并输出模型、方法、格式、目标 GGUF 和执行阶段。
+去掉 `--dry-run` 后执行量化。成功运行会在 `output` 目录生成：
 
-配置说明见 [examples/config/README.md](examples/config/README.md)。
+- `<model>-<format>.gguf`；
+- `manifest.json`；
+- `resolved_config.json`；
+- `experiment_report.md`；
+- 各阶段日志和 `.rx-cache.json` 缓存 sidecar。
+
+## Runtime 镜像
+
+| 变体 | CUDA | Python | 用途 |
+| --- | --- | --- | --- |
+| `cu118` | 11.8 | 3.10 | CUDA 11 环境 |
+| `cu126` | 12.6 | 3.10 | CUDA 12 环境 |
+| `cu130` | 13.0 | 3.12 | CUDA 13 和 Blackwell 环境 |
+| `cpu` | - | 3.10 | 可选 CPU 工作流 |
+
+镜像标签格式为 `rx-lm-quant:v<version>-<variant>`。完整 CUDA 架构、依赖和最低
+驱动版本由 [`docker/variants.json`](docker/variants.json) 维护。
+
+## 文档
+
+- [用户指南](docs/user-guide.md)：镜像选择、完整运行流程、输出和常见问题。
+- [配置参考](examples/config/README.md)：v1 字段、默认值、错误行为和示例。
+- [系统架构](docs/architecture.md)：模块、接口、数据流、缓存和制品关系。
+- [构建与发布](docs/Release_packaging.md)：环境镜像、产品镜像、验证和导出。
+- [贡献指南](CONTRIBUTING.md)：开发环境、测试和提交要求。
+- [变更记录](CHANGELOG.md)：公开版本和迁移说明。
 
 ## 开发
 
-仅安装 Python 编排层：
+在仓库根目录安装 Python 编排层并运行测试：
 
 ```bash
-pip install -e .
+python3 -m pip install -e .
+python3 -m quant_pipeline.tests
+pytest -q tests/test_dependencies.py
 ```
 
-本机编译 native 工具：
+测试成功时退出码为 `0`，并分别显示 `All ... tests passed` 和 pytest 通过统计。
+native 工具和 Docker 制品的构建流程见[构建与发布](docs/Release_packaging.md)。
 
-```bash
-RX_LM_QUANT_ENABLE_CUDA=1 \
-RX_LM_QUANT_CUDA_VERSION=12.6 \
-RX_LM_QUANT_CUDA_ARCHITECTURES='80;86;89;90' \
-./scripts/package_native.sh
-```
+## 贡献与许可证
 
-## 构建与发布
-
-首次准备可跨产品版本复用的 build/runtime 环境：
-
-```bash
-./scripts/environment/build.sh --no-export
-```
-
-默认构建并导出三个 GPU runtime 镜像：
-
-```bash
-./scripts/release/build.sh
-```
-
-CPU 镜像是可选 target，需显式构建：
-
-```bash
-./scripts/release/build.sh cpu
-```
-
-依赖矩阵唯一维护入口是 `docker/variants.json`。修改后执行：
-
-```bash
-python3 scripts/dependencies.py lock
-python3 scripts/dependencies.py check
-```
-
-完整流程见 [docs/Release_packaging.md](docs/Release_packaging.md)。
-
-## 许可证
-
-[BSD-3-Clause](LICENSE)
+提交代码或文档前请阅读[贡献指南](CONTRIBUTING.md)。项目使用
+[BSD-3-Clause](LICENSE) 许可证；内嵌第三方源码继续适用其各自许可证。

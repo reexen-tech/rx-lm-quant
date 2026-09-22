@@ -49,12 +49,36 @@ done
 
 docker image inspect "${images[@]}" > "${STAGING}/environment-manifest.json"
 cat > "${STAGING}/README.md" <<EOF
-# rx-lm-quant environment images
+# rx-lm-quant 环境镜像
 
-Environment version: ${RX_LM_QUANT_ENV_VERSION}
+环境版本：${RX_LM_QUANT_ENV_VERSION}
 
-Each archive contains one matching build-env/runtime-env pair. Verify the
-directory with \`sha256sum --check --strict SHA256SUMS\` before loading it.
+每个 \`tar.zst\` 归档包含同一 target 的 build-env/runtime-env 镜像对。归档用于在
+不同构建主机之间复用稳定依赖环境，不包含产品 runtime 镜像。
+
+## 完整性校验
+
+在本目录执行：
+
+\`\`\`bash
+sha256sum --check --strict SHA256SUMS
+\`\`\`
+
+全部文件显示 \`OK\` 且命令退出码为 \`0\` 时，归档完整。
+
+## 加载与验证
+
+在 rx-lm-quant 仓库根目录执行，将目录参数替换为本目录的实际路径：
+
+\`\`\`bash
+./scripts/environment/load.sh --directory /path/to/environment-images/${RX_LM_QUANT_ENV_VERSION}
+\`\`\`
+
+脚本先校验 \`SHA256SUMS\`，再加载默认的 GPU 镜像对并执行环境验证。归档只包含
+部分 target 时，在命令末尾显式列出 target，例如 \`cu126\` 或 \`cpu\`。成功时
+命令退出码为 \`0\`，末行显示 \`selected environment images loaded\`。
+
+预期镜像名称和完整 metadata 记录在 \`environment-manifest.json\` 中。
 EOF
 (
     cd "${STAGING}"

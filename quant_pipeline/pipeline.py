@@ -32,11 +32,10 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from .cache import CacheDecision, PipelineCache
 from .cli import (
-    build_hw_export_cmd,
     build_imatrix_cmd,
     build_perplexity_cmd,
     build_quantize_cmd,
@@ -46,7 +45,6 @@ from .schema import (
     ConfigError,
     SCHEMA_VERSION,
     hf_intermediate_gguf_path,
-    hw_export_output_gguf,
     imatrix_path,
     load_config,
     quantized_path,
@@ -120,12 +118,19 @@ class LLMQuantPipeline:
     pre-resolved config dict.
     """
 
-    def __init__(self, config: Dict[str, Any], *, force: bool = False):
+    def __init__(
+        self,
+        config: Dict[str, Any],
+        *,
+        force: bool = False,
+        verbose: bool = False,
+    ):
         from . import __version__
 
         self.config: Dict[str, Any] = resolve_config(config)
         self.output_dir: Path = Path(self.config["experiment"]["output_dir"]).resolve()
         self.cache = PipelineCache(self.config, version=__version__, force=force)
+        self.verbose = verbose
         self.method_plan: MethodPlan = plan_quantization_method(
             self.config, force=force
         )
@@ -140,9 +145,13 @@ class LLMQuantPipeline:
 
     @classmethod
     def from_json(
-        cls, path: str | Path, *, force: bool = False
+        cls,
+        path: str | Path,
+        *,
+        force: bool = False,
+        verbose: bool = False,
     ) -> "LLMQuantPipeline":
-        return cls(load_config(path), force=force)
+        return cls(load_config(path), force=force, verbose=verbose)
 
     # --- main entry ----------------------------------------------------
 
@@ -168,7 +177,6 @@ class LLMQuantPipeline:
                 skip_reason=f"not used by {self.method_plan.method}",
             )
             self._run_packed_quantization()
-        self._run_hw_export()
         self._run_perplexity()
 
         self._total_elapsed = time.time() - t0
@@ -213,18 +221,24 @@ class LLMQuantPipeline:
         if imat is not None:
             plan["imatrix"] = imat
         plan["quantize"] = build_quantize_cmd(plan_config)
-        hw = build_hw_export_cmd(plan_config)
-        if hw is not None:
-            plan["hw_export"] = hw
         ppl = build_perplexity_cmd(self.config)
         if ppl is not None:
             plan["perplexity"] = ppl
         return plan
 
-    def print_plan(self) -> None:
-        for name, cmd in self.plan().items():
-            print(f"\n# stage: {name}")
-            print(format_cmd(cmd))
+    def print_plan(self, *, verbose: bool = False) -> None:
+        plan = self.plan()
+        cfg = self.config
+        print("[rx-lm-quant] plan")
+        print(f"  model:  {cfg['model'].get('hf_path') or cfg['model'].get('gguf_path')}")
+        print(f"  method: {cfg['quantization']['method']}")
+        print(f"  format: {cfg['quantization']['default_type']}")
+        print(f"  output: {quantized_path(cfg)}")
+        print(f"  stages: {', '.join(plan) if plan else '(none)'}")
+        if verbose:
+            for name, cmd in plan.items():
+                print(f"\n# stage: {name}")
+                print(format_cmd(cmd))
 
     # --- helpers -------------------------------------------------------
 
@@ -313,12 +327,6 @@ class LLMQuantPipeline:
             "outputs": {},
             "stages": [],
         }
-        if cfg.get("hw_export", {}).get("enabled"):
-            hb = cfg["hw_export"]["binary"]
-            self.manifest["binaries"]["reex_hw_convert"] = _safe_hash(
-                shutil.which(hb) or hb
-            )
-
     def _finalize_manifest(self) -> None:
         out = {}
         imat = imatrix_path(self.config)
@@ -327,13 +335,6 @@ class LLMQuantPipeline:
         qpath = quantized_path(self.config)
         if qpath.exists():
             out["quantized_gguf"] = self._artifact_manifest(qpath)
-        if self.config.get("hw_export", {}).get("enabled"):
-            hw_gguf = hw_export_output_gguf(self.config)
-            if hw_gguf.exists():
-                out["hw_gguf"] = _safe_hash(str(hw_gguf))
-            idx = Path(str(hw_gguf) + ".hw_index.json")
-            if idx.exists():
-                out["hw_index"] = _safe_hash(str(idx))
         self.manifest["outputs"] = out
         self.manifest["started_at"] = self._started_at
         self.manifest["finished_at"] = self._finished_at
@@ -384,8 +385,9 @@ class LLMQuantPipeline:
         if env_extra:
             env.update(env_extra)
 
-        print(f"\n[rx-lm-quant] stage={name} cmd:")
-        print(format_cmd(cmd))
+        print(f"\n[rx-lm-quant] stage={name}")
+        if self.verbose:
+            print(format_cmd(cmd))
         print(f"[rx-lm-quant] log -> {log_file}\n", flush=True)
 
         t0 = time.time()
@@ -547,51 +549,12 @@ class LLMQuantPipeline:
             raise RuntimeError(f"quantization did not produce: {out_gguf}")
         self._record_cached_artifact("quantize", out_gguf)
 
-    def _run_hw_export(self) -> None:
-        cmd = build_hw_export_cmd(self.config)
-        if cmd is None:
-            self._run_stage("hw_export", None, skip_reason="hw_export disabled")
-            return
-
-        he = self.config["hw_export"]
-        ld_parts: List[str] = []
-        if he.get("ld_library_path"):
-            ld_parts.append(str(he["ld_library_path"]))
-        base_ld = self.config["binaries"].get("ld_library_path")
-        if base_ld:
-            ld_parts.append(str(base_ld))
-        prev = os.environ.get("LD_LIBRARY_PATH", "")
-        if prev:
-            ld_parts.append(prev)
-        env_extra = {"LD_LIBRARY_PATH": ":".join(ld_parts)} if ld_parts else None
-
-        # exit 0 = ok, 1 = matched nothing convertible (warning, no GGUF written),
-        # 2 = hard error (bad shape / read / parse / write) -> raise.
-        res = self._run_stage(
-            "hw_export", cmd, env_extra=env_extra, allowed_exit_codes={0, 1}
-        )
-        out_gguf = hw_export_output_gguf(self.config)
-        idx = Path(str(out_gguf) + ".hw_index.json")
-        if idx.exists():
-            try:
-                with idx.open("r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-                res.extra["hw_index"] = data.get("summary")
-            except (OSError, ValueError):
-                pass
-        if res.exit_code == 1:
-            res.extra["warning"] = "no convertible (Legacy block-64) weight tensors found"
-
     def _run_perplexity(self) -> None:
         cmd = build_perplexity_cmd(self.config)
         if cmd is None:
             self._run_stage("perplexity", None, skip_reason="evaluation disabled")
             return
-        env_extra: Dict[str, str] = {}
-        psum_bits = self.config["evaluation"]["perplexity"].get("reex_psum_bits")
-        if isinstance(psum_bits, int) and not isinstance(psum_bits, bool) and psum_bits > 0:
-            env_extra["REEX_Q64_PSUM_BITS"] = str(psum_bits)
-        res = self._run_stage("perplexity", cmd, env_extra=env_extra or None)
+        res = self._run_stage("perplexity", cmd)
         if res.log_file is not None:
             parsed = _parse_perplexity(res.log_file)
             if parsed:
@@ -651,14 +614,6 @@ class LLMQuantPipeline:
             f"- imatrix: "
             f"{'used' if cfg['quantization'].get('use_imatrix') else 'not used'}"
         )
-        if cfg.get("hw_export", {}).get("enabled"):
-            he = cfg["hw_export"]
-            pat = ", ".join(f"`{p}`" for p in he.get("patterns", [])) or "(tool defaults)"
-            lines.append(
-                f"- hw_export: **enabled** → `{hw_export_output_gguf(cfg)}` "
-                f"(binary `{he['binary']}`, patterns {pat})"
-            )
-
         lines.append("\n## Inputs (fingerprinted)\n")
         for key, val in self.manifest["inputs"].items():
             if val is None:
@@ -726,15 +681,36 @@ def _cli() -> None:
         action="store_true",
         help="Ignore matching artifact caches and rebuild all pipeline stages",
     )
+    p.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Show resolved llama.cpp commands and the full result summary",
+    )
     args = p.parse_args()
 
-    pipe = LLMQuantPipeline.from_json(args.config, force=args.force)
-    if args.dry_run:
-        pipe.print_plan()
-        return
-    summary = pipe.run()
-    print("\n[rx-lm-quant] summary:")
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    try:
+        pipe = LLMQuantPipeline.from_json(
+            args.config,
+            force=args.force,
+            verbose=args.verbose,
+        )
+        if args.dry_run:
+            pipe.print_plan(verbose=args.verbose)
+            return
+        summary = pipe.run()
+    except (ConfigError, FileNotFoundError, RuntimeError, ValueError) as exc:
+        p.exit(2, f"rx-lm-quant: error: {exc}\n")
+
+    print("\n[rx-lm-quant] done")
+    print(f"  GGUF:   {summary['quantized_gguf']}")
+    if summary.get("perplexity"):
+        ppl = summary["perplexity"]
+        print(f"  PPL:    {ppl['ppl']} +/- {ppl['stderr']}")
+    print(f"  output: {summary['output_dir']}")
+    print(f"  time:   {summary['total_elapsed_s']}s")
+    if args.verbose:
+        print("\n[rx-lm-quant] full summary:")
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

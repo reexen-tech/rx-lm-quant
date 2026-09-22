@@ -18,21 +18,17 @@ from quant_pipeline import LLMQuantPipeline
 from quant_pipeline.cache import PipelineCache
 from quant_pipeline.schema import (
     ConfigError,
-    LEGACY_SCHEMA_VERSION,
     SCHEMA_VERSION,
     SUPPORTED_QUANT_TYPES,
     resolve_config,
-    _deep_merge,
 )
 from quant_pipeline.cli import (
-    build_hw_export_cmd,
     build_imatrix_cmd,
     build_perplexity_cmd,
     build_quantize_cmd,
 )
 from quant_pipeline.schema import (
     hf_intermediate_gguf_path,
-    hw_export_output_gguf,
     quantized_path,
 )
 
@@ -76,7 +72,6 @@ def _patch_binaries() -> None:
             "validate_gptq_gguf": str(validator),
             "llm_quant_root": str(llm_quant_root),
             "ld_library_path": "/tmp",
-            "hw_export": p,
         }
 
     paths_mod.resolve_binaries = _fake_resolve  # type: ignore[assignment]
@@ -97,26 +92,6 @@ def _base_config(model_path: Path, ppl_path: Path) -> dict:
     }
 
 
-def _legacy_config(model_path: Path, ppl_path: Path) -> dict:
-    return {
-        "schema_version": LEGACY_SCHEMA_VERSION,
-        "experiment": {
-            "name": "unit_test",
-            "output_dir": str(_here.parent / "runs" / "unit_test"),
-        },
-        "model": {"gguf_fp16_path": str(model_path)},
-        "quantization": {
-            "default_type": "Q4_0_64",
-            "output_quantized": "out.gguf",
-            "use_imatrix": False,
-        },
-        "evaluation": {
-            "enabled": True,
-            "perplexity": {"dataset_file": str(ppl_path)},
-        },
-    }
-
-
 def _gptq_config(
     model_path: Path,
     calibration_path: Path,
@@ -128,14 +103,11 @@ def _gptq_config(
         "quant": {
             "method": "gptq",
             "format": "Q4_0_64",
-            "calibration": {
-                "dataset": str(calibration_path),
-                "samples": 32,
-                "sequence_length": 128,
-            },
-            "scale_dtype": "bf16",
-            "expert_hessian_weighting": "route_squared",
-            "resume": True,
+            "calibration": str(calibration_path),
+        },
+        "advanced": {
+            "calibration_samples": 32,
+            "calibration_sequence_length": 128,
         },
         "eval": {"dataset": str(evaluation_path)},
         "output": str(output_path),
@@ -152,17 +124,15 @@ def _preprocess_config(
     quant = {
         "method": method,
         "format": "Q4_0_64",
-        "calibration": {
-            "dataset": str(calibration_path),
-            "samples": 32,
-            "sequence_length": 128,
-        },
+        "calibration": str(calibration_path),
     }
-    if method != "awq":
-        quant["resume"] = True
     return {
         "model": str(model_path),
         "quant": quant,
+        "advanced": {
+            "calibration_samples": 32,
+            "calibration_sequence_length": 128,
+        },
         "eval": {"dataset": str(evaluation_path)},
         "output": str(output_path),
     }
@@ -178,7 +148,7 @@ def test_defaults_applied():
     ppl = _tmp_file(".txt")
     resolved = resolve_config(_base_config(model, ppl))
     expect(resolved["quantization"]["n_threads"] == (os.cpu_count() or 8), "n_threads")
-    expect(resolved["schema_version"] == SCHEMA_VERSION, "schema v2")
+    expect(resolved["schema_version"] == SCHEMA_VERSION, "schema v1")
 
 
 def test_supported_quant_types_match_hardware_contract():
@@ -196,7 +166,7 @@ def test_supported_quant_types_match_hardware_contract():
     )
 
 
-def test_user_v2_output_name():
+def test_user_v1_output_name():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     resolved = resolve_config(_base_config(model, ppl))
@@ -206,12 +176,55 @@ def test_user_v2_output_name():
     )
 
 
-def test_legacy_gguf_path_is_migrated():
+def test_unknown_top_level_field_rejected():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
-    resolved = resolve_config(_legacy_config(model, ppl))
-    expect(resolved["model"]["gguf_path"] == str(model), "legacy GGUF path")
-    expect("gguf_fp16_path" not in resolved["model"], "legacy key removed")
+    config = _base_config(model, ppl)
+    config["calib"] = {"dataset": str(ppl)}
+    try:
+        resolve_config(config)
+    except ConfigError as exc:
+        expect("quant.calibration" in str(exc), "migration hint")
+        return
+    raise AssertionError("unknown top-level field accepted")
+
+
+def test_eval_string_shorthand():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    resolved = resolve_config(
+        {"model": str(model), "quant": "Q4_0_64", "eval": str(ppl)}
+    )
+    expect(resolved["evaluation"]["enabled"], "evaluation enabled")
+    expect(
+        resolved["evaluation"]["perplexity"]["dataset_file"] == str(ppl),
+        "evaluation dataset",
+    )
+
+
+def test_schema_v1_rejects_nested_implementation_fields():
+    model = _tmp_file()
+    ppl = _tmp_file(".txt")
+    configs = []
+
+    wrong_version = _base_config(model, ppl)
+    wrong_version["schema_version"] = "2"
+    configs.append(wrong_version)
+
+    raw_eval_args = _base_config(model, ppl)
+    raw_eval_args["eval"]["extra_args"] = ["--flash-attn", "off"]
+    configs.append(raw_eval_args)
+
+    raw_prune = _base_config(model, ppl)
+    raw_prune["advanced"] = {"prune_layers": [0]}
+    configs.append(raw_prune)
+
+    for config in configs:
+        try:
+            resolve_config(config)
+        except ConfigError:
+            continue
+        raise AssertionError(f"implementation field accepted: {config}")
 
 
 def test_unknown_quant_type_rejected():
@@ -311,8 +324,16 @@ def test_gptq_method_plan_uses_direct_packed_conversion():
         )
         plan = pipeline.plan()
         expect(pipeline.config["quantization"]["method"] == "gptq", "method")
+        options = pipeline.config["quantization"]["method_config"]
+        expect(options["scale_dtype"] == "bf16", "hardware scale dtype")
+        expect(options["resume"] is True, "automatic resume")
+        expect(options["device"] == "cuda", "automatic device")
         expect("gptq" in plan, "GPTQ exporter stage")
         expect("--format" in plan["gptq"], "GPTQ format")
+        expect(
+            plan["gptq"][plan["gptq"].index("--n_samples") + 1] == "32",
+            "advanced calibration samples",
+        )
         expect("--reex-outtype-all" in plan["quantize"], "packed converter")
         expect("--no-mtp" in plan["quantize"], "Qwen3.5 excludes MTP")
         expect("--pure" not in plan["quantize"], "no RTN quantizer")
@@ -402,12 +423,11 @@ def test_spinquant_method_plan_uses_safe_packed_preset():
         evaluation.write_text("eval", encoding="utf-8")
         config = _gptq_config(model, calibration, evaluation, root / "run")
         config["quant"]["method"] = "spinquant"
-        config["quant"]["seed"] = 7
         plan = LLMQuantPipeline(config).plan()
         command = plan["spinquant"]
         expect("--no-apply_r2" in command, "R2 disabled")
         expect("--no-apply_r4" in command, "R4 disabled")
-        expect(command[command.index("--seed") + 1] == "7", "SpinQuant seed")
+        expect(command[command.index("--seed") + 1] == "0", "SpinQuant seed")
         expect("--reex-outtype-all" in plan["quantize"], "packed converter")
         expect("--sidecar" in plan["validate"], "packed validation")
 
@@ -429,23 +449,15 @@ def test_imatrix_from_calib_dataset():
     ppl = _tmp_file(".txt")
     calib_ds = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
-    cfg["calib"] = {"dataset": str(calib_ds), "chunks": 50}
+    cfg["quant"] = {
+        "method": "rtn",
+        "format": "Q4_0_64",
+        "calibration": str(calib_ds),
+    }
+    cfg["advanced"] = {"imatrix_chunks": 50}
     resolved = resolve_config(cfg)
     argv = build_imatrix_cmd(resolved)
     expect(argv is not None and "--chunks" in argv, "imatrix when calib set")
-
-
-def test_reused_imatrix_is_passed_to_quantization():
-    model = _tmp_file()
-    ppl = _tmp_file(".txt")
-    reused = _tmp_file(".gguf")
-    cfg = _base_config(model, ppl)
-    cfg["calib"] = {"reuse_imatrix": str(reused)}
-    resolved = resolve_config(cfg)
-    expect(build_imatrix_cmd(resolved) is None, "reused imatrix skips calibration")
-    argv = build_quantize_cmd(resolved)
-    expect("--imatrix" in argv, "reused imatrix passed to quantization")
-    expect(argv[argv.index("--imatrix") + 1] == str(reused.resolve()), "imatrix path")
 
 
 def test_hf_conversion_cache_tracks_model_directory():
@@ -716,7 +728,11 @@ def test_calibration_change_invalidates_imatrix_and_quant():
 
         raw_a = _base_config(model, evaluation)
         raw_a["output"] = str(root / "run")
-        raw_a["calib"] = {"dataset": str(calib_a)}
+        raw_a["quant"] = {
+            "method": "rtn",
+            "format": "Q4_0_64",
+            "calibration": str(calib_a),
+        }
         config_a = resolve_config(raw_a)
         cache_a = PipelineCache(config_a, version="1.0.0")
         imatrix = Path(config_a["experiment"]["output_dir"]) / "imatrix.gguf"
@@ -729,7 +745,11 @@ def test_calibration_change_invalidates_imatrix_and_quant():
 
         raw_b = _base_config(model, evaluation)
         raw_b["output"] = str(root / "run")
-        raw_b["calib"] = {"dataset": str(calib_b)}
+        raw_b["quant"] = {
+            "method": "rtn",
+            "format": "Q4_0_64",
+            "calibration": str(calib_b),
+        }
         config_b = resolve_config(raw_b)
         cache_b = PipelineCache(config_b, version="1.0.0")
         expect(not cache_b.lookup("imatrix", imatrix).hit, "calibration change")
@@ -739,14 +759,16 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         expect(not cache_b.lookup("quantize", quantized).hit, "imatrix change")
 
 
-def test_hw_export_bool():
+def test_removed_hw_export_is_rejected():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
     cfg["hw_export"] = True
-    resolved = resolve_config(cfg)
-    expect(resolved["hw_export"]["enabled"] is True, "hw_export true")
-    expect(build_hw_export_cmd(resolved) is not None, "hw cmd")
+    try:
+        resolve_config(cfg)
+    except ConfigError:
+        return
+    raise AssertionError("removed hw_export field accepted")
 
 
 def main():

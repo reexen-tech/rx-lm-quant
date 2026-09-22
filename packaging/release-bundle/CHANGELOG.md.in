@@ -1,5 +1,14 @@
 # rx-lm-quant @DATE_TAG@
 
-- Product version: `@VERSION@`
-- Exported runtime images: `@TARGETS@`
-- Build and runtime dependency environment: `@ENV_VERSION@`
+- 产品版本：`@VERSION@`
+- runtime 镜像：`@TARGETS@`
+- 依赖环境版本：`@ENV_VERSION@`
+
+本文件描述发布包身份。用户可见功能和迁移要求见仓库根 `CHANGELOG.md`。
+
+## 接口与兼容性
+
+- 用户配置采用严格的 v1 接口，未知字段会导致执行失败。
+- 输出 GGUF 使用 REEX block-64 格式。
+- SpinQuant 使用 R1 + GPTQ；R2/R4 未纳入推理运行时合同。
+- 各 CUDA 镜像的最低驱动要求记录在本发布包的 `README.md` 中。

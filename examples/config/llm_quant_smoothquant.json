@@ -3,17 +3,8 @@
   "quant": {
     "method": "smoothquant",
     "format": "Q4_0_64",
-    "calibration": {
-      "dataset": "/datasets/calibration.jsonl",
-      "samples": 512,
-      "sequence_length": 512
-    },
-    "dtype": "bfloat16",
-    "calibration_mode": "fixed",
-    "resume": true
+    "calibration": "/datasets/calibration.jsonl"
   },
-  "eval": {
-    "dataset": "/datasets/test.txt"
-  },
+  "eval": "/datasets/test.txt",
   "output": "/workspace/runs/Qwen3.5-35B-A3B-smoothquant-q4-0-64"
 }
