@@ -22,7 +22,7 @@
 | 上游基线 | `run_reex_full_validation.sh` 的 Tier0 | 无 REEX 宏时，官网路径编译/运行是否正常 |
 | 自研矩阵 | `verify_build_variants.sh` | CPU/CUDA + LUT/FP16/GEMM/Q8 等 CMake 组合是否都能编过并最小运行 |
 | FP16 专项 | `run_fp16_pipeline_precision_test.sh` | FP16 pipeline 的 backend-ops + 可选 PPL |
-| LUT 专项 | `test-reex-lut` | `GGML_USE_REEX` 下 LUT 精度 |
+| LUT 专项 | `test-reex-lut` | `GGML_REEX_LUT` 下 LUT 精度 |
 | GEMM CPU 专项 | `test-reex-gemm` | W4×FLOAT/Q16/Q8 的 CPU 精度与链路正确性 |
 | Wikitext 冒烟 | `verify_variants_wikitext_smoke.sh` | 各 build_verify_* 的小批量 PPL |
 | CUDA 专项 | `verify_build_cuda_reex.sh` | CUDA A/B、batch、`test-reex-cuda-q16`、`eval_single_token` trace |

@@ -3,8 +3,8 @@
  */
 #pragma once
 
-#ifndef GGML_USE_REEX
-#error "reex_lut_direct.h must be used only when GGML_USE_REEX is defined"
+#ifndef GGML_REEX_LUT
+#error "reex_lut_direct.h must be used only when GGML_REEX_LUT is defined"
 #endif
 
 #include "ggml-reex-lut.h"

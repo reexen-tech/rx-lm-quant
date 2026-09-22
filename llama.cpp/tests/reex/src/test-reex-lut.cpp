@@ -10,7 +10,7 @@
 #include "ggml-backend.h"
 
 #include "reex/ggml-reex-lut-config.h"
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.h"
 #include "reex/reex_lut_direct.h"
 #include "reex/reex_lut_normalized.h"
@@ -42,7 +42,7 @@ static std::string tsv_header(const std::string & precision) {
     const char * scheme = "linear";
 #endif
     return "# reex-lut-bit-v2 scheme=" + std::string(scheme) +
-           " segments=" + std::to_string(GGML_LUT_NUM_SEGMENTS_REEX) +
+           " segments=" + std::to_string(GGML_REEX_LUT_SEGMENTS) +
            " precision=" + precision;
 }
 
@@ -360,8 +360,8 @@ static void usage(const char * argv0) {
 }
 
 int main(int argc, char ** argv) {
-#ifndef GGML_USE_REEX
-    fprintf(stderr, "test-reex-lut requires GGML_USE_REEX\n");
+#ifndef GGML_REEX_LUT
+    fprintf(stderr, "test-reex-lut requires GGML_REEX_LUT\n");
     return 1;
 #else
     std::string golden_path;

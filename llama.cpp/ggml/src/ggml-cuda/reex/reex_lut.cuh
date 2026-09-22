@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 
 #include "../common.cuh"
 #include "ggml-reex-lut.h"
@@ -11,42 +11,41 @@
 #include "reex/ggml-reex-sfu-lut.h"
 #endif
 
-#define GGML_CUDA_LUT_NUM_SEGMENTS GGML_LUT_NUM_SEGMENTS_REEX
 #define GGML_CUDA_LN2             0.69314718055994530941723212145818f
 #define GGML_CUDA_SQRT2           1.4142135623730950488016887242097f
 #define GGML_CUDA_INV_SQRT2       0.70710678118654752440084436210485f
 
 #ifdef GGML_CUDA_REEX_LUT_DEFINE
 #define GGML_CUDA_REEX_DECLARE_TABLE(op) \
-    __constant__ float ggml_cuda_##op##_fp32_compare_max[GGML_CUDA_LUT_NUM_SEGMENTS]; \
-    __constant__ float ggml_cuda_##op##_fp32_a[GGML_CUDA_LUT_NUM_SEGMENTS]; \
-    __constant__ float ggml_cuda_##op##_fp32_b[GGML_CUDA_LUT_NUM_SEGMENTS]; \
-    __constant__ float ggml_cuda_##op##_fp32_c[GGML_CUDA_LUT_NUM_SEGMENTS]
+    __constant__ float ggml_cuda_##op##_fp32_compare_max[GGML_REEX_LUT_SEGMENTS]; \
+    __constant__ float ggml_cuda_##op##_fp32_a[GGML_REEX_LUT_SEGMENTS]; \
+    __constant__ float ggml_cuda_##op##_fp32_b[GGML_REEX_LUT_SEGMENTS]; \
+    __constant__ float ggml_cuda_##op##_fp32_c[GGML_REEX_LUT_SEGMENTS]
 #else
 #define GGML_CUDA_REEX_DECLARE_TABLE(op) \
-    extern __constant__ float ggml_cuda_##op##_fp32_compare_max[GGML_CUDA_LUT_NUM_SEGMENTS]; \
-    extern __constant__ float ggml_cuda_##op##_fp32_a[GGML_CUDA_LUT_NUM_SEGMENTS]; \
-    extern __constant__ float ggml_cuda_##op##_fp32_b[GGML_CUDA_LUT_NUM_SEGMENTS]; \
-    extern __constant__ float ggml_cuda_##op##_fp32_c[GGML_CUDA_LUT_NUM_SEGMENTS]
+    extern __constant__ float ggml_cuda_##op##_fp32_compare_max[GGML_REEX_LUT_SEGMENTS]; \
+    extern __constant__ float ggml_cuda_##op##_fp32_a[GGML_REEX_LUT_SEGMENTS]; \
+    extern __constant__ float ggml_cuda_##op##_fp32_b[GGML_REEX_LUT_SEGMENTS]; \
+    extern __constant__ float ggml_cuda_##op##_fp32_c[GGML_REEX_LUT_SEGMENTS]
 #endif
 
 #ifndef GGML_REEX_LUT_SFU
-#ifndef GGML_REEX_EXP_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_EXP
 GGML_CUDA_REEX_DECLARE_TABLE(exponential);
 #endif
-#ifndef GGML_REEX_SIN_COS_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_SIN_COS
 GGML_CUDA_REEX_DECLARE_TABLE(sin);
 #endif
-#ifndef GGML_REEX_RECIPROCAL_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_RECIPROCAL
 GGML_CUDA_REEX_DECLARE_TABLE(reciprocal);
 #endif
-#ifndef GGML_REEX_RSQRT_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_RSQRT
 GGML_CUDA_REEX_DECLARE_TABLE(rsqrt);
 #endif
-#ifndef GGML_REEX_SQRT_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_SQRT
 GGML_CUDA_REEX_DECLARE_TABLE(sqrt);
 #endif
-#ifndef GGML_REEX_LOG_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_LOG
 GGML_CUDA_REEX_DECLARE_TABLE(log);
 #endif
 #endif /* GGML_REEX_LUT_SFU */
@@ -92,8 +91,8 @@ struct ggml_cuda_reex_lut_table {
 
 static __device__ __forceinline__ float ggml_cuda_lut_core_mixed_fp16_reex(
         float x, const ggml_cuda_reex_lut_table & table) {
-    for (int i = 0; i < GGML_CUDA_LUT_NUM_SEGMENTS; ++i) {
-        if (x <= table.compare_max[i] || i == GGML_CUDA_LUT_NUM_SEGMENTS - 1) {
+    for (int i = 0; i < GGML_REEX_LUT_SEGMENTS; ++i) {
+        if (x <= table.compare_max[i] || i == GGML_REEX_LUT_SEGMENTS - 1) {
 #ifdef GGML_REEX_LUT_QUADRATIC_FIT
             const float x2 = ggml_cuda_fmul_rn_ieee_reex(x, x);
             const float ax2 = ggml_cuda_fmul_rn_ieee_reex(table.a[i], x2);
@@ -115,7 +114,7 @@ static __device__ __forceinline__ float ggml_cuda_lut_core_mixed_fp16_reex(
 }
 
 static __device__ __forceinline__ float ggml_cuda_exp_lut_mixed_fp16_reex(float x) {
-#ifdef GGML_REEX_EXP_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_EXP
     return expf(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_expf(x);
@@ -153,7 +152,7 @@ static __device__ __forceinline__ float ggml_cuda_exp_lut_mixed_fp16_reex(float 
 #endif
 }
 
-#ifdef GGML_REEX_SIN_COS_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_SIN_COS
 static __device__ __forceinline__ float ggml_cuda_sin_lut_mixed_fp16_reex(float x) {
     return sinf(x);
 }
@@ -229,7 +228,7 @@ static __device__ __forceinline__ int ggml_cuda_floor_divide_by_two_reex(int val
 }
 
 static __device__ __forceinline__ float ggml_cuda_reciprocal_lut_mixed_fp16_reex(float x) {
-#ifdef GGML_REEX_RECIPROCAL_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_RECIPROCAL
     return 1.0f / x;
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_rcpf(x);
@@ -264,7 +263,7 @@ static __device__ __forceinline__ float ggml_cuda_reciprocal_lut_mixed_fp16_reex
 #include "reex_div.cuh"
 
 static __device__ __forceinline__ float ggml_cuda_rsqrt_lut_mixed_fp16_reex(float x) {
-#ifdef GGML_REEX_RSQRT_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_RSQRT
     return rsqrtf(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_rsqrtf(x);
@@ -300,7 +299,7 @@ static __device__ __forceinline__ float ggml_cuda_rsqrt_lut_mixed_fp16_reex(floa
 }
 
 static __device__ __forceinline__ float ggml_cuda_sqrt_lut_mixed_fp16_reex(float x) {
-#ifdef GGML_REEX_SQRT_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_SQRT
     return sqrtf(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_sqrtf(x);
@@ -333,7 +332,7 @@ static __device__ __forceinline__ float ggml_cuda_sqrt_lut_mixed_fp16_reex(float
 }
 
 static __device__ __forceinline__ float ggml_cuda_log_lut_mixed_fp16_reex(float x) {
-#ifdef GGML_REEX_LOG_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_LOG
     return logf(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_logf(x);
@@ -394,4 +393,4 @@ static __device__ __forceinline__ float ggml_cuda_exp_for_softmax(float x) {
 
 void ggml_cuda_init_trigonometric_lut_REEX(int device_id);
 
-#endif /* GGML_USE_REEX */
+#endif /* GGML_REEX_LUT */

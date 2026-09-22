@@ -9,7 +9,7 @@ using namespace cub;
 
 #include "ssm-scan.cuh"
 // === REEX BEGIN: include optional REEX helpers for SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -114,7 +114,7 @@ __global__ void __launch_bounds__(splitD, 1)
         if (dt_soft_plus <= 20.0f)
         {
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
             dt_soft_plus = ggml_cuda_log_lut_mixed_fp16_reex(1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(dt_soft_plus));
 #else
             dt_soft_plus = log1pf(expf(dt_soft_plus));
@@ -128,7 +128,7 @@ __global__ void __launch_bounds__(splitD, 1)
         for (size_t n = 0; n < N; n++)
         {
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
             float state = regs0[n] * ggml_cuda_exp_lut_mixed_fp16_reex(dt_soft_plus * regA[n]) + smemB[n] * x_dt;
 #else
             float state = regs0[n] * expf(dt_soft_plus * regA[n]) + smemB[n] * x_dt;
@@ -216,7 +216,7 @@ __global__ void __launch_bounds__(d_state, 1)
         // NOTE: dt_soft_plus, dA and x_dt have the same value for a warp here.
         // Recalculation is intentional; sharing via shuffles/smem proved slower due to sync overhead.
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         const float dt_soft_plus = (dt_warp[i * stride_dt] <= 20.0f ? ggml_cuda_log_lut_mixed_fp16_reex(1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(dt_warp[i * stride_dt])) : dt_warp[i * stride_dt]);
 #else
         const float dt_soft_plus = (dt_warp[i * stride_dt] <= 20.0f ? log1pf(expf(dt_warp[i * stride_dt])) : dt_warp[i * stride_dt]);
@@ -225,7 +225,7 @@ __global__ void __launch_bounds__(d_state, 1)
 
         state_sum = 0.0f;
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         const float dA   = ggml_cuda_exp_lut_mixed_fp16_reex(dt_soft_plus * A_warp[0]);
 #else
         const float dA   = expf(dt_soft_plus * A_warp[0]);
@@ -411,7 +411,7 @@ __global__ void ssm_ssd_prepare_dt_kernel(
         if (t < n_tok) {
             float val = dt_seq[h + t * dt_stride_tok];
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
             float sp = (val <= 20.0f) ? ggml_cuda_log_lut_mixed_fp16_reex(1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(val)) : val;
 #else
             float sp = (val <= 20.0f) ? log1pf(expf(val)) : val;
@@ -530,7 +530,7 @@ __global__ void ssm_ssd_pre_matmul_kernel(
 
         const float B_val = B[s * B_stride_seq + (chunk_offset + t) * B_stride_tok + g * d_state + n];
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         B_weighted[n + t * d_state + h * n_bw + s * n_bw * n_head] = (T_matmul)(B_val * ggml_cuda_exp_lut_mixed_fp16_reex(A_h * (cs_last - cs_t)));
 #else
         B_weighted[n + t * d_state + h * n_bw + s * n_bw * n_head] = (T_matmul)(B_val * __expf(A_h * (cs_last - cs_t)));
@@ -539,7 +539,7 @@ __global__ void ssm_ssd_pre_matmul_kernel(
 
         const float C_val = C_src[s * C_stride_seq + (chunk_offset + t) * C_stride_tok + g * d_state + n];
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         C_scaled[n + t * d_state + h * n_bw + s * n_bw * n_head] = C_val * ggml_cuda_exp_lut_mixed_fp16_reex(A_h * cs_t);
 #else
         C_scaled[n + t * d_state + h * n_bw + s * n_bw * n_head] = C_val * __expf(A_h * cs_t);
@@ -558,7 +558,7 @@ __global__ void ssm_ssd_pre_matmul_kernel(
             const float cs_out = cs[cs_seq_off + (chunk_offset + t_out) * n_head + h] - cs_base;
             const float cs_in  = cs[cs_seq_off + (chunk_offset + t_in)  * n_head + h] - cs_base;
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
             const float decay  = ggml_cuda_exp_lut_mixed_fp16_reex(A_h * (cs_out - cs_in));
 #else
             const float decay  = __expf(A_h * (cs_out - cs_in));
@@ -601,7 +601,7 @@ __global__ void ssm_ssd_scale_state_kernel(
     const float cs_base = (chunk_offset > 0) ? cs[cs_seq_off + (chunk_offset - 1) * n_head + h] : 0.0f;
     const float cs_last = cs[cs_seq_off + (chunk_offset + chunk_len - 1) * n_head + h] - cs_base;
 // === REEX BEGIN: select REEX math in SSM scan ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float decay_total = ggml_cuda_exp_lut_mixed_fp16_reex(A_h * cs_last);
 #else
     const float decay_total = __expf(A_h * cs_last);

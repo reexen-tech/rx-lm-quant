@@ -14,8 +14,8 @@
 #include <limits>
 #include <vector>
 
-#ifndef GGML_REEX_SIN_COS_NO_LUT
-#error "test-reex-sin-cos-no-lut requires GGML_REEX_SIN_COS_NO_LUT"
+#ifndef GGML_REEX_LUT_NATIVE_SIN_COS
+#error "test-reex-sin-cos-no-lut requires GGML_REEX_LUT_NATIVE_SIN_COS"
 #endif
 
 static uint32_t float_bits(float value) {

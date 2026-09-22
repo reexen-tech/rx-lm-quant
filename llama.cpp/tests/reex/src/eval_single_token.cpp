@@ -127,9 +127,9 @@ static void cycle_tokens(std::vector<llama_token> & tokens, int n_target) {
     }
 }
 
-#if defined(GGML_USE_CUDA) && defined(GGML_USE_REEX)
-// CUDA REEX GEMM 命中计数（定义在 reex/*.cu，仅 GGML_USE_REEX 构建编进 libggml-cuda）。
-// no-LUT / Q64-only 构建没有这些符号，不能链接。供 run_reex_cuda_trace_sweep.sh 解析。
+#if defined(GGML_USE_CUDA) && defined(GGML_REEX_GEMM)
+// CUDA REEX GEMM hit counters. Q64/LUT-only builds intentionally omit these
+// symbols; run_reex_cuda_trace_sweep.sh enables the GEMM feature explicitly.
 extern "C" void ggml_reex_cuda_reset_q8_stats(void);
 extern "C" int  ggml_reex_cuda_get_q8_mul_mat_hits(void);
 extern "C" int  ggml_reex_cuda_get_q8_mul_mat_id_hits(void);
@@ -305,7 +305,7 @@ int main(int argc, char ** argv) {
     }
 
     fprintf(stderr, "Evaluating %d tokens...\n", n_tokens);
-#if defined(GGML_USE_CUDA) && defined(GGML_USE_REEX)
+#if defined(GGML_USE_CUDA) && defined(GGML_REEX_GEMM)
     reex_reset_cuda_trace_if_requested();
 #endif
     int rc = 0;
@@ -372,7 +372,7 @@ int main(int argc, char ** argv) {
                 }
             }
         }
-#if defined(GGML_USE_CUDA) && defined(GGML_USE_REEX)
+#if defined(GGML_USE_CUDA) && defined(GGML_REEX_GEMM)
         if (dump_dir && dump_dir[0]) {
             reex_write_cuda_trace_file(dump_dir);
         }

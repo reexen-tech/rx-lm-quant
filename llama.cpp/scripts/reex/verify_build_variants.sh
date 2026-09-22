@@ -249,24 +249,24 @@ run_variant cpu_default
 
 if [[ "${VERIFY_QUICK:-0}" != "1" ]]; then
   run_variant cpu_reex_lut_only \
-    -DGGML_USE_REEX=ON
+    -DGGML_REEX_LUT=ON
 fi
 
 run_variant cpu_reex_bf16 \
   -DGGML_REEX_BF16_PIPELINE=ON \
-  -DGGML_USE_REEX=ON
+  -DGGML_REEX_LUT=ON
 
 if [[ "${VERIFY_QUICK:-0}" != "1" ]]; then
   # REEX GEMM 与 GGML_CPU_REPACK 互斥（见 ggml/CMakeLists.txt）
   run_variant cpu_reex_gemm \
     -DGGML_REEX_GEMM=ON \
     -DGGML_CPU_REPACK=OFF \
-    -DGGML_USE_REEX=ON
+    -DGGML_REEX_LUT=ON
 
   run_variant cpu_reex_gemm_bf16 \
     -DGGML_REEX_GEMM=ON \
     -DGGML_CPU_REPACK=OFF \
-    -DGGML_USE_REEX=ON \
+    -DGGML_REEX_LUT=ON \
     -DGGML_REEX_BF16_PIPELINE=ON
 
   run_variant cpu_turboquant \
@@ -277,7 +277,7 @@ if [[ "${VERIFY_QUICK:-0}" != "1" ]]; then
       -DGGML_REEX_GEMM=ON \
       -DGGML_REEX_GEMM_ACTIVATION=Q8 \
       -DGGML_CPU_REPACK=OFF \
-      -DGGML_USE_REEX=ON
+      -DGGML_REEX_LUT=ON
   fi
 fi
 
@@ -297,26 +297,26 @@ else
   if [[ "${VERIFY_QUICK:-0}" != "1" ]]; then
     run_variant cuda_reex_lut \
       -DGGML_CUDA=ON \
-      -DGGML_USE_REEX=ON
+      -DGGML_REEX_LUT=ON
   fi
 
   run_variant cuda_reex_bf16 \
     -DGGML_CUDA=ON \
     -DGGML_REEX_BF16_PIPELINE=ON \
-    -DGGML_USE_REEX=ON
+    -DGGML_REEX_LUT=ON
 
   if [[ "${VERIFY_QUICK:-0}" != "1" ]]; then
     run_variant cuda_reex_gemm \
       -DGGML_CUDA=ON \
       -DGGML_REEX_GEMM=ON \
       -DGGML_CPU_REPACK=OFF \
-      -DGGML_USE_REEX=ON
+      -DGGML_REEX_LUT=ON
 
     run_variant cuda_reex_full \
       -DGGML_CUDA=ON \
       -DGGML_REEX_GEMM=ON \
       -DGGML_CPU_REPACK=OFF \
-      -DGGML_USE_REEX=ON \
+      -DGGML_REEX_LUT=ON \
       -DGGML_REEX_BF16_PIPELINE=ON
 
     run_variant cuda_turboquant \
@@ -331,15 +331,15 @@ else
         -DGGML_REEX_GEMM=ON \
         -DGGML_REEX_GEMM_ACTIVATION=Q8 \
         -DGGML_CPU_REPACK=OFF \
-        -DGGML_USE_REEX=ON
-      # GEMM(Q8) + REEX BF16 主通路 + PWNL（GGML_USE_REEX）；运行时常用 -ctk q8_0 -ctv q8_0 做 KV Q8
+        -DGGML_REEX_LUT=ON
+      # GEMM(Q8) + REEX BF16 主通路 + PWNL（GGML_REEX_LUT）；运行时常用 -ctk q8_0 -ctv q8_0 做 KV Q8
       run_variant cuda_reex_full_q8 \
         -DGGML_CUDA=ON \
         -DGGML_CUDA_FA_ALL_QUANTS=ON \
         -DGGML_REEX_GEMM=ON \
         -DGGML_REEX_GEMM_ACTIVATION=Q8 \
         -DGGML_CPU_REPACK=OFF \
-        -DGGML_USE_REEX=ON \
+        -DGGML_REEX_LUT=ON \
         -DGGML_REEX_BF16_PIPELINE=ON
     fi
   fi

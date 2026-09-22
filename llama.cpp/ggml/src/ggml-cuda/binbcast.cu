@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <utility>
 // === REEX BEGIN: 为 binary broadcast 引入可选 REEX 数学接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -29,7 +29,7 @@ static __device__ __forceinline__ float op_mul(const float a, const float b) {
 
 static __device__ __forceinline__ float op_div(const float a, const float b) {
 // === REEX BEGIN: 图级 binary DIV 统一走所选 REEX 除法实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_div_reex(a, b);
 #else
     return a / b;

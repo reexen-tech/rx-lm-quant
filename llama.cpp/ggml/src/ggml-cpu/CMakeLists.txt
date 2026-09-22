@@ -72,17 +72,17 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
             ggml-cpu/reex/reex_gemm_cpu.h)
     endif()
 
-    if (GGML_USE_REEX)
-        target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_USE_REEX)
-        foreach(REEX_NO_LUT_OPTION IN ITEMS
-                GGML_REEX_SIN_COS_NO_LUT
-                GGML_REEX_EXP_NO_LUT
-                GGML_REEX_LOG_NO_LUT
-                GGML_REEX_RECIPROCAL_NO_LUT
-                GGML_REEX_RSQRT_NO_LUT
-                GGML_REEX_SQRT_NO_LUT)
-            if (${REEX_NO_LUT_OPTION})
-                target_compile_definitions(${GGML_CPU_NAME} PRIVATE ${REEX_NO_LUT_OPTION})
+    if (GGML_REEX_LUT)
+        target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_REEX_LUT)
+        foreach(REEX_LUT_NATIVE_OPTION IN ITEMS
+                GGML_REEX_LUT_NATIVE_SIN_COS
+                GGML_REEX_LUT_NATIVE_EXP
+                GGML_REEX_LUT_NATIVE_LOG
+                GGML_REEX_LUT_NATIVE_RECIPROCAL
+                GGML_REEX_LUT_NATIVE_RSQRT
+                GGML_REEX_LUT_NATIVE_SQRT)
+            if (${REEX_LUT_NATIVE_OPTION})
+                target_compile_definitions(${GGML_CPU_NAME} PRIVATE ${REEX_LUT_NATIVE_OPTION})
             endif()
         endforeach()
         if (GGML_REEX_LUT_FP32_OUTPUT)
@@ -98,13 +98,10 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
             target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_REEX_LUT_SFU_TANH)
         endif()
         # === REEX BEGIN: 向 CPU target 传递高精度除法宏 ===
-        if (GGML_REEX_DIV_HIGH_PRECISION)
-            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_REEX_DIV_HIGH_PRECISION)
+        if (GGML_REEX_LUT_DIV_HIGH_PRECISION)
+            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_REEX_LUT_DIV_HIGH_PRECISION)
         endif()
         # === REEX END ===
-        if (GGML_USE_BF16_LUT)
-            target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_USE_BF16_LUT)
-        endif()
         target_include_directories(${GGML_CPU_NAME} PRIVATE ..)
         # === REEX BEGIN: 注册 CPU 统一除法实现 ===
         list(APPEND GGML_CPU_SOURCES

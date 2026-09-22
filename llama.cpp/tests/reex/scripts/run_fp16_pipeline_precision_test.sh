@@ -147,11 +147,11 @@ echo ""
 require_cuda_runtime
 
 # 1. 配置与编译（需 GGML_REEX_FP16_PIPELINE=ON）
-echo "[1/4] 配置/刷新 CMake (GGML_REEX_FP16_PIPELINE=ON, GGML_USE_REEX=ON)..."
+echo "[1/4] 配置/刷新 CMake (GGML_REEX_FP16_PIPELINE=ON, GGML_REEX_LUT=ON)..."
 mkdir -p "$BUILD_DIR"
 cmake_args=(
     -DGGML_REEX_FP16_PIPELINE=ON
-    -DGGML_USE_REEX=ON
+    -DGGML_REEX_LUT=ON
     -DCMAKE_BUILD_TYPE=Release
 )
 if [[ -n "$VERIFY_CMAKE_GENERATOR" ]]; then

@@ -1,6 +1,6 @@
 #include "tsembd.cuh"
 // === REEX BEGIN: include optional REEX helpers for timestep embeddings ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -23,7 +23,7 @@ static __global__ void timestep_embedding_f32(const float * timesteps, float * d
 
     float timestep = timesteps[i];
 // === REEX BEGIN: include optional REEX helpers for timestep embeddings ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     float freq = (float)ggml_cuda_exp_lut_mixed_fp16_reex(-ggml_cuda_log_lut_mixed_fp16_reex((float)max_period) * j / half);
     float arg = timestep * freq;
     embed_data[j] = ggml_cuda_cos_lut_mixed_fp16_reex(arg);

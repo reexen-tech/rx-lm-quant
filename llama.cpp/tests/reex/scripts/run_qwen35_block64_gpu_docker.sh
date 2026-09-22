@@ -103,7 +103,7 @@ cmake -S . -B '$BUILD_DIR' \\
   -DGGML_CUDA=ON \\
   -DGGML_USE_REEX_Q64=ON \\
   -DGGML_REEX_FP16_PIPELINE=ON \\
-  -DGGML_USE_REEX=ON
+  -DGGML_REEX_LUT=ON
 cmake --build '$BUILD_DIR' -j'$JOBS' --target eval_single_token
 test -x '$BUILD_DIR'/bin/eval_single_token
 echo '=== eval_single_token build ok ==='
@@ -118,7 +118,7 @@ cmake -S . -B '$BUILD_DIR' \\
   -DGGML_CUDA=ON \\
   -DGGML_USE_REEX_Q64=ON \\
   -DGGML_REEX_FP16_PIPELINE=ON \\
-  -DGGML_USE_REEX=ON
+  -DGGML_REEX_LUT=ON
 cmake --build '$BUILD_DIR' -j'$JOBS' --target llama-quantize
 test -x '$BUILD_DIR'/bin/llama-quantize
 echo '=== llama-quantize build ok ==='

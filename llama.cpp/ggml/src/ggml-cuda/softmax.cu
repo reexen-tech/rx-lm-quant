@@ -2,7 +2,7 @@
 #include "ggml.h"
 #include "softmax.cuh"
 // === REEX BEGIN: 为 softmax 引入可选 REEX 数学接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -117,7 +117,7 @@ static __global__ void soft_max_f32(
         }
 
 // === REEX BEGIN: softmax 选择 REEX 数学实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         const float val = ggml_cuda_exp_for_softmax(vals[col] - max_val);
 #else
         const float val = expf(vals[col] - max_val);
@@ -137,7 +137,7 @@ static __global__ void soft_max_f32(
 
     if (sinks) {
 // === REEX BEGIN: softmax 选择 REEX 数学实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         tmp += ggml_cuda_exp_for_softmax(sinks[i02] - max_val);
 #else
         tmp += expf(sinks[i02] - max_val);
@@ -146,9 +146,9 @@ static __global__ void soft_max_f32(
     }
 
 // === REEX BEGIN: fast 模式复用倒数；high 模式逐 numerator 调用统一除法 ===
-#if defined(GGML_USE_REEX) && !defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && !defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
     const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(tmp);
-#elif !defined(GGML_USE_REEX)
+#elif !defined(GGML_REEX_LUT)
     const float inv_sum = 1.0f / tmp;
 #endif
 // === REEX END ===
@@ -161,7 +161,7 @@ static __global__ void soft_max_f32(
             return;
         }
 
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
         dst[col] = ggml_cuda_div_reex(vals[col], tmp);
 #else
         dst[col] = vals[col] * inv_sum;
@@ -234,7 +234,7 @@ static __device__ void soft_max_f32_parallelize_cols_single_row(const float * __
             const int idx = col + i * step_size;
             if (idx < p.ncols) {
 // === REEX BEGIN: softmax 选择 REEX 数学实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
                 const float tmp = ggml_cuda_exp_for_softmax(local_vals[i] - local_max);
 #else
                 const float tmp = expf(local_vals[i] - local_max);
@@ -266,9 +266,9 @@ static __device__ void soft_max_f32_parallelize_cols_single_row(const float * __
 
     // Divide dividend by global sum + store data
 // === REEX BEGIN: fast 模式复用倒数；high 模式逐 numerator 调用统一除法 ===
-#if defined(GGML_USE_REEX) && !defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && !defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
     const float inv_expf = ggml_cuda_reciprocal_lut_mixed_fp16_reex(tmp_expf);
-#elif !defined(GGML_USE_REEX)
+#elif !defined(GGML_REEX_LUT)
     const float inv_expf = 1.0f / tmp_expf;
 #endif
 // === REEX END ===
@@ -282,7 +282,7 @@ static __device__ void soft_max_f32_parallelize_cols_single_row(const float * __
         for (int i = 0; i < n_elem_per_thread; i++) {
             const int idx = col + i * step_size;
             if (idx < p.ncols) {
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
                 dst[idx] = ggml_cuda_div_reex(local_vals[i], tmp_expf);
 #else
                 dst[idx] = local_vals[i] * inv_expf;

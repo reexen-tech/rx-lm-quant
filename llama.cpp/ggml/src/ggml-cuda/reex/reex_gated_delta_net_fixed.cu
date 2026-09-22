@@ -2,7 +2,7 @@
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex_lut.cuh"
 #endif
 
@@ -31,7 +31,7 @@ __device__ __forceinline__ float step_roundtrip(float value) {
 }
 
 __device__ __forceinline__ float fixed_exp(float value) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return step_roundtrip(ggml_cuda_exp_lut_mixed_fp16_reex(step_roundtrip(value)));
 #else
     return step_roundtrip(expf(step_roundtrip(value)));

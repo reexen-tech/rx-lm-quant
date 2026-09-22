@@ -2,7 +2,7 @@
 #include "cross-entropy-loss.cuh"
 #include "sum.cuh"
 // === REEX BEGIN: include optional REEX helpers for cross-entropy ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -35,7 +35,7 @@ static __global__ void cross_entropy_loss_f32(
     for (int i = threadIdx.x; i < nclasses; i += WARP_SIZE) {
         const float logit_i = use_shared ? tmp[i] : logits[i];
 // === REEX BEGIN: select REEX math in cross-entropy ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         sum += ggml_cuda_exp_for_softmax(logit_i - max_logit);
 #else
         sum += expf(logit_i - max_logit);
@@ -44,7 +44,7 @@ static __global__ void cross_entropy_loss_f32(
     }
     sum = warp_reduce_sum(sum);
 // === REEX BEGIN: select REEX math in cross-entropy ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     sum = ggml_cuda_log_lut_mixed_fp16_reex(sum);
 #else
     sum = logf(sum);
@@ -90,7 +90,7 @@ static __global__ void cross_entropy_loss_back_f32(
     float sum = 0.0f;
     for (int i = threadIdx.x; i < nclasses; i += WARP_SIZE) {
 // === REEX BEGIN: select REEX math in cross-entropy ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         const float val = ggml_cuda_exp_for_softmax((use_shared ? tmp[i] : logits[i]) - maxval);
 #else
         const float val = expf((use_shared ? tmp[i] : logits[i]) - maxval);

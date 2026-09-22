@@ -720,7 +720,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
 // === REEX BEGIN: FlashAttention MMA 选择 REEX 数学实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
                 KQ_C[i].x[l] = logit_softcap*ggml_cuda_tanh_lut_mixed_fp16_reex(KQ_C[i].x[l]);
 #else
                 KQ_C[i].x[l] = logit_softcap*tanhf(KQ_C[i].x[l]);
@@ -1738,7 +1738,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
                         if (!needs_fixup && !is_fixup) {
                             const float KQ_rowsum_j = meta_j[1];
 // === REEX BEGIN: FlashAttention MMA 输出归一化走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
                             dstk_val.x = ggml_cuda_div_reex(dstk_val.x, KQ_rowsum_j);
                             dstk_val.y = ggml_cuda_div_reex(dstk_val.y, KQ_rowsum_j);
 #else

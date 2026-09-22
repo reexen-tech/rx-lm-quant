@@ -1,7 +1,7 @@
 #include "common.cuh"
 
 // === REEX BEGIN: 浮点行均值接入 CUDA 统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -53,7 +53,7 @@ static __global__ void reduce_rows_f32(const float * x_ptr, float * dst_ptr, con
         return;
     }
 
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     dst[row] = norm ? ggml_cuda_div_reex(sum, (float) ncols) : sum;
 #else
     dst[row] = norm ? sum / ncols : sum;
@@ -80,7 +80,7 @@ static __global__ void reduce_rows_f32_strided(const char * x_ptr, float * dst_p
 
     if constexpr (norm) {
 // === REEX BEGIN: 行均值的求平均步骤走所选除法实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         dst[row] = ggml_cuda_div_reex(sum, (float) ncols);
 #else
         dst[row] = sum / ncols;

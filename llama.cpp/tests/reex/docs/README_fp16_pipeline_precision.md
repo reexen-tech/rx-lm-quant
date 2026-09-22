@@ -9,7 +9,7 @@
 
 ## 前置条件
 
-- 编译时开启：`-DGGML_REEX_FP16_PIPELINE=ON -DGGML_USE_REEX=ON`
+- 编译时开启：`-DGGML_REEX_FP16_PIPELINE=ON -DGGML_REEX_LUT=ON`
 - 可选 CUDA：`-DGGML_CUDA=ON`（PPL 可用 GPU 加速）
 
 ## 一键运行（推荐）
@@ -40,7 +40,7 @@
 
 ```bash
 mkdir -p build_fp16 && cd build_fp16
-cmake .. -DGGML_REEX_FP16_PIPELINE=ON -DGGML_USE_REEX=ON -DCMAKE_BUILD_TYPE=Release
+cmake .. -DGGML_REEX_FP16_PIPELINE=ON -DGGML_REEX_LUT=ON -DCMAKE_BUILD_TYPE=Release
 make -j test-backend-ops llama-perplexity
 ```
 

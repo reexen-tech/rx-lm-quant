@@ -1,7 +1,7 @@
 #include "ggml-impl.h"
 #include "opt-step-adamw.cuh"
 // === REEX BEGIN: include optional REEX helpers for AdamW ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -35,7 +35,7 @@ static __global__ void opt_step_adamw_f32(
 
     const float mh =       gmi*beta1h;
 // === REEX BEGIN: select REEX math in AdamW ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float vh = ggml_cuda_sqrt_lut_mixed_fp16_reex(gvi*beta2h) + eps;
 #else
     const float vh = sqrtf(gvi*beta2h) + eps;

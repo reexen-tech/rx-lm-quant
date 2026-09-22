@@ -15,7 +15,7 @@
 本文档供**合并代码后**或**同事修改 REEX 相关逻辑**时执行，用于确认：
 
 1. **官网源码路径**：不启用自研宏时，行为与上游一致，可编译、可跑基础测试。  
-2. **自研全路径**：启用 `GGML_USE_REEX`、`GGML_REEX_FP16_PIPELINE`、可选 CUDA/GEMM 等组合时，编译与测试通过。
+2. **自研全路径**：启用 `GGML_REEX_LUT`、`GGML_REEX_FP16_PIPELINE`、可选 CUDA/GEMM 等组合时，编译与测试通过。
 
 ---
 
@@ -24,13 +24,16 @@
 | CMake 选项 | 默认 | 主要编译宏 | 含义（简述） |
 |------------|------|------------|--------------|
 | *(无)* | — | — | **上游基线**：不启用 REEX。 |
-| `GGML_USE_REEX` | OFF | `GGML_USE_REEX` | PWNL/LUT：sin/cos/silu 等分段近似。 |
-| `GGML_REEX_SIN_COS_NO_LUT` | OFF | `GGML_REEX_SIN_COS_NO_LUT` | 保留其他 REEX LUT，仅让 CPU/CUDA sin/cos（含 unary、RoPE、timestep embedding）使用原生实现。 |
-| `GGML_REEX_EXP_NO_LUT` | OFF | `GGML_REEX_EXP_NO_LUT` | exp helper 使用原生实现；自然影响 sigmoid、softmax、GDN、softplus 等所有 helper 调用者。 |
-| `GGML_REEX_LOG_NO_LUT` | OFF | `GGML_REEX_LOG_NO_LUT` | log helper 使用原生实现。 |
-| `GGML_REEX_RECIPROCAL_NO_LUT` | OFF | `GGML_REEX_RECIPROCAL_NO_LUT` | reciprocal helper 使用原生除法。 |
-| `GGML_REEX_RSQRT_NO_LUT` | OFF | `GGML_REEX_RSQRT_NO_LUT` | rsqrt helper 使用原生 reciprocal sqrt。 |
-| `GGML_REEX_SQRT_NO_LUT` | OFF | `GGML_REEX_SQRT_NO_LUT` | sqrt helper 使用原生 sqrt。 |
+| `GGML_REEX_LUT` | ON | `GGML_REEX_LUT` | PWNL/LUT：sin/cos/silu 等分段近似。 |
+| `GGML_REEX_LUT_SFU` | ON | `GGML_REEX_LUT_SFU` | DSP SFU 定点 LUT 后端。 |
+| `GGML_REEX_LUT_SFU_TANH` | ON | `GGML_REEX_LUT_SFU_TANH` | DSP SFU 专用 tanh/sigmoid/silu 表。 |
+| `GGML_REEX_LUT_DIV_HIGH_PRECISION` | ON | `GGML_REEX_LUT_DIV_HIGH_PRECISION` | DSP SFU 高精度除法。 |
+| `GGML_REEX_LUT_NATIVE_SIN_COS` | OFF | `GGML_REEX_LUT_NATIVE_SIN_COS` | 保留其他 REEX LUT，仅让 CPU/CUDA sin/cos（含 unary、RoPE、timestep embedding）使用原生实现。 |
+| `GGML_REEX_LUT_NATIVE_EXP` | OFF | `GGML_REEX_LUT_NATIVE_EXP` | exp helper 使用原生实现；自然影响 sigmoid、softmax、GDN、softplus 等所有 helper 调用者。 |
+| `GGML_REEX_LUT_NATIVE_LOG` | OFF | `GGML_REEX_LUT_NATIVE_LOG` | log helper 使用原生实现。 |
+| `GGML_REEX_LUT_NATIVE_RECIPROCAL` | OFF | `GGML_REEX_LUT_NATIVE_RECIPROCAL` | reciprocal helper 使用原生除法。 |
+| `GGML_REEX_LUT_NATIVE_RSQRT` | OFF | `GGML_REEX_LUT_NATIVE_RSQRT` | rsqrt helper 使用原生 reciprocal sqrt。 |
+| `GGML_REEX_LUT_NATIVE_SQRT` | OFF | `GGML_REEX_LUT_NATIVE_SQRT` | sqrt helper 使用原生 sqrt。 |
 | `GGML_REEX_FP16_PIPELINE` | OFF | `GGML_REEX_FP16_PIPELINE` | 主数据流 F16 边界（Qwen3 MoE 等 + CPU/CUDA 若干 op 的 F16 路径）；**KV 写入在 `llama_kv_cache` 内 `F16→F32` 后再走上游 `ggml_set_rows`**。 |
 | `GGML_REEX_GEMM` | OFF | `GGML_USE_REEX_GEMM` 等 | W4×Q8/Q16/FLOAT GEMM 后端；**与 `GGML_CPU_REPACK=ON` 互斥**。 |
 | `GGML_REEX_GEMM_ACTIVATION` | Q16 | `GGML_REEX_GEMM_ACTIVATION_Q8` / `_Q16` / `_FLOAT` | GEMM 激活位宽。 |
@@ -39,9 +42,9 @@
 
 **关系说明**
 
-- **`GGML_REEX_FP16_PIPELINE` 常与 `GGML_USE_REEX=ON` 一起开**：PWNL + F16 主线是当前自研推理的默认组合。  
+- **`GGML_REEX_FP16_PIPELINE` 常与 `GGML_REEX_LUT=ON` 一起开**：PWNL + F16 主线是当前自研推理的默认组合。
 - **宏只影响编译进分支的代码**；同一源码树可同时保留多条 build 目录，互不干扰。
-- `*_NO_LUT` 是 helper 边界开关，不是 call-site 开关。做单变量消融时一次只能启用一个，其他 `*_NO_LUT` 必须保持 `OFF`。
+- `GGML_REEX_LUT_NATIVE_*` 是 helper 边界开关，不是 call-site 开关。做单变量消融时一次只能启用一个，其他 native fallback 必须保持 `OFF`。
 
 ---
 
@@ -74,7 +77,7 @@
 
 **通过准则**：`test-backend-ops` **全部 PASS**；`llama-perplexity` 能拉起帮助信息。
 
-**说明**：Tier 0 **不要**传 `-DGGML_USE_REEX=ON` / `-DGGML_REEX_FP16_PIPELINE=ON`。
+**说明**：Tier 0 **不要**传 `-DGGML_REEX_LUT=ON` / `-DGGML_REEX_FP16_PIPELINE=ON`。
 
 ---
 
@@ -139,12 +142,12 @@ VERIFY_SKIP_RUNTIME=1 ./scripts/reex/verify_build_variants.sh
 ### REEX LUT / 原生 helper 开关专项
 
 默认全 LUT 回归使用 `test-reex-lut` 与 Python golden 比较。启用任意一个非
-sin/cos 的 `*_NO_LUT` 开关后，构建并运行 `test-reex-no-lut-switches`：
+启用单算子 `GGML_REEX_LUT_NATIVE_*` 开关后，构建并运行 `test-reex-no-lut-switches`：
 
 ```bash
 cmake -S . -B build_cuda_lut_exp_nolut \
-  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_USE_REEX=ON \
-  -DGGML_REEX_EXP_NO_LUT=ON
+  -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DGGML_REEX_LUT=ON \
+  -DGGML_REEX_LUT_NATIVE_EXP=ON
 cmake --build build_cuda_lut_exp_nolut -j --target test-reex-no-lut-switches
 build_cuda_lut_exp_nolut/bin/test-reex-no-lut-switches
 ```
@@ -185,7 +188,7 @@ build_cuda_lut_exp_nolut/bin/test-reex-no-lut-switches
 - [ ] **Tier 0**：无 REEX 构建 + `test-backend-ops` 通过  
 - [ ] **Tier 1**：`./scripts/reex/run_reex_full_validation.sh` 或 `verify_build_variants.sh` 通过  
 - [ ] 若改动 **FP16 / KV / ggml op**：**Tier 2** `run_fp16_pipeline_precision_test.sh` 至少跑通 backend-ops  
-- [ ] 若改动 **LUT/helper 开关**：默认 `test-reex-lut` golden 回归通过；每个启用的 `*_NO_LUT` profile 通过 `test-reex-no-lut-switches`
+- [ ] 若改动 **LUT/helper 开关**：默认 `test-reex-lut` golden 回归通过；每个启用的 `GGML_REEX_LUT_NATIVE_*` profile 通过 `test-reex-no-lut-switches`
 - [ ] 若改动 **CUDA kernel / 调度**：加跑 `verify_build_cuda_reex.sh` 或自测 `test-reex-cuda-q16`  
 - [ ] 文档与注释中若提到「set_rows F16 源」，应已与当前实现一致：**KV 为 F16→`ggml_cast`→F32→`set_rows`**
 

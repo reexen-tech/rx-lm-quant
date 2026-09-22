@@ -6242,7 +6242,7 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
     }
 
 // === REEX BEGIN: upload this device's LUT constants before kernels can run ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     ggml_cuda_init_trigonometric_lut_REEX(device);
 #endif
 // === REEX END ===

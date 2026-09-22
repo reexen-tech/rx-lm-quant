@@ -1,4 +1,4 @@
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 
 #include "reex_lut_direct.h"
 #include "reex_lut_core.h"
@@ -15,7 +15,7 @@
 #include "reex/ggml-reex-sfu-lut.h"
 #endif
 
-#if !defined(GGML_REEX_EXP_NO_LUT) && !defined(GGML_REEX_LUT_SFU)
+#if !defined(GGML_REEX_LUT_NATIVE_EXP) && !defined(GGML_REEX_LUT_SFU)
 static inline float exp2_core_mixed_fp16(float fraction) {
     const ggml_reex_lut_table table = {
         ggml_reex_exponential_fp32_compare_max, ggml_reex_exponential_fp32_a,
@@ -26,7 +26,7 @@ static inline float exp2_core_mixed_fp16(float fraction) {
 #endif
 
 float ggml_exp_lut_mixed_fp16_f32_REEX(float x) {
-#ifdef GGML_REEX_EXP_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_EXP
     return std::exp(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_expf(x);
@@ -82,4 +82,4 @@ float ggml_tanh_lut_mixed_fp16_f32_REEX(float x) {
 #endif
 }
 
-#endif /* GGML_USE_REEX */
+#endif /* GGML_REEX_LUT */

@@ -8,7 +8,7 @@
 // === REEX END ===
 
 // === REEX BEGIN: use the REEX LUT implementation in GDN ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -204,7 +204,7 @@ gated_delta_net_cuda(const float * q,
     float         s_shard[rows_per_lane];
     // state is stored transposed: M[col][i] = S[i][col], row col is contiguous
 // === REEX BEGIN: use the REEX reciprocal-sqrt LUT for GDN output scaling ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float attn_scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex((float) S_v);
     GGML_UNUSED(scale);
 #else
@@ -263,7 +263,7 @@ gated_delta_net_cuda(const float * q,
         if constexpr (!KDA) {
 // === REEX BEGIN: round the raw gate and select REEX or native exponential ===
             const float g_input = k_gdn_step_bf16 ? gdn_bf16_roundtrip(*g_t) : *g_t;
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
             float g_val = ggml_cuda_exp_lut_mixed_fp16_reex(g_input);
 #else
             float g_val = expf(g_input);
@@ -361,7 +361,7 @@ gated_delta_net_cuda(const float * q,
                 const int i = r * warp_size + lane;
 // === REEX BEGIN: round each raw gate and select REEX or native exponential ===
                 const float g_input = k_gdn_step_bf16 ? gdn_bf16_roundtrip(g_t[i]) : g_t[i];
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
                 float g_i = ggml_cuda_exp_lut_mixed_fp16_reex(g_input);
 #else
                 float g_i = expf(g_input);
@@ -413,7 +413,7 @@ gated_delta_net_cuda(const float * q,
             for (int r = 0; r < rows_per_lane; r++) {
                 const int i = r * warp_size + lane;
                 const float g_input = k_gdn_step_bf16 ? gdn_bf16_roundtrip(g_t[i]) : g_t[i];
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
                 float g_i = ggml_cuda_exp_lut_mixed_fp16_reex(g_input);
 #else
                 float g_i = expf(g_input);

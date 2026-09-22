@@ -146,7 +146,7 @@ tier0_upstream_cpu() {
   prepare_build_dir "$bdir"
   local -a cmake_args=(
     -DCMAKE_BUILD_TYPE=Release
-    -DGGML_USE_REEX=OFF
+    -DGGML_REEX_LUT=OFF
     -DGGML_REEX_GEMM=OFF
   )
   if [[ -n "$VERIFY_CMAKE_GENERATOR" ]]; then
@@ -179,7 +179,7 @@ tier0_upstream_cuda() {
   local -a cmake_args=(
     -DCMAKE_BUILD_TYPE=Release
     -DGGML_CUDA=ON
-    -DGGML_USE_REEX=OFF
+    -DGGML_REEX_LUT=OFF
     -DGGML_REEX_GEMM=OFF
   )
   if [[ -n "$VERIFY_CMAKE_GENERATOR" ]]; then

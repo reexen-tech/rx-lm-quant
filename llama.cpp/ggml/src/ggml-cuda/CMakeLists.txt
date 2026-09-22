@@ -116,17 +116,18 @@ if (CUDAToolkit_FOUND)
     list(APPEND GGML_SOURCES_CUDA ${SRCS})
 
 # === REEX BEGIN: keep optional CUDA extensions out of the upstream source glob ===
-    if (GGML_USE_REEX)
-        file(GLOB SRCS "reex/*.cu")
-        list(FILTER SRCS EXCLUDE REGEX "reex_sage_|reex_sage_golden")
-        list(APPEND GGML_SOURCES_CUDA ${SRCS})
-    elseif (GGML_USE_REEX_Q64)
-        # Q64 can be enabled independently from the LUT/GEMM umbrella.
+    # Q16_0 is part of the public ggml type table and its CUDA dispatch is
+    # unconditional, so its implementation belongs to the core CUDA source set.
+    list(APPEND GGML_SOURCES_CUDA reex/reex_q16_0.cu)
+
+    if (GGML_REEX_LUT)
+        list(APPEND GGML_SOURCES_CUDA reex/reex_lut.cu)
+    endif()
+
+    if (GGML_USE_REEX_Q64)
         list(APPEND GGML_SOURCES_CUDA
             reex/reex_q64_hw_dump.cu
-            reex/reex_cuda_trace.cu
-            reex/reex_q16_trace.cu
-            reex/reex_q16_0.cu)
+            reex/reex_cuda_trace.cu)
     endif()
     # === REEX BEGIN: connect optional Sage text and vision kernels ===
     if (REEX_SAGE_A8W8)
@@ -145,13 +146,14 @@ if (CUDAToolkit_FOUND)
     endif()
     # === REEX END ===
 
-    if (GGML_REEX_GEMM AND NOT GGML_USE_REEX)
+    if (GGML_REEX_GEMM)
         list(APPEND GGML_SOURCES_CUDA
+            reex/reex_cuda_trace.cu
             reex/reex_gemm_cuda.cu
             reex/reex_q16_trace.cu)
     endif()
 
-    if (REEX_TURBOQUANT AND NOT GGML_USE_REEX)
+    if (REEX_TURBOQUANT)
         list(APPEND GGML_SOURCES_CUDA
             reex/reex_turboquant_dequant.cu
             reex/reex_turboquant_wht.cu)
@@ -223,20 +225,20 @@ if (CUDAToolkit_FOUND)
         target_compile_definitions(ggml-cuda PRIVATE REEX_SAGE_VISION)
     endif()
 
-    if (GGML_USE_REEX)
-        # PUBLIC: dependents (eval_single_token, etc.) must see this iff reex/*.cu
-        # was compiled into this library. PRIVATE hid the flag and tests assumed
+    if (GGML_REEX_LUT)
+        # PUBLIC: dependents (eval_single_token, etc.) must see this iff the LUT
+        # implementation was compiled into this library. PRIVATE hid the flag and tests assumed
         # GGML_USE_CUDA implied ggml_reex_cuda_* symbols.
-        target_compile_definitions(ggml-cuda PUBLIC GGML_USE_REEX)
-        foreach(REEX_NO_LUT_OPTION IN ITEMS
-                GGML_REEX_SIN_COS_NO_LUT
-                GGML_REEX_EXP_NO_LUT
-                GGML_REEX_LOG_NO_LUT
-                GGML_REEX_RECIPROCAL_NO_LUT
-                GGML_REEX_RSQRT_NO_LUT
-                GGML_REEX_SQRT_NO_LUT)
-            if (${REEX_NO_LUT_OPTION})
-                target_compile_definitions(ggml-cuda PRIVATE ${REEX_NO_LUT_OPTION})
+        target_compile_definitions(ggml-cuda PUBLIC GGML_REEX_LUT)
+        foreach(REEX_LUT_NATIVE_OPTION IN ITEMS
+                GGML_REEX_LUT_NATIVE_SIN_COS
+                GGML_REEX_LUT_NATIVE_EXP
+                GGML_REEX_LUT_NATIVE_LOG
+                GGML_REEX_LUT_NATIVE_RECIPROCAL
+                GGML_REEX_LUT_NATIVE_RSQRT
+                GGML_REEX_LUT_NATIVE_SQRT)
+            if (${REEX_LUT_NATIVE_OPTION})
+                target_compile_definitions(ggml-cuda PRIVATE ${REEX_LUT_NATIVE_OPTION})
             endif()
         endforeach()
         if (GGML_REEX_LUT_FP32_OUTPUT)
@@ -252,13 +254,13 @@ if (CUDAToolkit_FOUND)
             target_compile_definitions(ggml-cuda PRIVATE GGML_REEX_LUT_SFU_TANH)
         endif()
         # === REEX BEGIN: 向 CUDA target 传递高精度除法宏 ===
-        if (GGML_REEX_DIV_HIGH_PRECISION)
-            target_compile_definitions(ggml-cuda PRIVATE GGML_REEX_DIV_HIGH_PRECISION)
+        if (GGML_REEX_LUT_DIV_HIGH_PRECISION)
+            target_compile_definitions(ggml-cuda PRIVATE GGML_REEX_LUT_DIV_HIGH_PRECISION)
         endif()
         # === REEX END ===
     endif()
 
-    if (GGML_USE_REEX OR GGML_USE_REEX_Q64 OR GGML_REEX_GEMM OR REEX_TURBOQUANT OR REEX_SAGE_A8W8 OR REEX_SAGE_VISION)
+    if (GGML_REEX_LUT OR GGML_USE_REEX_Q64 OR GGML_REEX_GEMM OR REEX_TURBOQUANT OR REEX_SAGE_A8W8 OR REEX_SAGE_VISION)
         # Optional CUDA extensions own device symbols in separate translation units.
         # REEX LUT uses __constant__ memory defined in unary.cu but referenced
         # from norm.cu, softmax.cu, rope.cu, fattn-*.cuh etc. via extern __constant__.

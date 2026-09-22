@@ -220,7 +220,7 @@ run_step() {
 
 run_lut_suite() {
   configure_build_dir "$REPO_ROOT/build_verify_cpu_reex_lut_only" \
-    -DGGML_USE_REEX=ON
+    -DGGML_REEX_LUT=ON
   run_build_target "$REPO_ROOT/build_verify_cpu_reex_lut_only" test-reex-lut
   run_binary_in_build "$REPO_ROOT/build_verify_cpu_reex_lut_only" test-reex-lut
 }
@@ -229,7 +229,7 @@ run_gemm_cpu_suite() {
   configure_build_dir "$REPO_ROOT/build_verify_cpu_reex_gemm" \
     -DGGML_REEX_GEMM=ON \
     -DGGML_CPU_REPACK=OFF \
-    -DGGML_USE_REEX=ON
+    -DGGML_REEX_LUT=ON
   run_build_target "$REPO_ROOT/build_verify_cpu_reex_gemm" test-reex-gemm
   run_binary_in_build "$REPO_ROOT/build_verify_cpu_reex_gemm" test-reex-gemm
 }

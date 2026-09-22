@@ -1,5 +1,10 @@
 # REEX CUDA 除法精度补偿分析
 
+> 状态说明：本文保留高精度除法从默认关闭实验项演进到产品能力的分析过程。
+> 当前产品合同已经完成全范围验证，并将
+> `GGML_REEX_LUT_DIV_HIGH_PRECISION` 默认设为 ON；当前配置以
+> [OUR_CHANGES.md](OUR_CHANGES.md) 为准。
+
 ## 结论
 
 当前 REEX 除法与 CUDA 快速除法只有**计算拓扑**相同：先查 LUT 得到近似倒数，再乘分子。它不一定具有 CUDA `div.approx.f32` 的精度。
@@ -16,7 +21,7 @@
   `div.rn.f32` 只是一条软件保底基线，不是硬件 LUT 除法的必需组成；无 native-div 目标可用
   “尾数域除法 + 特殊值规则 + 整数 RNE pack”覆盖完整范围，见第 16 节。
 
-建议第一阶段实现一个默认关闭的 `GGML_REEX_DIV_HIGH_PRECISION` 开关，只改变真正的 `GGML_OP_DIV` 调用点，不无条件改变共享 reciprocal helper。第一阶段的合理契约是“普通有限输入达到 faithful/correct-near-rounded 精度”；在完成全范围位级验证前，不应直接宣称对所有 FP32 输入均为 0 ULP。
+第一阶段曾建议实现一个默认关闭的 `GGML_REEX_LUT_DIV_HIGH_PRECISION` 开关，只改变真正的 `GGML_OP_DIV` 调用点，不无条件改变共享 reciprocal helper。当时的合理契约是“普通有限输入达到 faithful/correct-near-rounded 精度”；完成全范围位级验证后，该开关已进入默认开启的产品合同。
 
 ## 1. 当前实现
 
@@ -267,23 +272,23 @@ SFU reciprocal 对 `[1,2)` 尾数穷举：
 
 ### 7.1 开关和作用域
 
-新增默认关闭的选项：
+第一阶段新增的选项如下；当前产品默认值已经改为 ON：
 
 ```cmake
-option(GGML_REEX_DIV_HIGH_PRECISION
+option(GGML_REEX_LUT_DIV_HIGH_PRECISION
        "ggml: compensate REEX LUT division with NR and quotient residual"
-       OFF)
+       ON)
 ```
 
 约束：
 
 ```cmake
-if (GGML_REEX_DIV_HIGH_PRECISION AND NOT GGML_USE_REEX)
-    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION requires GGML_USE_REEX=ON")
+if (GGML_REEX_LUT_DIV_HIGH_PRECISION AND NOT GGML_REEX_LUT)
+    message(FATAL_ERROR "GGML_REEX_LUT_DIV_HIGH_PRECISION requires GGML_REEX_LUT=ON")
 endif()
 ```
 
-把宏以 target-local 方式传给 CPU/CUDA backend。默认关闭时必须保持现有行为。
+把宏以 target-local 方式传给 CPU/CUDA backend。显式关闭时保持 fast DIV 对照路径。
 
 不建议第一版直接在 `ggml_*_reciprocal_lut_*` 内无条件加入 NR，因为该 helper 同时服务于 sigmoid、softmax、attention 等算子。高精度 DIV 应在真实除法调用点展开补偿序列，符合 [`OUR_CHANGES.md`](OUR_CHANGES.md) 的“热路径替换写在调用点”规则。
 
@@ -393,8 +398,8 @@ NR 不能无条件作用于所有输入。例如 `b=0` 时 LUT 倒数为 Inf，�
 实现时建议修改：
 
 1. `ggml/CMakeLists.txt`
-   - 登记 `GGML_REEX_DIV_HIGH_PRECISION`，默认 OFF；
-   - 校验依赖 `GGML_USE_REEX`。
+   - 登记 `GGML_REEX_LUT_DIV_HIGH_PRECISION`，产品默认 ON；
+   - 校验依赖 `GGML_REEX_LUT`。
 2. `ggml/src/ggml-cuda/CMakeLists.txt`
    - 给 `ggml-cuda` 添加 target-local compile definition。
 3. `ggml/src/ggml-cpu/CMakeLists.txt`
@@ -488,8 +493,8 @@ compute capability 9.0，CUDA Toolkit 13.0。
 
 | 名称 | 配置 |
 | --- | --- |
-| `s63_quad_fp32` | `GGML_USE_REEX=ON`、`GGML_LUT_NUM_SEGMENTS_REEX=63`、`GGML_REEX_LUT_QUADRATIC_FIT=ON`、`GGML_REEX_LUT_FP32_OUTPUT=ON`、`GGML_REEX_LUT_SFU=OFF` |
-| `sfu` | `GGML_USE_REEX=ON`、`GGML_REEX_LUT_SFU=ON`；段数、quadratic 和 FP32-output 开关不参与 SFU 计算 |
+| `s63_quad_fp32` | `GGML_REEX_LUT=ON`、`GGML_REEX_LUT_SEGMENTS=63`、`GGML_REEX_LUT_QUADRATIC_FIT=ON`、`GGML_REEX_LUT_FP32_OUTPUT=ON`、`GGML_REEX_LUT_SFU=OFF` |
+| `sfu` | `GGML_REEX_LUT=ON`、`GGML_REEX_LUT_SFU=ON`；段数、quadratic 和 FP32-output 开关不参与 SFU 计算 |
 
 第一套采用仓库现有 `build_reex_lut_matrix.sh` 的固定 FP32-output 口径。如果实际产品配置
 关闭 `GGML_REEX_LUT_FP32_OUTPUT`，它是另一套数值配置，不能直接引用本表。

@@ -1,7 +1,7 @@
 #include "common.cuh"
 #include "dsv4-hc.cuh"
 // === REEX BEGIN: 为 DSV4 hyper-connection 引入可选 REEX 数学接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -18,13 +18,13 @@ static __device__ void dsv4_hc_comb_norm_cols(float * comb, float eps) {
         }
 
 // === REEX BEGIN: DSV4 列归一化选择 fast/high 除法路径 ===
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
         for (int isrc = 0; isrc < DSV4_HC; ++isrc) {
             const int idx = idst + DSV4_HC*isrc;
             comb[idx] = ggml_cuda_div_reex(comb[idx], sum);
         }
 #else
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(sum);
 #else
         const float inv_sum = 1.0f / sum;
@@ -45,13 +45,13 @@ static __device__ void dsv4_hc_comb_norm_rows(float * comb, float eps) {
         }
 
 // === REEX BEGIN: DSV4 行归一化选择 fast/high 除法路径 ===
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
         for (int idst = 0; idst < DSV4_HC; ++idst) {
             const int idx = idst + DSV4_HC*isrc;
             comb[idx] = ggml_cuda_div_reex(comb[idx], sum);
         }
 #else
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(sum);
 #else
         const float inv_sum = 1.0f / sum;
@@ -106,7 +106,7 @@ static __global__ void dsv4_hc_comb_f32(
         for (int idst = 0; idst < DSV4_HC; ++idst) {
             const int idx = idst + DSV4_HC*isrc;
 // === REEX BEGIN: DSV4 组合算子选择 REEX 数学实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
             const float v = ggml_cuda_exp_for_softmax(comb[idx] - max);
 #else
             const float v = expf(comb[idx] - max);
@@ -117,13 +117,13 @@ static __global__ void dsv4_hc_comb_f32(
         }
 
 // === REEX BEGIN: DSV4 组合归一化选择 fast/high 除法路径 ===
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
         for (int idst = 0; idst < DSV4_HC; ++idst) {
             const int idx = idst + DSV4_HC*isrc;
             comb[idx] = ggml_cuda_div_reex(comb[idx], sum) + eps;
         }
 #else
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         const float inv_sum = ggml_cuda_reciprocal_lut_mixed_fp16_reex(sum);
 #else
         const float inv_sum = 1.0f / sum;

@@ -9,7 +9,7 @@
 - 参数：`-c 4096 --chunks 8 -b 2048 -ub 512 -t 8 -ngl 99`，普通 prefill PPL。冒烟 prompt 为 `The capital of France is`，32 tokens、seed=42、temp=0、`-st --simple-io --no-jinja`。
 - 硬件：RTX 5090 32GB，CUDA arch 120，驱动 580.142；镜像 `rx-met-build-env:deps-v1-cu130`，CUDA 13.0.88、GCC 13、CMake 3.28.3、Ninja、Release。
 - 镜像固定 ID：`sha256:99207940fb369cae15f3b122d0eaeef3947f13213d6dfbe40a5be138615de808`。
-- 编译开启 Q64、REEX LUT、LUT_SFU、BF16_SCALE、BF16_PIPELINE、GDN_STEP_BF16、SAGE_A8W8；文本 Sage 运行时仍需 `LLAMA_REEX_SAGE_A8W8=1`，本次模型评测命令未设置该开关，不能声明 Sage 模型 E2E 已验证；TurboQuant、SageVision、LINEAR_ATTN_FIXED_SIM、DIV_HIGH_PRECISION 等保持本轮冻结的关闭状态。完整显式开关保存在 `$SYNC_RUN/session.json`。
+- 编译开启 Q64、REEX LUT、LUT_SFU、BF16_SCALE、BF16_PIPELINE、GDN_STEP_BF16、SAGE_A8W8；文本 Sage 运行时仍需 `LLAMA_REEX_SAGE_A8W8=1`，本次模型评测命令未设置该开关，不能声明 Sage 模型 E2E 已验证；TurboQuant、SageVision、LINEAR_ATTN_FIXED_SIM、`GGML_REEX_LUT_DIV_HIGH_PRECISION` 等保持本轮冻结的关闭状态。完整显式开关保存在 `$SYNC_RUN/session.json`。
 
 输入 SHA256：
 

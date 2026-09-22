@@ -4,7 +4,7 @@
 #ifdef GGML_REEX_BF16_PIPELINE
 #include "convert.cuh"
 #endif
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -38,7 +38,7 @@ static __global__ void norm_f32(
     mean_var = block_reduce<block_reduce_method::SUM, block_size>(mean_var, s_sum2);
 
 // === REEX BEGIN: Norm 均值和方差走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float mean = ggml_cuda_div_reex(mean_var.x, (float) ncols);
     const float var = ggml_cuda_div_reex(mean_var.y, (float) ncols) - mean * mean;
 #else
@@ -47,7 +47,7 @@ static __global__ void norm_f32(
 #endif
 // === REEX END ===
 // === REEX BEGIN: select REEX math in normalization ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float inv_std = ggml_cuda_rsqrt_lut_mixed_fp16_reex(var + eps);
 #else
     const float inv_std = rsqrtf(var + eps);
@@ -77,7 +77,7 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
     tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
 
 // === REEX BEGIN: GroupNorm 均值走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float mean = ggml_cuda_div_reex(tmp, (float) group_size);
 #else
     const float mean = tmp / group_size;
@@ -94,14 +94,14 @@ static __global__ void group_norm_f32(const float * x, float * dst, const int gr
     tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum + 32);
 
 // === REEX BEGIN: GroupNorm 方差走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float variance = ggml_cuda_div_reex(tmp, (float) group_size);
 #else
     const float variance = tmp / group_size;
 #endif
 // === REEX END ===
 // === REEX BEGIN: select REEX math in normalization ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(variance + eps);
 #else
     const float scale = rsqrtf(variance + eps);
@@ -177,14 +177,14 @@ static __global__ void rms_norm_f32(const float * x,
     tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
 
 // === REEX BEGIN: RMSNorm 均方值走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float mean = ggml_cuda_div_reex(tmp, (float) ncols);
 #else
     const float mean = tmp / ncols;
 #endif
 // === REEX END ===
 // === REEX BEGIN: select REEX math in normalization ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(mean + eps);
 #else
     const float scale = rsqrtf(mean + eps);
@@ -248,7 +248,7 @@ static __global__ void rms_norm_back_f32(
     }
 
 // === REEX BEGIN: RMSNorm backward 均方值走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float mean_eps = ggml_cuda_div_reex(sum_xx, (float) ncols) + eps;
 #else
     const float mean_eps = sum_xx / ncols + eps;
@@ -257,14 +257,14 @@ static __global__ void rms_norm_back_f32(
     const float sum_eps  = sum_xx + ncols*eps;
 
 // === REEX BEGIN: select REEX math in normalization ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float scale_grad = ggml_cuda_rsqrt_lut_mixed_fp16_reex(mean_eps);
 #else
     const float scale_grad = rsqrtf(mean_eps);
 #endif
 // === REEX END ===
 // === REEX BEGIN: RMSNorm backward 缩放商走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float scale_x = ggml_cuda_div_reex(-scale_grad * sum_xg, sum_eps);
 #else
     const float scale_x = -scale_grad * sum_xg/sum_eps;
@@ -340,7 +340,7 @@ static __global__ void l2_norm_f32(
 
     // from https://pytorch.org/docs/stable/generated/torch.nn.functional.normalize.html
 // === REEX BEGIN: select REEX math in normalization ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(fmaxf(tmp, eps * eps));
 #else
     const float scale = rsqrtf(fmaxf(tmp, eps * eps));
@@ -420,7 +420,7 @@ static __global__ void reex_rms_norm_lowp(
     extern __shared__ float shared[];
     sum = block_reduce<block_reduce_method::SUM, block_size>(sum, shared);
 // === REEX BEGIN: 低精度 RMSNorm 均方值走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex(
         ggml_cuda_div_reex(sum, (float) ncols) + eps);
 #else

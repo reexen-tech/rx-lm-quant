@@ -23,13 +23,13 @@ mkdir -p "$BUILD_ROOT"
 source "$SCRIPT_DIR/reex_cuda_env.sh"
 reex_prepend_cuda_path
 
-NO_LUT_OPTIONS=(
-  GGML_REEX_SIN_COS_NO_LUT
-  GGML_REEX_EXP_NO_LUT
-  GGML_REEX_LOG_NO_LUT
-  GGML_REEX_RECIPROCAL_NO_LUT
-  GGML_REEX_RSQRT_NO_LUT
-  GGML_REEX_SQRT_NO_LUT
+LUT_NATIVE_OPTIONS=(
+  GGML_REEX_LUT_NATIVE_SIN_COS
+  GGML_REEX_LUT_NATIVE_EXP
+  GGML_REEX_LUT_NATIVE_LOG
+  GGML_REEX_LUT_NATIVE_RECIPROCAL
+  GGML_REEX_LUT_NATIVE_RSQRT
+  GGML_REEX_LUT_NATIVE_SQRT
 )
 
 PROFILES=(
@@ -105,18 +105,18 @@ configure_baseline() {
   cmake -S "$REPO_ROOT" -B "$build_dir" -G "$GENERATOR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DGGML_CUDA=ON \
-    -DGGML_USE_REEX=OFF \
+    -DGGML_REEX_LUT=OFF \
     -DGGML_REEX_LUT_FP32_OUTPUT=OFF \
     -DGGML_REEX_LUT_QUADRATIC_FIT=OFF \
-    -DGGML_REEX_SIN_COS_NO_LUT=OFF \
-    -DGGML_REEX_EXP_NO_LUT=OFF \
-    -DGGML_REEX_LOG_NO_LUT=OFF \
-    -DGGML_REEX_RECIPROCAL_NO_LUT=OFF \
-    -DGGML_REEX_RSQRT_NO_LUT=OFF \
-    -DGGML_REEX_SQRT_NO_LUT=OFF \
+    -DGGML_REEX_LUT_NATIVE_SIN_COS=OFF \
+    -DGGML_REEX_LUT_NATIVE_EXP=OFF \
+    -DGGML_REEX_LUT_NATIVE_LOG=OFF \
+    -DGGML_REEX_LUT_NATIVE_RECIPROCAL=OFF \
+    -DGGML_REEX_LUT_NATIVE_RSQRT=OFF \
+    -DGGML_REEX_LUT_NATIVE_SQRT=OFF \
     >"$build_dir/configure.log" 2>&1
   verify_common_cache "$cache"
-  cache_expect "$cache" GGML_USE_REEX BOOL OFF
+  cache_expect "$cache" GGML_REEX_LUT BOOL OFF
   cache_expect "$cache" GGML_REEX_LUT_FP32_OUTPUT BOOL OFF
   cache_expect "$cache" GGML_REEX_LUT_QUADRATIC_FIT BOOL OFF
   cmake --build "$build_dir" -j "$JOBS" --target llama-perplexity \
@@ -130,12 +130,12 @@ configure_baseline() {
 profile_option() {
   case "$1" in
     all_lut)             printf '\n' ;;
-    sin_cos_only)        printf 'GGML_REEX_SIN_COS_NO_LUT\n' ;;
-    exp_only)            printf 'GGML_REEX_EXP_NO_LUT\n' ;;
-    log_only)            printf 'GGML_REEX_LOG_NO_LUT\n' ;;
-    reciprocal_only)     printf 'GGML_REEX_RECIPROCAL_NO_LUT\n' ;;
-    rsqrt_only)          printf 'GGML_REEX_RSQRT_NO_LUT\n' ;;
-    sqrt_only)           printf 'GGML_REEX_SQRT_NO_LUT\n' ;;
+    sin_cos_only)        printf 'GGML_REEX_LUT_NATIVE_SIN_COS\n' ;;
+    exp_only)            printf 'GGML_REEX_LUT_NATIVE_EXP\n' ;;
+    log_only)            printf 'GGML_REEX_LUT_NATIVE_LOG\n' ;;
+    reciprocal_only)     printf 'GGML_REEX_LUT_NATIVE_RECIPROCAL\n' ;;
+    rsqrt_only)          printf 'GGML_REEX_LUT_NATIVE_RSQRT\n' ;;
+    sqrt_only)           printf 'GGML_REEX_LUT_NATIVE_SQRT\n' ;;
     *)
       echo "unknown profile: $1" >&2
       return 1
@@ -169,13 +169,14 @@ configure_lut_variant() {
     -G "$GENERATOR"
     -DCMAKE_BUILD_TYPE=Release
     -DGGML_CUDA=ON
-    -DGGML_USE_REEX=ON
-    -DGGML_LUT_NUM_SEGMENTS_REEX="$segments"
+    -DGGML_REEX_LUT=ON
+    -DGGML_REEX_LUT_SFU=OFF
+    -DGGML_REEX_LUT_SEGMENTS="$segments"
     -DGGML_REEX_LUT_FP32_OUTPUT=ON
     -DGGML_REEX_LUT_QUADRATIC_FIT="$FIT_MACRO"
   )
   local option
-  for option in "${NO_LUT_OPTIONS[@]}"; do
+  for option in "${LUT_NATIVE_OPTIONS[@]}"; do
     if [[ "$profile" == "all_lut" || "$option" == "$lut_option" ]]; then
       cmake_args+=("-D${option}=OFF")
     else
@@ -185,11 +186,11 @@ configure_lut_variant() {
 
   cmake "${cmake_args[@]}" >"$build_dir/configure.log" 2>&1
   verify_common_cache "$cache"
-  cache_expect "$cache" GGML_USE_REEX BOOL ON
-  cache_expect "$cache" GGML_LUT_NUM_SEGMENTS_REEX STRING "$segments"
+  cache_expect "$cache" GGML_REEX_LUT BOOL ON
+  cache_expect "$cache" GGML_REEX_LUT_SEGMENTS STRING "$segments"
   cache_expect "$cache" GGML_REEX_LUT_FP32_OUTPUT BOOL ON
   cache_expect "$cache" GGML_REEX_LUT_QUADRATIC_FIT BOOL "$FIT_MACRO"
-  for option in "${NO_LUT_OPTIONS[@]}"; do
+  for option in "${LUT_NATIVE_OPTIONS[@]}"; do
     if [[ "$profile" == "all_lut" || "$option" == "$lut_option" ]]; then
       cache_expect "$cache" "$option" BOOL OFF
     else

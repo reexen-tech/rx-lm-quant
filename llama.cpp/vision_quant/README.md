@@ -183,13 +183,13 @@ cmake -S . -B cuda_bf16scale_fa_vision_q64 \
 ```
 
 可选的视觉专用 DSP SFU profile 只作用于 CLIP CUDA backend；文本 backend 保持
-native。该能力默认不编译，与 `GGML_USE_REEX` 互斥：
+native。该能力默认不编译，与 `GGML_REEX_LUT` 互斥：
 
 ```bash
 cmake -S . -B cuda_bf16scale_vision_sfu_q64 \
   -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
   -DGGML_USE_REEX_Q64=ON -DGGML_REEX_BF16_SCALE=ON \
-  -DGGML_USE_REEX=OFF -DGGML_REEX_LUT_SFU=ON \
+  -DGGML_REEX_LUT=OFF -DGGML_REEX_LUT_SFU=ON \
   -DGGML_REEX_VISION_SFU=ON
 
 LLAMA_REEX_VISION_SFU=1 \

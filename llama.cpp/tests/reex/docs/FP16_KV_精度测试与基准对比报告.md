@@ -1,7 +1,7 @@
 # FP16 管线（含 K/V F16）精度测试与基准对比报告
 
 **执行时间**: 2026-03-19  
-**Build**: `build_reex_ppl`，`GGML_REEX_FP16_PIPELINE=ON`，`GGML_USE_REEX=ON`  
+**Build**: `build_reex_ppl`，`GGML_REEX_FP16_PIPELINE=ON`，`GGML_REEX_LUT=ON`
 **代码**: 自研路径 Q/K/V 均 `reex_cast_f16`；KV 写入在 `llama_kv_cache` 内 `ggml_cast(F16→F32)` 后使用上游 `ggml_set_rows(F32 源)`（ggml 核心与官网一致，便于同步）
 
 ---

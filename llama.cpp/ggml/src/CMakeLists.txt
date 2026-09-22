@@ -217,9 +217,9 @@ if (REEX_TURBOQUANT)
         reex_turboquant_quants.h)
 endif()
 
-if (GGML_USE_REEX)
+if (GGML_REEX_LUT)
     target_sources(ggml-base PRIVATE ggml-reex-lut.cpp)
-    target_compile_definitions(ggml-base PRIVATE GGML_USE_REEX)
+    target_compile_definitions(ggml-base PRIVATE GGML_REEX_LUT)
 endif()
 
 if (GGML_USE_REEX_Q64)

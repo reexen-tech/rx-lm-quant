@@ -11,16 +11,16 @@
   ],
   "header": {
     "path": "ggml/include/reex/ggml-reex-lut-data.h",
-    "sha256": "74163a7b024abea932b1ae56fb76e510f19561975ac42030f1d3030224b7add9"
+    "sha256": "61f5796f389cc3443510ce13708e2d5f58c8170c0593bcf4b119416c64962a8c"
   },
   "headers": {
     "linear": {
       "path": "ggml/include/reex/ggml-reex-lut-data-linear.h",
-      "sha256": "244adb7f198e96a2c01f2ba848f2f733adda539991c7b96051d5c0101553ad28"
+      "sha256": "ac4aa514f117116c3568b8e9519a2ed1b0484392d542d504ff632313538be106"
     },
     "quadratic": {
       "path": "ggml/include/reex/ggml-reex-lut-data-quadratic.h",
-      "sha256": "bbecb7551c514d13d09885d44b44a7ffd8c5b3a901e2a421a1b54c9c061634ee"
+      "sha256": "f52b768520322fd5f2dbdb92b4ea91344d0bc0260b299036a6c7cd9777eedc21"
     }
   },
   "layouts": {

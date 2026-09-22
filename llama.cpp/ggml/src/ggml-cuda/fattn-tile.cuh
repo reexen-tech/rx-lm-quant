@@ -633,7 +633,7 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
 
             if (use_logit_softcap) {
 // === REEX BEGIN: FlashAttention tile 选择 REEX 数学实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
                 KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] = logit_softcap * ggml_cuda_tanh_lut_mixed_fp16_reex(KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0]);
 #else
                 KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0] = logit_softcap * tanhf(KQ_acc[(i_KQ_0/(np*warp_size))*cpw + jc0]);
@@ -1098,9 +1098,9 @@ static __global__ void flash_attn_tile(
         }
 
 // === REEX BEGIN: FlashAttention tile 输出归一化选择 fast/high 路径 ===
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
         const bool normalize = gridDim.y == 1;
-#elif defined(GGML_USE_REEX)
+#elif defined(GGML_REEX_LUT)
         const float scale = gridDim.y == 1 ? ggml_cuda_reciprocal_lut_mixed_fp16_reex(KQ_sum[jc0]) : 1.0f;
 #else
         const float scale = gridDim.y == 1 ? 1.0f/KQ_sum[jc0] : 1.0f;
@@ -1117,7 +1117,7 @@ static __global__ void flash_attn_tile(
 #pragma unroll
             for (int i1 = 0; i1 < cpy_ne_D; ++i1) {
                 tmp[i1] = __half22float2(VKQ[jc0*((DVp/2)/warp_size) + i0/warp_size + i1]);
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
                 if (normalize) {
                     tmp[i1].x = ggml_cuda_div_reex(tmp[i1].x, KQ_sum[jc0]);
                     tmp[i1].y = ggml_cuda_div_reex(tmp[i1].y, KQ_sum[jc0]);
@@ -1138,7 +1138,7 @@ static __global__ void flash_attn_tile(
             if (i0 + warp_size*cpy_ne_D <= DV || i0 + threadIdx.x*cpy_ne_D < DV) {
 #pragma unroll
                 for (int i1 = 0; i1 < cpy_ne_D/2; ++i1) {
-#if defined(GGML_USE_REEX) && defined(GGML_REEX_DIV_HIGH_PRECISION)
+#if defined(GGML_REEX_LUT) && defined(GGML_REEX_LUT_DIV_HIGH_PRECISION)
                     if (normalize) {
                         VKQ[jc0*((DVp/2)/warp_size) + i0/(2*warp_size) + i1].x =
                             ggml_cuda_div_reex(

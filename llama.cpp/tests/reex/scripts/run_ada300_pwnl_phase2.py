@@ -375,7 +375,7 @@ def preflight(*, require_idle: bool, hash_datasets: bool = True) -> dict[str, An
         "GGML_USE_REEX_Q64": "ON",
         "GGML_REEX_FP16_PIPELINE": "OFF",
         "GGML_REEX_GEMM": "OFF",
-        "GGML_LUT_NUM_SEGMENTS_REEX": "16",
+        "GGML_REEX_LUT_SEGMENTS": "16",
     }
     cache_summary: dict[str, dict[str, Any]] = {}
     for build_name, build_dir in BUILDS.items():
@@ -387,14 +387,14 @@ def preflight(*, require_idle: bool, hash_datasets: bool = True) -> dict[str, An
             errors.append(f"missing CMake cache: {cache_path}")
             continue
         cache = parse_cache(cache_path)
-        selected = {key: cache.get(key, "<missing>") for key in (*expected_cache, "GGML_USE_REEX")}
+        selected = {key: cache.get(key, "<missing>") for key in (*expected_cache, "GGML_REEX_LUT")}
         cache_summary[build_name] = selected
         for key, expected in expected_cache.items():
             if selected[key] != expected:
                 errors.append(f"{build_name} {key}={selected[key]}, expected {expected}")
         expected_reex = "ON" if build_name == "lut" else "OFF"
-        if selected["GGML_USE_REEX"] != expected_reex:
-            errors.append(f"{build_name} GGML_USE_REEX={selected['GGML_USE_REEX']}, expected {expected_reex}")
+        if selected["GGML_REEX_LUT"] != expected_reex:
+            errors.append(f"{build_name} GGML_REEX_LUT={selected['GGML_REEX_LUT']}, expected {expected_reex}")
         cuda_probe = probe_container_cuda(build_name)
         selected["container_cuda_probe"] = cuda_probe
         if not cuda_probe["valid"]:
