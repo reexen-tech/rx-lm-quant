@@ -1,54 +1,111 @@
 # rx-lm-quant @DATE_TAG@
 
-The release matrix supports one CPU and three CUDA Linux x86_64 runtime images.
-This export contains: `@TARGETS@`.
+本发布包包含以下 Linux x86_64 runtime 镜像：`@TARGETS@`。
 
-| Variant | CUDA | Python | Minimum NVIDIA driver |
+## 运行要求
+
+加载归档需要 Docker 和 `zstd`。GPU 镜像还要求 NVIDIA GPU、NVIDIA Container
+Toolkit，以及满足下表要求的驱动：
+
+| 变体 | CUDA | Python | 最低驱动 |
 | --- | --- | --- | --- |
 | `cpu` | - | 3.10 | - |
 | `cu118` | 11.8 | 3.10 | 520.61.05 |
 | `cu126` | 12.6 | 3.10 | 560.35.05 |
 | `cu130` | 13.0 | 3.12 | 580.126.20 |
 
-Verify all files before use:
+实际可用变体以本发布包首行的镜像列表为准。
+
+## 完整性校验
+
+在发布包目录执行：
 
 ```bash
 sha256sum --check --strict SHA256SUMS
 ```
 
-Load one image, for example `cu126`:
+全部文件显示 `OK` 且命令退出码为 `0` 时，归档完整。
+
+## 加载 GPU 镜像
+
+以下示例加载 CUDA 12.6 镜像。发布包不包含 `cu126` 时，将命令中的变体替换为包内
+GPU 变体：
 
 ```bash
 zstd -dc rx-lm-quant-@DATE_TAG@-cu126-linux-amd64.tar.zst | docker load
-docker run --rm --gpus all rx-lm-quant:@DATE_TAG@-cu126 rx-lm-quant --help
+docker run --rm --gpus all \
+  rx-lm-quant:@DATE_TAG@-cu126 \
+  rx-lm-quant --help
 ```
 
-The CPU image does not require NVIDIA Container Toolkit:
+CLI 输出帮助且退出码为 `0` 表示镜像可以启动。
+
+## 加载 CPU 镜像
+
+CPU 镜像不要求 NVIDIA Container Toolkit。以下命令适用于包含 `cpu` 的发布包：
 
 ```bash
 zstd -dc rx-lm-quant-@DATE_TAG@-cpu-linux-amd64.tar.zst | docker load
-docker run --rm rx-lm-quant:@DATE_TAG@-cpu rx-lm-quant --help
+docker run --rm \
+  rx-lm-quant:@DATE_TAG@-cpu \
+  rx-lm-quant --help
 ```
 
-Mount model, dataset, and output directories for a quantization run:
+## 预检配置
+
+准备模型、数据集、v1 配置和可写工作目录后执行：
 
 ```bash
 docker run --rm --gpus all \
   --user "$(id -u):$(id -g)" \
   -e HOME=/tmp \
-  -v /data/models:/models:ro \
-  -v /data/datasets:/datasets:ro \
-  -v "$PWD/workspace:/workspace" \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
   rx-lm-quant:@DATE_TAG@-cu126 \
-  rx-lm-quant /opt/rx-lm-quant/examples/config/llm_quant.json
+  rx-lm-quant --dry-run /workspace/config.json
 ```
 
-Matching conversion, imatrix, and quantization artifacts are reused through
-their `.rx-cache.json` sidecars. Evaluation inputs do not invalidate the
-quantized GGUF. Pass `--force` before the config path to rebuild every stage.
+预检退出码为 `0`，并显示正确的模型、方法、格式、目标 GGUF 和阶段列表时，配置与
+挂载有效。
 
-The bundled examples include RTN, GPTQ, AWQ, SmoothQuant, and the supported
-SpinQuant R1+GPTQ preset. Calibration-driven methods require a mounted local
-JSONL dataset and do not download calibration data at runtime.
+## 执行量化
 
-The Python package version inside every image is `@VERSION@`.
+使用与预检相同的输入执行量化：
+
+```bash
+docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:@DATE_TAG@-cu126 \
+  rx-lm-quant /workspace/config.json
+```
+
+成功运行的退出码为 `0`，配置的输出目录包含 block-64 GGUF、`manifest.json`、
+`resolved_config.json`、`experiment_report.md` 和阶段日志。
+
+CPU 发布包适用于直接 block-64 量化。确认配置中的 `quant` 使用字符串形式后执行：
+
+```bash
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:@DATE_TAG@-cpu \
+  rx-lm-quant /workspace/config.json
+```
+
+CPU 量化需要足够的系统内存。
+
+匹配的转换、imatrix 和量化产物通过 `.rx-cache.json` 自动复用。修改评测数据不会
+使量化 GGUF 失效；`--force` 会重建全部阶段。
+
+校准方法要求挂载本地 JSONL 数据。配置示例位于发布包的 `examples/config/`；使用
+前需要复制到工作目录，并把占位路径改为实际容器路径。
+
+镜像中的 Python 包版本为 `@VERSION@`。

@@ -104,16 +104,6 @@ def resolve_llm_quant_root(bin_dir: Path) -> str:
     raise NativeBinaryError("llm_quant package directory not found")
 
 
-def resolve_hw_export_binary(bin_dir: Path) -> str:
-    for cand in (
-        bin_dir / "reex-hw-convert",
-        _LLAMA_CPP_ROOT / "build_cpu_wconvert" / "bin" / "reex-hw-convert",
-    ):
-        if cand.is_file():
-            return str(cand.resolve())
-    return _tool_path(bin_dir, "reex-hw-convert")
-
-
 def resolve_binaries() -> Dict[str, str]:
     """Paths injected into resolved pipeline config (not user JSON)."""
     root = resolve_install_root()
@@ -140,5 +130,4 @@ def resolve_binaries() -> Dict[str, str]:
         "validate_gptq_gguf": resolve_python_tool(bin_dir, "validate_gptq_gguf.py"),
         "llm_quant_root": resolve_llm_quant_root(bin_dir),
         "ld_library_path": ":".join(ld_parts),
-        "hw_export": resolve_hw_export_binary(bin_dir),
     }

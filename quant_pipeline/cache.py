@@ -354,16 +354,8 @@ class PipelineCache:
                 "output_tensor_type",
                 "token_embedding_type",
                 "use_imatrix",
-                "imatrix_include_weights",
-                "imatrix_exclude_weights",
-                "allow_requantize",
-                "leave_output_tensor",
-                "pure",
-                "keep_split",
                 "n_threads",
                 "tensor_type_overrides",
-                "prune_layers",
-                "override_kv",
             )
         }
         imatrix = None

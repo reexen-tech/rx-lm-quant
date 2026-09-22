@@ -1,6 +1,6 @@
 """JSON schema, defaults and validation for quant_pipeline configs.
 
-User-facing config (v2) is minimal::
+User-facing config (v1) is minimal::
 
     {"model": "/path/to/hf_model_dir", "quant": "Q4_0_64"}
 
@@ -15,11 +15,10 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 
-SCHEMA_VERSION = "2.0"
-LEGACY_SCHEMA_VERSION = "1.0"
+RESOLVED_CONFIG_SCHEMA_VERSION = "1"
 
 
 SUPPORTED_QUANT_TYPES = {
@@ -48,19 +47,10 @@ INTERMEDIATE_GGUF_TYPE_ALIASES = {
     "float32": "f32",
 }
 
-VALID_KV_CACHE_TYPES = {
-    "f32", "f16", "bf16",
-    "q8_0",
-    "q4_0", "q4_1",
-    "q5_0", "q5_1",
-    "iq4_nl",
-}
-
-
 def _pipeline_defaults() -> Dict[str, Any]:
     n_threads = os.cpu_count() or 8
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": RESOLVED_CONFIG_SCHEMA_VERSION,
         "experiment": {
             "name": "unnamed_experiment",
             "description": "",
@@ -99,17 +89,8 @@ def _pipeline_defaults() -> Dict[str, Any]:
             "output_tensor_type": None,
             "token_embedding_type": None,
             "use_imatrix": False,
-            "imatrix_include_weights": [],
-            "imatrix_exclude_weights": [],
-            "allow_requantize": False,
-            "leave_output_tensor": False,
-            "pure": True,
-            "keep_split": False,
             "n_threads": n_threads,
             "tensor_type_overrides": [],
-            "prune_layers": [],
-            "override_kv": [],
-            "dry_run": False,
         },
         "evaluation": {
             "enabled": False,
@@ -120,21 +101,7 @@ def _pipeline_defaults() -> Dict[str, Any]:
                 "flash_attn": True,
                 "parallel": 1,
                 "chunks": 8,
-                "cache_type_k": None,
-                "cache_type_v": None,
-                "reex_psum_bits": None,
-                "extra_args": [],
             },
-        },
-        "hw_export": {
-            "enabled": False,
-            "binary": "",
-            "ld_library_path": None,
-            "input_gguf": None,
-            "output_gguf": None,
-            "patterns": [],
-            "only_tensor": None,
-            "dump_dir": None,
         },
         "report": {
             "write_markdown": True,
@@ -170,14 +137,6 @@ def load_config(path: str | Path) -> Dict[str, Any]:
         return json.load(fh)
 
 
-def is_legacy_v1(raw: Dict[str, Any]) -> bool:
-    return raw.get("schema_version") == LEGACY_SCHEMA_VERSION or (
-        isinstance(raw.get("experiment"), dict)
-        and "quant" not in raw
-        and isinstance(raw.get("model"), dict)
-    )
-
-
 def _model_stem(path: Path) -> str:
     if path.is_dir():
         return path.name
@@ -185,7 +144,25 @@ def _model_stem(path: Path) -> str:
 
 
 def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
-    """Convert user-facing v2 JSON to pipeline-shaped dict (pre-defaults)."""
+    """Convert the strict user-facing v1 recipe to an internal config."""
+    if not isinstance(raw, dict):
+        raise ConfigError("config root must be an object")
+    allowed_root = {
+        "model",
+        "quant",
+        "output",
+        "eval",
+        "mixed_precision",
+        "advanced",
+    }
+    unknown_root = set(raw) - allowed_root
+    if unknown_root:
+        if "calib" in unknown_root:
+            raise ConfigError(
+                "top-level 'calib' was removed; use 'quant.calibration'"
+            )
+        raise ConfigError(f"unknown top-level fields: {sorted(unknown_root)}")
+
     if "model" not in raw:
         raise ConfigError("'model' is required (HF model directory or GGUF file path)")
     if "quant" not in raw:
@@ -195,19 +172,73 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(model_in, str):
         raise ConfigError("'model' must be a string path")
 
+    advanced = raw.get("advanced") or {}
+    if not isinstance(advanced, dict):
+        raise ConfigError("'advanced' must be an object")
+    allowed_advanced = {
+        "intermediate_gguf_type",
+        "calibration_samples",
+        "calibration_sequence_length",
+        "imatrix_chunks",
+        "smoothquant_alpha",
+        "output_tensor_type",
+        "token_embedding_type",
+    }
+    unknown_advanced = set(advanced) - allowed_advanced
+    if unknown_advanced:
+        raise ConfigError(f"unknown advanced fields: {sorted(unknown_advanced)}")
+
     quant_spec = raw["quant"]
     if isinstance(quant_spec, str):
         quant_method = "rtn"
         quant = quant_spec
         method_config: Dict[str, Any] = {}
+        calibration_dataset = None
     elif isinstance(quant_spec, dict):
-        quant_method = str(quant_spec.get("method", "")).lower()
+        allowed_quant = {"method", "format", "calibration"}
+        unknown_quant = set(quant_spec) - allowed_quant
+        if unknown_quant:
+            raise ConfigError(f"unknown quant fields: {sorted(unknown_quant)}")
+        quant_method = str(quant_spec.get("method", "rtn")).lower()
         quant = quant_spec.get("format")
         if not isinstance(quant, str):
             raise ConfigError("'quant.format' must be a string")
-        method_config = _normalize_method_config(quant_method, quant_spec)
+        calibration_dataset = quant_spec.get("calibration")
+        if calibration_dataset is not None and not isinstance(
+            calibration_dataset, str
+        ):
+            raise ConfigError("'quant.calibration' must be a string path")
+        method_config = _normalize_method_config(
+            quant_method,
+            calibration_dataset,
+            advanced,
+        )
     else:
         raise ConfigError("'quant' must be a string or object")
+
+    for field in (
+        "calibration_samples",
+        "calibration_sequence_length",
+        "imatrix_chunks",
+    ):
+        value = advanced.get(field)
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or value <= 0
+        ):
+            raise ConfigError(f"advanced.{field} must be a positive integer")
+    if quant_method == "rtn" and (
+        "calibration_samples" in advanced
+        or "calibration_sequence_length" in advanced
+    ):
+        raise ConfigError(
+            "advanced calibration sample settings apply only to non-RTN methods"
+        )
+    if quant_method != "rtn" and "imatrix_chunks" in advanced:
+        raise ConfigError("advanced.imatrix_chunks applies only to RTN")
+    if quant_method != "smoothquant" and "smoothquant_alpha" in advanced:
+        raise ConfigError(
+            "advanced.smoothquant_alpha applies only to SmoothQuant"
+        )
 
     model_path = Path(model_in)
     hf_path: Optional[str] = None
@@ -221,30 +252,29 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     stem = _model_stem(model_path)
     run_name = quant if quant_method == "rtn" else f"{quant_method}-{quant}"
     output_dir = raw.get("output") or f"./runs/{stem}-{run_name}"
+    if not isinstance(output_dir, str):
+        raise ConfigError("'output' must be a string path")
     output_quantized = f"{stem}-{quant}.gguf"
 
-    calib = raw.get("calib") or {}
-    eval_cfg = raw.get("eval") or {}
-
-    calib_dataset = calib.get("dataset")
-    reuse_imatrix = calib.get("reuse_imatrix")
+    eval_raw = raw.get("eval")
+    if eval_raw is None:
+        eval_cfg: Dict[str, Any] = {}
+    elif isinstance(eval_raw, str):
+        eval_cfg = {"dataset": eval_raw}
+    elif isinstance(eval_raw, dict):
+        allowed_eval = {"dataset", "context", "chunks"}
+        unknown_eval = set(eval_raw) - allowed_eval
+        if unknown_eval:
+            raise ConfigError(f"unknown eval fields: {sorted(unknown_eval)}")
+        eval_cfg = eval_raw
+    else:
+        raise ConfigError("'eval' must be a dataset path string or object")
     eval_dataset = eval_cfg.get("dataset")
 
     mixed = raw.get("mixed_precision") or []
     if not isinstance(mixed, list):
         raise ConfigError("'mixed_precision' must be a list")
 
-    hw_raw = raw.get("hw_export", False)
-    if isinstance(hw_raw, bool):
-        hw_export: Dict[str, Any] = {"enabled": hw_raw}
-    elif isinstance(hw_raw, dict):
-        hw_export = {"enabled": True, **hw_raw}
-    else:
-        raise ConfigError("'hw_export' must be a boolean or object")
-
-    advanced = raw.get("advanced") or {}
-    if not isinstance(advanced, dict):
-        raise ConfigError("'advanced' must be an object")
     intermediate_type = advanced.get("intermediate_gguf_type", "bf16")
     if isinstance(intermediate_type, str):
         normalized_type = intermediate_type.lower()
@@ -253,7 +283,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": RESOLVED_CONFIG_SCHEMA_VERSION,
         "experiment": {
             "name": f"{stem}-{run_name}",
             "output_dir": output_dir,
@@ -266,22 +296,21 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
             "outtype": intermediate_type,
         },
         "calibration": {
-            "enabled": bool(calib_dataset or reuse_imatrix),
-            "dataset_file": calib_dataset,
-            "n_chunks": calib.get("chunks", 100),
-            "reuse_imatrix": reuse_imatrix,
+            "enabled": quant_method == "rtn" and bool(calibration_dataset),
+            "dataset_file": (
+                calibration_dataset if quant_method == "rtn" else None
+            ),
+            "n_chunks": advanced.get("imatrix_chunks", 100),
         },
         "quantization": {
             "method": quant_method,
             "method_config": method_config,
             "default_type": quant.upper(),
             "output_quantized": output_quantized,
-            "use_imatrix": bool(calib_dataset or reuse_imatrix),
+            "use_imatrix": quant_method == "rtn" and bool(calibration_dataset),
             "tensor_type_overrides": mixed,
             "output_tensor_type": advanced.get("output_tensor_type"),
             "token_embedding_type": advanced.get("token_embedding_type"),
-            "prune_layers": advanced.get("prune_layers") or [],
-            "override_kv": advanced.get("override_kv") or [],
         },
         "evaluation": {
             "enabled": bool(eval_dataset),
@@ -289,96 +318,62 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
                 "dataset_file": eval_dataset,
                 "context_length": eval_cfg.get("context", 512),
                 "chunks": eval_cfg.get("chunks", 8),
-                "cache_type_k": eval_cfg.get("cache_type_k"),
-                "cache_type_v": eval_cfg.get("cache_type_v"),
             },
         },
-        "hw_export": hw_export,
     }
 
 
-def _normalize_method_config(method: str, spec: Dict[str, Any]) -> Dict[str, Any]:
+def _normalize_method_config(
+    method: str,
+    calibration_dataset: Optional[str],
+    advanced: Dict[str, Any],
+) -> Dict[str, Any]:
     if method not in SUPPORTED_QUANT_METHODS:
         raise ConfigError(
             f"quant.method={method!r} is unsupported; "
             f"choose from {sorted(SUPPORTED_QUANT_METHODS)}"
         )
     if method == "rtn":
-        unknown = set(spec) - {"method", "format"}
-        if unknown:
-            raise ConfigError(f"unknown RTN quant fields: {sorted(unknown)}")
         return {}
-
-    common_fields = {"method", "format", "calibration", "device"}
-    method_fields = {
-        "gptq": {"resume", "scale_dtype", "expert_hessian_weighting"},
-        "awq": {"dtype", "calibration_batch_size", "scale_max_sequences"},
-        "smoothquant": {"resume", "dtype", "alpha", "calibration_mode"},
-        "spinquant": {
-            "resume",
-            "scale_dtype",
-            "expert_hessian_weighting",
-            "seed",
-        },
-    }
-    unknown = set(spec) - common_fields - method_fields[method]
-    if unknown:
-        raise ConfigError(f"unknown {method} quant fields: {sorted(unknown)}")
-
-    calibration = spec.get("calibration")
-    if not isinstance(calibration, dict):
-        raise ConfigError(f"quant.calibration must be an object for {method}")
-    unknown_calibration = set(calibration) - {
-        "dataset",
-        "samples",
-        "sequence_length",
-    }
-    if unknown_calibration:
-        raise ConfigError(
-            "unknown quant.calibration fields: "
-            f"{sorted(unknown_calibration)}"
-        )
-    dataset = calibration.get("dataset")
-    if not isinstance(dataset, str) or not dataset:
-        raise ConfigError(f"quant.calibration.dataset is required for {method}")
+    if not calibration_dataset:
+        raise ConfigError(f"quant.calibration is required for {method}")
 
     common = {
-        "device": spec.get("device", "cuda" if method != "smoothquant" else "auto"),
+        "device": "cuda" if method != "smoothquant" else "auto",
         "calibration": {
-            "dataset": dataset,
-            "samples": calibration.get(
-                "samples", 512 if method == "smoothquant" else 128
+            "dataset": calibration_dataset,
+            "samples": advanced.get(
+                "calibration_samples",
+                512 if method == "smoothquant" else 128,
             ),
-            "sequence_length": calibration.get("sequence_length", 512),
+            "sequence_length": advanced.get(
+                "calibration_sequence_length", 512
+            ),
         },
     }
     if method in {"gptq", "spinquant"}:
         result = {
             **common,
-            "resume": spec.get("resume", True),
-            "scale_dtype": str(spec.get("scale_dtype", "bf16")).lower(),
-            "expert_hessian_weighting": spec.get(
-                "expert_hessian_weighting", "route_squared"
-            ),
+            "resume": True,
+            "scale_dtype": "bf16",
+            "expert_hessian_weighting": "route_squared",
         }
         if method == "spinquant":
-            result["seed"] = spec.get("seed", 0)
+            result["seed"] = 0
         return result
     if method == "awq":
         return {
             **common,
-            "dtype": str(spec.get("dtype", "auto")).lower(),
-            "calibration_batch_size": spec.get("calibration_batch_size"),
-            "scale_max_sequences": spec.get("scale_max_sequences"),
+            "dtype": "auto",
+            "calibration_batch_size": None,
+            "scale_max_sequences": None,
         }
     return {
         **common,
-        "resume": spec.get("resume", True),
-        "dtype": (
-            None if spec.get("dtype") is None else str(spec["dtype"]).lower()
-        ),
-        "alpha": spec.get("alpha"),
-        "calibration_mode": spec.get("calibration_mode", "fixed"),
+        "resume": True,
+        "dtype": None,
+        "alpha": advanced.get("smoothquant_alpha"),
+        "calibration_mode": "fixed",
     }
 
 
@@ -399,23 +394,11 @@ def _inject_binaries(cfg: Dict[str, Any]) -> None:
         "llm_quant_root": paths["llm_quant_root"],
         "ld_library_path": paths["ld_library_path"],
     }
-    if cfg.get("hw_export", {}).get("enabled"):
-        cfg["hw_export"]["binary"] = paths["hw_export"]
-        cfg["hw_export"].setdefault("ld_library_path", paths["ld_library_path"])
-
-
 def resolve_config(raw: Dict[str, Any]) -> Dict[str, Any]:
-    if is_legacy_v1(raw):
-        merged = _deep_merge(_pipeline_defaults(), raw)
-        legacy_gguf = merged["model"].pop("gguf_fp16_path", None)
-        if legacy_gguf and not merged["model"].get("gguf_path"):
-            merged["model"]["gguf_path"] = legacy_gguf
-    else:
-        normalized = normalize_user_config(raw)
-        merged = _deep_merge(_pipeline_defaults(), normalized)
-
-    _inject_binaries(merged)
+    normalized = normalize_user_config(raw)
+    merged = _deep_merge(_pipeline_defaults(), normalized)
     validate_config(merged)
+    _inject_binaries(merged)
     return merged
 
 
@@ -444,15 +427,6 @@ def _check_tensor_overrides(overrides: Any) -> None:
         except re.error as exc:
             raise ConfigError(f"mixed_precision[{i}].pattern invalid regex: {exc}") from exc
         _check_quant_type(item["type"], f"mixed_precision[{i}].type")
-
-
-def _check_kv_cache_type(value: Optional[str], field: str) -> None:
-    if value is None:
-        return
-    if not isinstance(value, str):
-        raise ConfigError(f"{field} must be a string")
-    if value.lower() not in VALID_KV_CACHE_TYPES:
-        raise ConfigError(f"{field}={value!r} is not a recognised KV-cache type")
 
 
 def _check_path(value: Optional[str], field: str, must_exist: bool) -> None:
@@ -509,14 +483,14 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         calibration = method_config["calibration"]
         _check_path(
             calibration.get("dataset"),
-            "quant.calibration.dataset",
+            "quant.calibration",
             must_exist=True,
         )
         calibration_path = Path(calibration["dataset"])
         if not calibration_path.is_file():
-            raise ConfigError("quant.calibration.dataset must be a local file")
+            raise ConfigError("quant.calibration must be a local file")
         if calibration_path.suffix.lower() != ".jsonl":
-            raise ConfigError("quant.calibration.dataset must be a local .jsonl file")
+            raise ConfigError("quant.calibration must be a local .jsonl file")
         for field in ("samples", "sequence_length"):
             value = calibration.get(field)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -525,7 +499,7 @@ def validate_config(cfg: Dict[str, Any]) -> None:
     if method in {"gptq", "spinquant"}:
         if cfg["calibration"]["enabled"]:
             raise ConfigError(
-                f"{method} cannot be combined with top-level calib/imatrix"
+                f"{method} cannot be combined with imatrix calibration"
             )
         if q["default_type"] not in GPTQ_QUANT_TYPES:
             raise ConfigError(
@@ -538,8 +512,8 @@ def validate_config(cfg: Dict[str, Any]) -> None:
                 f"{method} does not support RTN tensor type overrides"
             )
         method_config = q["method_config"]
-        if method_config.get("scale_dtype") not in {"bf16", "fp16"}:
-            raise ConfigError(f"{method} scale_dtype must be bf16 or fp16")
+        if method_config.get("scale_dtype") != "bf16":
+            raise ConfigError(f"{method} scale dtype must match hardware BF16")
         if method_config.get("expert_hessian_weighting") not in {
             "none",
             "route_squared",
@@ -590,17 +564,14 @@ def validate_config(cfg: Dict[str, Any]) -> None:
                 "SmoothQuant calibration_mode must be fixed, smoke, or formal"
             )
 
-    inc = q.get("imatrix_include_weights") or []
-    exc = q.get("imatrix_exclude_weights") or []
-    if inc and exc:
-        raise ConfigError("imatrix include/exclude weights are mutually exclusive")
-
     cal = cfg["calibration"]
     if cal["enabled"]:
         if not cal.get("reuse_imatrix") and not cal.get("dataset_file"):
-            raise ConfigError("calib.dataset required when calibration runs")
+            raise ConfigError("quant.calibration is required when imatrix runs")
         if cal.get("dataset_file"):
-            _check_path(cal["dataset_file"], "calib.dataset", must_exist=True)
+            _check_path(
+                cal["dataset_file"], "quant.calibration", must_exist=True
+            )
         if cal.get("reuse_imatrix"):
             _check_path(cal["reuse_imatrix"], "calib.reuse_imatrix", must_exist=True)
 
@@ -611,24 +582,6 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         if not ppl_ds:
             raise ConfigError("eval.dataset required when evaluation runs")
         _check_path(ppl_ds, "eval.dataset", must_exist=True)
-        _check_kv_cache_type(ppl_cfg.get("cache_type_k"), "eval.cache_type_k")
-        _check_kv_cache_type(ppl_cfg.get("cache_type_v"), "eval.cache_type_v")
-
-    he = cfg.get("hw_export", {})
-    if he.get("enabled"):
-        if not he.get("binary"):
-            raise ConfigError("hw_export binary not resolved")
-        pats = he.get("patterns", [])
-        if not isinstance(pats, list):
-            raise ConfigError("hw_export.patterns must be a list")
-        for i, pat in enumerate(pats):
-            if not isinstance(pat, str):
-                raise ConfigError(f"hw_export.patterns[{i}] must be a string")
-            try:
-                re.compile(pat)
-            except re.error as exc:
-                raise ConfigError(f"hw_export.patterns[{i}] invalid regex: {exc}") from exc
-
 
 def imatrix_path(cfg: Dict[str, Any]) -> Optional[Path]:
     cal = cfg["calibration"]
@@ -650,19 +603,3 @@ def hf_intermediate_gguf_path(cfg: Dict[str, Any]) -> Path:
     out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
     stem = Path(cfg["model"]["hf_path"]).name if cfg["model"].get("hf_path") else "model"
     return out_dir / f"{stem}-{cfg['conversion']['outtype']}.gguf"
-
-
-def hw_export_input(cfg: Dict[str, Any]) -> Path:
-    ig = cfg.get("hw_export", {}).get("input_gguf")
-    return Path(ig).resolve() if ig else quantized_path(cfg)
-
-
-def hw_export_output_gguf(cfg: Dict[str, Any]) -> Path:
-    og = cfg.get("hw_export", {}).get("output_gguf")
-    if og:
-        p = Path(og)
-        if not p.is_absolute():
-            p = Path(cfg["experiment"]["output_dir"]).resolve() / og
-        return p
-    q = quantized_path(cfg)
-    return q.with_name(q.stem + "-hw" + q.suffix)

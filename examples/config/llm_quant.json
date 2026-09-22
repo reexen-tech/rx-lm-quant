@@ -1,8 +1,6 @@
 {
   "model": "/models/Qwen/Qwen3.5-35B-A3B",
   "quant": "Q4_0_64",
-  "eval": {
-    "dataset": "/datasets/test.txt"
-  },
+  "eval": "/datasets/test.txt",
   "output": "/workspace/runs/Qwen3.5-35B-A3B-q4-0-64"
 }

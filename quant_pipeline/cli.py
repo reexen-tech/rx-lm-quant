@@ -17,8 +17,6 @@ from .schema import (
     hf_intermediate_gguf_path,
     imatrix_path,
     quantized_path,
-    hw_export_input,
-    hw_export_output_gguf,
 )
 
 
@@ -77,27 +75,12 @@ def build_quantize_cmd(cfg: Dict[str, Any]) -> List[str]:
     out_path = quantized_path(cfg)
     argv: List[str] = [cfg["binaries"]["llama_quantize"]]
 
-    # Optional flags (must come BEFORE positional args)
-    if q.get("allow_requantize", False):
-        argv += ["--allow-requantize"]
-    if q.get("leave_output_tensor", False):
-        argv += ["--leave-output-tensor"]
-    if q.get("pure", False):
-        argv += ["--pure"]
-    if q.get("keep_split", False):
-        argv += ["--keep-split"]
-    if q.get("dry_run", False):
-        argv += ["--dry-run"]
+    # Hardware output is always pure block-64 quantization.
+    argv += ["--pure"]
 
     imat = imatrix_path(cfg)
     if q.get("use_imatrix", True) and imat is not None:
         argv += ["--imatrix", _str(imat)]
-        inc = q.get("imatrix_include_weights") or []
-        exc = q.get("imatrix_exclude_weights") or []
-        for w in inc:
-            argv += ["--include-weights", _str(w)]
-        for w in exc:
-            argv += ["--exclude-weights", _str(w)]
 
     if q.get("output_tensor_type"):
         argv += ["--output-tensor-type", q["output_tensor_type"]]
@@ -106,12 +89,6 @@ def build_quantize_cmd(cfg: Dict[str, Any]) -> List[str]:
 
     for override in q.get("tensor_type_overrides", []):
         argv += ["--tensor-type", f"{override['pattern']}={override['type']}"]
-
-    if q.get("prune_layers"):
-        argv += ["--prune-layers", ",".join(_str(x) for x in q["prune_layers"])]
-
-    for kv in q.get("override_kv", []) or []:
-        argv += ["--override-kv", _str(kv)]
 
     # Positional args last: input, output, type, [threads]
     argv += [
@@ -143,32 +120,6 @@ def build_perplexity_cmd(cfg: Dict[str, Any]) -> Optional[List[str]]:
         argv += ["--flash-attn", "on"]
     if ppl.get("chunks", -1) != -1:
         argv += ["--chunks", _str(ppl["chunks"])]
-    if ppl.get("cache_type_k"):
-        argv += ["-ctk", _str(ppl["cache_type_k"]).lower()]
-    if ppl.get("cache_type_v"):
-        argv += ["-ctv", _str(ppl["cache_type_v"]).lower()]
-    argv += [_str(x) for x in ppl.get("extra_args", []) or []]
-    return argv
-
-
-def build_hw_export_cmd(cfg: Dict[str, Any]) -> Optional[List[str]]:
-    """Build the ``reex-hw-convert --in-gguf ... --out ...`` invocation that
-    produces the HW-tiled GGUF, or ``None`` if the hw_export stage is disabled."""
-    he = cfg.get("hw_export", {})
-    if not he.get("enabled"):
-        return None
-
-    argv: List[str] = [
-        he["binary"],
-        "--in-gguf", _str(hw_export_input(cfg)),
-        "--out", _str(hw_export_output_gguf(cfg)),
-    ]
-    for pat in he.get("patterns", []) or []:
-        argv += ["--pattern", _str(pat)]
-    if he.get("only_tensor"):
-        argv += ["--tensor", _str(he["only_tensor"])]
-    if he.get("dump_dir"):
-        argv += ["--dump-dir", _str(he["dump_dir"])]
     return argv
 
 

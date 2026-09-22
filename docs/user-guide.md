@@ -1,0 +1,217 @@
+# 用户指南
+
+本文档说明如何选择并加载 runtime 镜像、准备输入、执行量化、确认结果和处理常见
+错误。配置字段的权威说明位于[配置参考](../examples/config/README.md)。
+
+## 选择镜像
+
+所有 runtime 镜像要求 Linux x86_64 和 Docker。GPU 镜像还要求 NVIDIA GPU、
+NVIDIA Container Toolkit，以及与镜像匹配的驱动和计算能力。
+
+| 变体 | CUDA | Python | 编译架构 | 最低驱动 |
+| --- | --- | --- | --- | --- |
+| `cpu` | - | 3.10 | x86_64 | - |
+| `cu118` | 11.8 | 3.10 | 80、86、89、90 | 520.61.05 |
+| `cu126` | 12.6 | 3.10 | 80、86、89、90 | 560.35.05 |
+| `cu130` | 13.0 | 3.12 | 80、86、89、90、120 | 580.126.20 |
+
+GPU 镜像由宿主机驱动版本和 GPU 计算能力共同确定。本地 `nvcc` 版本不参与容器
+选择，因为容器使用镜像内的 CUDA 用户态环境。完整矩阵由
+[`docker/variants.json`](../docker/variants.json) 维护。
+
+## 加载发布镜像
+
+发布包以 `tar.zst` 提供 runtime 镜像。以下示例假设发布包包含 `cu126`，并从发布
+包目录执行；宿主机需要 Docker、`zstd` 和可用的 Docker daemon。
+
+```bash
+sha256sum --check --strict SHA256SUMS
+zstd -dc rx-lm-quant-v1.0.0-cu126-linux-amd64.tar.zst | docker load
+docker image inspect rx-lm-quant:v1.0.0-cu126 >/dev/null
+```
+
+校验文件全部显示 `OK`、`docker load` 输出镜像名称且最终命令退出码为 `0` 时，镜像
+加载成功。CPU 发布包使用对应的 `cpu` 归档和镜像标签：
+
+```bash
+zstd -dc rx-lm-quant-v1.0.0-cpu-linux-amd64.tar.zst | docker load
+docker image inspect rx-lm-quant:v1.0.0-cpu >/dev/null
+```
+
+需要从源码生成镜像时，按照[构建与发布](Release_packaging.md)执行产品构建流程。
+
+## 准备输入
+
+量化任务使用以下输入：
+
+1. HuggingFace 模型目录，目录中包含 `config.json`；或者一个浮点 GGUF。
+2. GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用的本地 JSONL 校准数据。
+3. 可选的 PPL 文本数据。
+4. 保存配置和结果的可写工作目录。
+
+校准数据应代表实际输入分布。少量数据适用于接口冒烟，不作为正式精度结论的
+依据。GPTQ、AWQ、SmoothQuant 和 SpinQuant 的模型适配范围见
+[配置参考](../examples/config/README.md)。下文假设宿主机使用以下目录：
+
+```text
+/path/to/models/       模型
+/path/to/datasets/     校准与评测数据
+/path/to/workspace/    配置、结果和日志
+```
+
+## 编写配置
+
+在 `/path/to/workspace/config.json` 中写入默认 block-64 量化配置：
+
+```json
+{
+  "model": "/models/Qwen3.5-9B",
+  "quant": "Q4_0_64",
+  "output": "/workspace/runs/Qwen3.5-9B-Q4_0_64"
+}
+```
+
+GPTQ 等校准方法使用对象形式：
+
+```json
+{
+  "model": "/models/Qwen3.5-9B",
+  "quant": {
+    "method": "gptq",
+    "format": "Q4_0_64",
+    "calibration": "/datasets/calibration.jsonl"
+  },
+  "eval": "/datasets/test.txt",
+  "output": "/workspace/runs/Qwen3.5-9B-GPTQ-Q4_0_64"
+}
+```
+
+配置使用容器内路径。pipeline 负责 BF16 scale、device、resume、默认转换精度和
+工具路径等底层参数。
+
+## 运行 GPU 任务
+
+先在任意宿主机目录执行预检：
+
+```bash
+docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:v1.0.0-cu126 \
+  rx-lm-quant --dry-run /workspace/config.json
+```
+
+预检成功满足以下条件：
+
+- 进程退出码为 `0`；
+- 输出显示正确的模型、量化方法、格式和目标 GGUF；
+- `stages` 包含预期的转换、校准、量化和评测阶段。
+
+需要检查底层命令时，在 `--dry-run` 后增加 `--verbose`。确认计划后执行量化：
+
+```bash
+docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:v1.0.0-cu126 \
+  rx-lm-quant /workspace/config.json
+```
+
+每个阶段将标准输出和错误输出写入配置的 `output` 目录。命令退出码为 `0`，且目标
+GGUF 和 `manifest.json` 均存在时，量化成功。
+
+## 运行 CPU 任务
+
+CPU 镜像适用于直接 block-64 量化。确认配置中的 `quant` 使用字符串形式，然后使用
+相同目录挂载并移除 GPU 参数：
+
+```bash
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:v1.0.0-cpu \
+  rx-lm-quant /workspace/config.json
+```
+
+CPU 镜像适用于无 NVIDIA runtime 的直接 block-64 量化。校准方法应按照对应方法的
+设备要求选择 GPU 镜像。大模型转换和量化需要充足的系统内存。
+
+## 缓存与重新评测
+
+pipeline 为转换、imatrix、方法预处理和量化产物生成 `.rx-cache.json`。缓存签名
+包含产品版本、源码身份、模型、校准数据、配置和工具身份。
+
+- 修改评测数据、`context` 或 `chunks` 时重新执行 PPL，并复用匹配的量化产物。
+- 修改模型、量化格式、方法或校准数据时重建受影响的阶段。
+- 产物缺少 sidecar 或内容发生变化时重建对应阶段。
+
+需要无条件重建全部阶段时，在 GPU 执行命令中加入 `--force`：
+
+```bash
+docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:v1.0.0-cu126 \
+  rx-lm-quant --force /workspace/config.json
+```
+
+## 输出说明
+
+配置中的 `/workspace/runs/...` 对应宿主机的 `/path/to/workspace/runs/...`。
+
+| 文件 | 内容 |
+| --- | --- |
+| `<model>-<format>.gguf` | 最终 block-64 GGUF |
+| `resolved_config.json` | pipeline 使用的完整解析配置 |
+| `manifest.json` | 输入、工具、产物哈希和阶段信息 |
+| `experiment_report.md` | 配置摘要、阶段和指标 |
+| `<stage>.log` | 阶段命令、时间和工具输出 |
+| `*.rx-cache.json` | 可复用产物的缓存签名 |
+
+`resolved_config.json` 用于审计。后续任务继续使用原始用户配置。
+
+## 常见问题
+
+### 配置包含未知字段
+
+v1 配置接口会拒绝未知字段，并在错误中返回字段名称。根据
+[配置参考](../examples/config/README.md)修改原始用户配置。
+
+### 校准方法提示缺少数据
+
+GPTQ、AWQ、SmoothQuant 和 SpinQuant 要求 `quant.calibration` 指向本地 `.jsonl`
+文件。直接 block-64 量化的可选校准接受 llama-imatrix 可读取的文本。
+
+### 容器找不到模型或数据
+
+检查 `-v` 挂载目标与 JSON 中的 `/models`、`/datasets` 和 `/workspace` 是否一致。
+宿主机路径和容器内路径是两个独立命名空间。
+
+### 量化阶段重新执行
+
+终端会显示 cache miss 原因。检查对应 `.rx-cache.json`，确认产品版本、工具、输入和
+量化配置是否发生变化。
+
+### 使用 FP16 或 FP32 中间 GGUF
+
+在 `advanced.intermediate_gguf_type` 中选择 `f16` 或 `f32`。该设置会使转换和后续
+量化缓存失效，最终输出格式仍为支持的 block-64 类型。
+
+## 限制
+
+- 输出格式为 REEX block-64 类型。
+- SpinQuant 使用 R1；R2/R4 需要配套的推理运行时实现。
+- 用户接口由配置参考中列出的字段组成，底层 llama.cpp 参数由 pipeline 管理。
+- 最低驱动兼容性需要在对应最低驱动机器上验收。
