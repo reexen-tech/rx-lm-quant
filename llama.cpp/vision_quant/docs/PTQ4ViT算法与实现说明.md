@@ -8,7 +8,7 @@
 - Q8_0_64/Q4_0_64 runtime 对 Linear 激活动态量化为 A8。
 - Attention QK/PV、Softmax、Norm 和 Conv 不由本模块量化。
 - 不使用论文的 Twin Uniform、SoS 或完整 W/A 交替搜索。
-- calibration producer 当前适配 Qwen3VL；converter 有 Qwen3VL/YoutuVL adapter；
+- calibration producer 按 checkpoint 实例化 Qwen3.5 dense 或 MoE 视觉塔；converter 有 Qwen3VL/YoutuVL adapter；
 GGUF plan 和 mtmd consumer 不包含 Qwen 固定结构。
 
 公开配置：
@@ -279,6 +279,6 @@ FP16 scale，也不能由 Vision converter 导出。
 `vision_quant.cli compare` 的时间是 PyTorch 诊断，不代表部署 kernel latency。正式质量结论
 需要多样本 calibration、下游任务和真实 runtime benchmark。
 
-当前 calibration loader 只有 Qwen3VL；converter 已有 Qwen3VL/YoutuVL adapter。扩展
+当前 calibration loader 覆盖 Qwen3.5 dense 与 MoE 视觉塔；converter 已有 Qwen3VL/YoutuVL adapter。扩展
 其他视觉编码器时增加其 Linear/role adapter，不能把结构知识写回共享 sidecar、converter
 base 或 mtmd loader。

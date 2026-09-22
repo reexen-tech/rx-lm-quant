@@ -230,7 +230,11 @@ llama-graph: reex_sage_mul_mat_a8w8(v, kq, PV)
        → reex_sage_launch_v_pack          // §1.4：列向 vs + v8
        → reex_sage_full_pv_tc64_ktile_kernel
             现场 quant_u7(P, p_block) → WMMA INT8×INT8→INT32 → ×psc×vsc
+       → reex_sage_pv_reduce_ktile_kernel
+            按 ks=0..n_ksplit-1 固定顺序 left fold
 ```
+
+当 `NK>64` 时，每个 K tile 先写独立 `part_o`，再由 reduce kernel 按固定 `ks` 顺序合并。workspace 以 256 MiB 为上限分 wave；跨 wave 仍按 `ks` 递增顺序累加。该路径不再由多个 CUDA block 对同一 F32 输出执行 `atomicAdd`，避免浮点归并顺序随 block 调度变化。`NK<=64` 时只有一个 writer，直接写输出。
 
 ### 3.2 Decode PV 调用链（`fused_decode.cu`）
 
@@ -264,7 +268,7 @@ fattn: reex_sage_try_fused_decode
 
 ## 4. 端到端时序
 
-**Prefill 一批**：写多行 Q8_0 → `k_mean/pack_q/pack_k` → `full_qk_tc64` −q_dot_mean → 官方 softmax → `v_scale/pack_v` → `full_pv_tc64_ktile` → O。
+**Prefill 一批**：写多行 Q8_0 → `k_mean/pack_q/pack_k` → `full_qk_tc64` −q_dot_mean → 官方 softmax → `v_scale/pack_v` → `full_pv_tc64_ktile` 写每个 K tile partial → `pv_reduce_ktile` 有序 left fold → O。
 
 **Decode 一步**（单 head）：
 
@@ -289,8 +293,8 @@ PV: 每块 Acc=Σ int32(p8·v8);  O[c]+=Acc·ps[blk]·vs[blk,c]  → FFN
 | 合同 + MAC | `reex_sage_quant.cuh`：`quant_s8/u7`, `dequant_q8_channel`, `dot_i8`, `dp4a` |
 | KV 写入/反量化 | `cpy.cu`：`ggml_cpy_f32/f16_q8_0`, `cpy_blck_q8_0_f32`；`llama-kv-cache.cpp`：`cpy_k/cpy_v` |
 | Prefill KQ | `full_mm.cu`：`k_mean_kernel`, `pack_q_kernel`, `pack_k_kernel`, `full_qk_tc64_kernel` |
-| Prefill PV | `full_mm.cu`：`v_scale_kernel`, `pack_v_kernel`, `full_pv_tc64_ktile_kernel` |
+| Prefill PV | `full_mm.cu`：`v_scale_kernel`, `pack_v_kernel`, `full_pv_tc64_ktile_kernel`, `pv_reduce_ktile_kernel` |
 | Decode KQ/PV | `fused_decode.cu`：`decode_update_q8`, `decode_packed_kernel` |
 | sidecar slot | `reex_sage_{decode_slot, k_slot, full_slot}` |
 
-*版本 2026-08-24：Prefill/Decode PV 均 `p_block`×channel；KV 存取 → KQ → PV。*
+*版本 2026-09-21：Prefill/Decode PV 均 `p_block`×channel；Prefill 跨 K tile 使用有序 partial fold；KV 存取 → KQ → PV。*

@@ -404,7 +404,7 @@ static vision_ppl_sample parse_sample(
         }
     }
 
-    sample.history = common_chat_msgs_parse_oaicompat(messages);
+    sample.history = common_chat_msgs_parse_oaicompat(common_json::parse(messages.dump()));
     if (sample.history.empty() || sample.history.back().role != "assistant") {
         throw std::invalid_argument("the last message must be the assistant gold answer");
     }
@@ -581,7 +581,7 @@ static evaluated_sample evaluate_sample(
     mtmd::bitmaps bitmaps;
     std::vector<mtmd_helper::video_ptr> videos;
     for (const auto & path : sample.media_paths) {
-        auto wrapper = mtmd_helper_bitmap_init_from_file(mctx, path.string().c_str(), false);
+        auto wrapper = mtmd_helper_bitmap_init_from_file(mctx, path.string().c_str(), false, mtmd_helper_init_opt_default());
         if (!wrapper.bitmap) {
             throw std::runtime_error("sample " + sample.id + " failed to load media: " + path.string());
         }
