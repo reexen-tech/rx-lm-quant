@@ -10,7 +10,7 @@
 上游同步使用 [sync.md](sync.md) 所述 `reex-upstream-sync` 流程；其默认小模型门禁与这里的完整日常功能矩阵范围不同。GDN 归一化可运行 `test-reex-gdn-norm CPU` 或在 CUDA 主机运行 `test-reex-gdn-norm CUDA0`（启用 `LLAMA_BUILD_TESTS` 后构建该 target）；公式测试不替代模型 PPL/KL 回归。
 
 - **日常只记一个入口**：`./scripts/reex/reex_validate.sh`
-- **底层脚本保留**：`run_reex_full_validation.sh`、`verify_build_variants.sh`、`verify_build_cuda_reex.sh`、`run_fp16_pipeline_precision_test.sh` 等继续存在，便于专项调试
+- **底层脚本保留**：`run_reex_full_validation.sh`、`verify_build_variants.sh`、`verify_build_cuda_reex.sh` 等继续存在，便于专项调试
 - **按改动类型选测试**：不是每次都把所有长流程全跑一遍，而是先跑必需集，再按风险加测
 
 ## 当前“功能测试”全量清单
@@ -20,8 +20,7 @@
 | 类别 | 入口 | 覆盖点 |
 |------|------|--------|
 | 上游基线 | `run_reex_full_validation.sh` 的 Tier0 | 无 REEX 宏时，官网路径编译/运行是否正常 |
-| 自研矩阵 | `verify_build_variants.sh` | CPU/CUDA + LUT/FP16/GEMM/Q8 等 CMake 组合是否都能编过并最小运行 |
-| FP16 专项 | `run_fp16_pipeline_precision_test.sh` | FP16 pipeline 的 backend-ops + 可选 PPL |
+| 自研矩阵 | `verify_build_variants.sh` | CPU/CUDA + LUT/BF16/GEMM/Q8 等 CMake 组合是否都能编过并最小运行 |
 | LUT 专项 | `test-reex-lut` | `GGML_REEX_LUT` 下 LUT 精度 |
 | GEMM CPU 专项 | `test-reex-gemm` | W4×FLOAT/Q16/Q8 的 CPU 精度与链路正确性 |
 | Wikitext 冒烟 | `verify_variants_wikitext_smoke.sh` | 各 build_verify_* 的小批量 PPL |
@@ -38,9 +37,8 @@
 | 统一入口 | `./scripts/reex/reex_validate.sh` | 给开发者一个稳定命令面 | 日常使用 |
 | Tier0+1 | `./scripts/reex/run_reex_full_validation.sh` | 上游基线 + 自研矩阵 | 合并前、较大改动后 |
 | Tier1 | `./scripts/reex/verify_build_variants.sh` | 多变体编译 + 最小运行时冒烟 | 快速确认构建矩阵没坏 |
-| Tier2 | `./tests/reex/scripts/run_fp16_pipeline_precision_test.sh` | FP16 pipeline backend-ops + 可选 PPL | 改了 FP16/KV/算子 |
-| Tier3 CUDA | `./scripts/reex/verify_build_cuda_reex.sh` | CUDA A/B、batch、trace | 改了 CUDA kernel/调度 |
-| Tier3 Q8 | `./scripts/reex/verify_reex_gemm_q8_e2e.sh` | GEMM Q8 / KV Q8-Q4 端到端 | 改了 GEMM Q8 或量化组合 |
+| Tier2 CUDA | `./scripts/reex/verify_build_cuda_reex.sh` | CUDA A/B、batch、trace | 改了 CUDA kernel/调度 |
+| Tier2 Q8 | `./scripts/reex/verify_reex_gemm_q8_e2e.sh` | GEMM Q8 / KV Q8-Q4 端到端 | 改了 GEMM Q8 或量化组合 |
 | 项目门禁 | `./scripts/reex/reex_validate.sh gate-project` | 默认快速门禁，面向日常开发与快速上库验证 | 日常修改 / 合并前自测 |
 | 项目门禁（Docker） | `./scripts/reex/reex_validate.sh gate-project-docker` | 宿主机无 nvcc 时的默认快速门禁 | 容器化开发/远端机 |
 | 全功能门禁 | `./scripts/reex/reex_validate.sh gate-full` | 把当前所有功能测试类别串起来 | 发布前 / 大改动 / 需要一次性兜底 |
@@ -61,34 +59,28 @@
 # 4) 宿主机没有 nvcc，用容器跑矩阵
 ./scripts/reex/reex_validate.sh matrix-docker
 
-# 5) 改了 FP16/KV/算子，跑 FP16 专项
-./scripts/reex/reex_validate.sh fp16 build_fp16
-
-# 6) 再加模型和数据，顺带跑 PPL
-./scripts/reex/reex_validate.sh fp16 build_fp16 /path/model.gguf /path/wiki.txt
-
-# 7) 改了 CUDA kernel / 调度
+# 5) 改了 CUDA kernel / 调度
 ./scripts/reex/reex_validate.sh cuda-ab
 
-# 8) 改了 GEMM Q8 / KV Q8-Q4
+# 6) 改了 GEMM Q8 / KV Q8-Q4
 ./scripts/reex/reex_validate.sh q8-e2e
 
-# 9) 默认快速门禁（推荐日常使用）
-./scripts/reex/reex_validate.sh gate-project build_fp16 /path/q4_model.gguf /path/wiki.txt
+# 7) 默认快速门禁（推荐日常使用）
+./scripts/reex/reex_validate.sh gate-project /path/q4_model.gguf /path/wiki.txt
 
-# 10) 一次性跑“当前所有功能测试”
-./scripts/reex/reex_validate.sh gate-full build_fp16 /path/q4_model.gguf /path/wiki.txt
+# 8) 一次性跑“当前所有功能测试”
+./scripts/reex/reex_validate.sh gate-full /path/q4_model.gguf /path/wiki.txt
 # 若还要补 full-layer 对比，再额外给：
 MODEL_F16=/path/f16_model.gguf MODEL_Q4_K=/path/q4_model.gguf \
-./scripts/reex/reex_validate.sh gate-full build_fp16 /path/q4_model.gguf /path/wiki.txt
+./scripts/reex/reex_validate.sh gate-full /path/q4_model.gguf /path/wiki.txt
 
-# 11) 宿主机无 nvcc，直接在容器里跑默认快速门禁
-./scripts/reex/reex_validate.sh gate-project-docker build_fp16 /workspace/llama.cpp/models/.../q4_k.gguf /workspace/llama.cpp/datasets/.../wiki.txt
+# 9) 宿主机无 nvcc，直接在容器里跑默认快速门禁
+./scripts/reex/reex_validate.sh gate-project-docker /workspace/llama.cpp/models/.../q4_k.gguf /workspace/llama.cpp/datasets/.../wiki.txt
 
-# 12) 宿主机无 nvcc，直接在容器里一键全跑
+# 10) 宿主机无 nvcc，直接在容器里一键全跑
 MODEL_F16=/workspace/llama.cpp/models/.../f16.gguf \
 MODEL_Q4_K=/workspace/llama.cpp/models/.../q4_k.gguf \
-./scripts/reex/reex_validate.sh gate-full-docker build_fp16 /workspace/llama.cpp/models/.../q4_k.gguf /workspace/llama.cpp/datasets/.../wiki.txt
+./scripts/reex/reex_validate.sh gate-full-docker /workspace/llama.cpp/models/.../q4_k.gguf /workspace/llama.cpp/datasets/.../wiki.txt
 ```
 
 ## 按改动类型选测试
@@ -117,15 +109,14 @@ MODEL_Q4_K=/workspace/llama.cpp/models/.../q4_k.gguf \
 
 ```bash
 ./scripts/reex/reex_validate.sh baseline
-./scripts/reex/reex_validate.sh fp16 build_fp16
 ```
 
 原因：
 
-- 这类改动容易让**上游路径**和**自研 FP16 路径**分叉
+- 这类改动容易让上游路径和自研 BF16 路径分叉
 - 仅跑 build matrix 不足以覆盖行为变化
 
-### 3. 改 FP16 pipeline、CPU op、KV/FP16 相关行为
+### 3. 改 BF16 pipeline、CPU op、KV/BF16 相关行为
 
 典型文件：
 
@@ -139,7 +130,7 @@ MODEL_Q4_K=/workspace/llama.cpp/models/.../q4_k.gguf \
 
 ```bash
 ./scripts/reex/reex_validate.sh baseline
-./scripts/reex/reex_validate.sh fp16 build_fp16 /path/model.gguf /path/wiki.txt
+./scripts/reex/reex_validate.sh cuda-ab
 ```
 
 原因：
@@ -158,7 +149,6 @@ MODEL_Q4_K=/workspace/llama.cpp/models/.../q4_k.gguf \
 
 ```bash
 ./scripts/reex/reex_validate.sh baseline
-./scripts/reex/reex_validate.sh fp16 build_fp16 /path/model.gguf /path/wiki.txt
 ./scripts/reex/reex_validate.sh cuda-ab
 ```
 
@@ -196,12 +186,10 @@ VERIFY_GEMM_Q8=1 ./scripts/reex/reex_validate.sh baseline
 ### 中等改动
 
 - `baseline`
-- `fp16`
 
 ### 高风险改动
 
 - `baseline`
-- `fp16 + PPL`
 - `cuda-ab`
 - 如涉及 Q8，再跑 `q8-e2e`
 
@@ -235,7 +223,7 @@ docker start llq-eval
 ## 维护建议
 
 - **统一入口只做分发**，不要把复杂验证逻辑都塞进 `reex_validate.sh`
-- **专项逻辑继续留在原脚本**，例如 CUDA A/B、Q8 E2E、FP16 PPL
+- **专项逻辑继续留在原脚本**，例如 CUDA A/B、Q8 E2E
 - **默认优先记 `gate-project`，不是 `gate-full`**
 - `gate-full` 保留为深度回归，不应用作日常快速门禁
 - **新增验证脚本时，优先补这两处**

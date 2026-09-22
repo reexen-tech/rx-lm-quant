@@ -248,6 +248,4 @@ fi
 
 echo ""
 echo "=== 全部完成：Tier0（上游）+ Tier1（自研矩阵）已通过 ==="
-echo "  若修改 FP16/KV/算子，请再跑 Tier2:"
-echo "    ./tests/reex/scripts/run_fp16_pipeline_precision_test.sh build_fp16 [model.gguf] [wiki.txt]"
 exit 0

@@ -373,7 +373,6 @@ def preflight(*, require_idle: bool, hash_datasets: bool = True) -> dict[str, An
         "CMAKE_BUILD_TYPE": "Release",
         "GGML_CUDA": "ON",
         "GGML_USE_REEX_Q64": "ON",
-        "GGML_REEX_FP16_PIPELINE": "OFF",
         "GGML_REEX_GEMM": "OFF",
         "GGML_REEX_LUT_SEGMENTS": "16",
     }

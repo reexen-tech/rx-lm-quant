@@ -6,7 +6,6 @@
 #   ./scripts/reex/reex_validate.sh matrix
 #   ./scripts/reex/reex_validate.sh baseline-docker
 #   ./scripts/reex/reex_validate.sh matrix-docker
-#   ./scripts/reex/reex_validate.sh fp16 [build_dir] [model.gguf] [wiki.txt]
 #   ./scripts/reex/reex_validate.sh cuda-ab
 #   ./scripts/reex/reex_validate.sh q8-e2e
 #   ./scripts/reex/reex_validate.sh gate-project [build_dir] [q4_model.gguf] [wiki.txt]
@@ -50,10 +49,6 @@ REEX 验证统一入口
       在 Docker/CUDA 容器中跑 Tier1 多变体矩阵。
       等价于: SKIP_TIER0=1 ./scripts/reex/run_reex_full_validation_docker.sh
 
-  fp16 [build_dir] [model.gguf] [wiki.txt]
-      跑 FP16 管线 backend-ops；若给模型和数据，再加 PPL。
-      等价于: ./tests/reex/scripts/run_fp16_pipeline_precision_test.sh ...
-
   cuda-ab
       跑 CUDA A/B、batch、Q16 trace 等专项验证。
       等价于: ./scripts/reex/verify_build_cuda_reex.sh
@@ -62,44 +57,42 @@ REEX 验证统一入口
       跑 GEMM Q8 端到端验证。
       等价于: ./scripts/reex/verify_reex_gemm_q8_e2e.sh
 
-  gate-project [build_dir] [q4_model.gguf] [wiki.txt]
+  gate-project [q4_model.gguf] [wiki.txt]
       默认项目门禁，面向日常开发与快速上库验证。
       等价于: REEX_GATE_PROFILE=project ./scripts/reex/run_reex_all_function_tests.sh
 
-  gate-project-docker [build_dir] [q4_model.gguf] [wiki.txt]
+  gate-project-docker [q4_model.gguf] [wiki.txt]
       在 Docker/CUDA 容器中执行默认项目门禁。
       等价于: REEX_GATE_PROFILE=project ./scripts/reex/run_reex_all_function_tests_docker.sh
 
-  gate-full [build_dir] [q4_model.gguf] [wiki.txt]
+  gate-full [q4_model.gguf] [wiki.txt]
       完整深度回归门禁，保留当前所有功能测试类别。
       等价于: REEX_GATE_PROFILE=full ./scripts/reex/run_reex_all_function_tests.sh
 
-  gate-full-docker [build_dir] [q4_model.gguf] [wiki.txt]
+  gate-full-docker [q4_model.gguf] [wiki.txt]
       在 Docker/CUDA 容器中执行完整深度回归门禁。
       等价于: REEX_GATE_PROFILE=full ./scripts/reex/run_reex_all_function_tests_docker.sh
 
-  gate-all [build_dir] [q4_model.gguf] [wiki.txt]
+  gate-all [q4_model.gguf] [wiki.txt]
       兼容旧入口；默认等价于 gate-project。
       project 档包含：
       1) baseline
       2) test-reex-lut
       3) test-reex-gemm
-      4) fp16
-      5) verify_variants_wikitext_smoke（若给 q4_model + wiki）
-      6) cuda-ab（无 SKIP_CUDA 时）
+      4) verify_variants_wikitext_smoke（若给 q4_model + wiki）
+      5) cuda-ab（无 SKIP_CUDA 时）
       full 档再额外包含：
-      7) q8-e2e（无 SKIP_CUDA 且给 q4_model + wiki）
-      8) run_single_block_compare（若额外给 MODEL_F16 + MODEL_Q4_K）
+      6) q8-e2e（无 SKIP_CUDA 且给 q4_model + wiki）
+      7) run_single_block_compare（若额外给 MODEL_F16 + MODEL_Q4_K）
 
-  gate-all-docker [build_dir] [q4_model.gguf] [wiki.txt]
+  gate-all-docker [q4_model.gguf] [wiki.txt]
       兼容旧入口；默认等价于 gate-project-docker。
 
-  all [build_dir] [model.gguf] [wiki.txt]
+  all
       建议的完整顺序:
       1) baseline
-      2) fp16
-      3) 若改了 CUDA，再跑 cuda-ab
-      4) 若改了 GEMM Q8，再跑 q8-e2e
+      2) 若改了 CUDA，再跑 cuda-ab
+      3) 若改了 GEMM Q8，再跑 q8-e2e
 
 常用环境变量:
   SKIP_CUDA=1
@@ -116,15 +109,12 @@ REEX 验证统一入口
 
   改 llama 层图构建 / KV 边界 / 模型接线:
     ./scripts/reex/reex_validate.sh baseline
-    ./scripts/reex/reex_validate.sh fp16 build_fp16
 
-  改 FP16 pipeline / ggml op / CPU 路径:
+  改 BF16 pipeline / ggml op / CPU 路径:
     ./scripts/reex/reex_validate.sh baseline
-    ./scripts/reex/reex_validate.sh fp16 build_fp16 [model.gguf] [wiki.txt]
 
   改 CUDA kernel / 调度 / Flash-Attn:
     ./scripts/reex/reex_validate.sh baseline
-    ./scripts/reex/reex_validate.sh fp16 build_fp16 [model.gguf] [wiki.txt]
     ./scripts/reex/reex_validate.sh cuda-ab
 
   改 GEMM Q8 / KV Q8-Q4 组合:
@@ -158,9 +148,6 @@ case "$cmd" in
   matrix-docker)
     exec env SKIP_TIER0=1 "${SCRIPT_DIR}/run_reex_full_validation_docker.sh" "$@"
     ;;
-  fp16)
-    exec "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" "$@"
-    ;;
   cuda-ab)
     exec "$SCRIPT_DIR/verify_build_cuda_reex.sh" "$@"
     ;;
@@ -187,7 +174,6 @@ case "$cmd" in
     ;;
   all)
     "$SCRIPT_DIR/run_reex_full_validation.sh"
-    "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" "$@"
     echo ""
     echo "[提示] 若这次改动涉及 CUDA kernel / 调度，请继续执行:"
     echo "  ./scripts/reex/reex_validate.sh cuda-ab"

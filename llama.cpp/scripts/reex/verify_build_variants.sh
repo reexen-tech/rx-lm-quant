@@ -368,7 +368,7 @@ fi
 
 echo ""
 echo "  [可选] Q8 激活：VERIFY_GEMM_Q8=1 可生成 build_verify_cuda_reex_gemm_q8 与 build_verify_cuda_reex_full_q8"
-echo "         （后者 = GEMM Q8 + FP16 管线 + PWNL）；端到端对比: ./scripts/reex/verify_reex_gemm_q8_e2e.sh"
+echo "         （后者 = GEMM Q8 + BF16 管线 + PWNL）；端到端对比: ./scripts/reex/verify_reex_gemm_q8_e2e.sh"
 
 if [[ "${VERIFY_WIKITEXT_SMOKE:-0}" == "1" ]]; then
   echo ""

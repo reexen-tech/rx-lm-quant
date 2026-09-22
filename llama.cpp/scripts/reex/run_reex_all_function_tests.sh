@@ -6,24 +6,22 @@
 #   1) Tier0 + Tier1（上游基线 + 自研矩阵）
 #   2) REEX LUT 专项（test-reex-lut）
 #   3) REEX GEMM CPU 专项（test-reex-gemm）
-#   4) FP16 pipeline backend-ops；若给 model/wiki，再加 FP16 PPL
-#   5) 各 build_verify_* 的 Wikitext PPL 冒烟（需 model/wiki）
-#   6) CUDA A/B、batch、Q16 trace（无 SKIP_CUDA 时）
-#   7) GEMM Q8 / KV Q8-Q4 端到端（无 SKIP_CUDA 且有 model/wiki 时）
-#   8) single block/full-layer 对比（需 MODEL_F16 + MODEL_Q4_K）
+#   4) 各 build_verify_* 的 Wikitext PPL 冒烟（需 model/wiki）
+#   5) CUDA A/B、batch、Q16 trace（无 SKIP_CUDA 时）
+#   6) GEMM Q8 / KV Q8-Q4 端到端（无 SKIP_CUDA 且有 model/wiki 时）
+#   7) single block/full-layer 对比（需 MODEL_F16 + MODEL_Q4_K）
 #
 # 用法：
 #   ./scripts/reex/run_reex_all_function_tests.sh
 #   REEX_GATE_PROFILE=full ./scripts/reex/run_reex_all_function_tests.sh
-#   ./scripts/reex/run_reex_all_function_tests.sh build_fp16 /path/q4.gguf /path/wiki.txt
+#   ./scripts/reex/run_reex_all_function_tests.sh /path/q4.gguf /path/wiki.txt
 #   MODEL_F16=/path/f16.gguf MODEL_Q4_K=/path/q4.gguf ./scripts/reex/run_reex_all_function_tests.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
-FP16_BUILD_DIR="${1:-build_fp16_gate}"
-MODEL_Q4_ARG="${2:-${VERIFY_MODEL:-${MODEL:-}}}"
-WIKI_ARG="${3:-${VERIFY_WIKITEXT:-${WIKITEXT_FILE:-${DATA:-}}}}"
+MODEL_Q4_ARG="${1:-${VERIFY_MODEL:-${MODEL:-}}}"
+WIKI_ARG="${2:-${VERIFY_WIKITEXT:-${WIKITEXT_FILE:-${DATA:-}}}}"
 
 cd "$REPO_ROOT"
 
@@ -237,7 +235,6 @@ run_gemm_cpu_suite() {
 echo "=== run_reex_all_function_tests.sh ==="
 echo "  REEX_GATE_PROFILE=$REEX_GATE_PROFILE"
 echo "  REPO_ROOT=$REPO_ROOT"
-echo "  FP16_BUILD_DIR=$FP16_BUILD_DIR"
 echo "  MODEL_Q4_K=${MODEL_Q4_K:-<未提供>}"
 echo "  MODEL_F16=${MODEL_F16:-<未提供>}"
 echo "  WIKI=${WIKI_FILE:-<未提供>}"
@@ -253,44 +250,38 @@ if [[ "$REEX_GATE_PROFILE" == "project" ]]; then
   echo "  1) Project build matrix（verify_build_variants.sh 收缩矩阵）"
   echo "  2) test-reex-lut"
   echo "  3) test-reex-gemm"
-  echo "  4) FP16 pipeline backend-ops + 可选 PPL（缩小 smoke 参数）"
-  echo "  5) verify_variants_wikitext_smoke.sh（默认仅关键 GPU 变体）"
-  echo "  6) verify_build_cuda_reex.sh（仅核心 CUDA A/B）"
-  echo "  [full-only] 7) verify_reex_gemm_q8_e2e.sh"
-  echo "  [full-only] 8) run_single_block_compare.sh"
+  echo "  4) verify_variants_wikitext_smoke.sh（默认仅关键 GPU 变体）"
+  echo "  5) verify_build_cuda_reex.sh（仅核心 CUDA A/B）"
+  echo "  [full-only] 6) verify_reex_gemm_q8_e2e.sh"
+  echo "  [full-only] 7) run_single_block_compare.sh"
 
-  run_step "01_project_matrix" "1/6 Project build matrix" \
+  run_step "01_project_matrix" "1/5 Project build matrix" \
     env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" SKIP_TIER0=1 \
     "$SCRIPT_DIR/run_reex_full_validation.sh"
 
-  run_step "02_reex_lut" "2/6 REEX LUT 精度专项 (test-reex-lut)" run_lut_suite
+  run_step "02_reex_lut" "2/5 REEX LUT 精度专项 (test-reex-lut)" run_lut_suite
 
-  run_step "03_reex_gemm_cpu" "3/6 REEX GEMM CPU 专项 (test-reex-gemm)" run_gemm_cpu_suite
-
-  run_step "04_fp16_pipeline" "4/6 FP16 pipeline 专项" \
-    env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" \
-    bash "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" \
-    "$FP16_BUILD_DIR" "${MODEL_Q4_K:-}" "${WIKI_FILE:-}"
+  run_step "03_reex_gemm_cpu" "3/5 REEX GEMM CPU 专项 (test-reex-gemm)" run_gemm_cpu_suite
 
   if have_gate_model_inputs; then
-    run_step "05_wikitext_smoke" "5/6 各 build_verify_* 的 Wikitext PPL 冒烟" \
+    run_step "04_wikitext_smoke" "4/5 各 build_verify_* 的 Wikitext PPL 冒烟" \
       env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" VERIFY_MODEL="$MODEL_Q4_K" VERIFY_WIKITEXT="$WIKI_FILE" \
       "$SCRIPT_DIR/verify_variants_wikitext_smoke.sh"
   else
     echo ""
-    echo "[跳过] 5/6 Wikitext PPL 冒烟：未提供 Q4 模型或 wiki 文本"
+    echo "[跳过] 4/5 Wikitext PPL 冒烟：未提供 Q4 模型或 wiki 文本"
   fi
 
   if [[ "${SKIP_CUDA:-0}" != "1" ]] && have_gate_model_inputs; then
-    run_step "06_cuda_ab" "6/6 CUDA A/B 核心专项" \
+    run_step "05_cuda_ab" "5/5 CUDA A/B 核心专项" \
       env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" MODEL="${MODEL_Q4_K:-${MODEL:-}}" WIKI="${WIKI_FILE:-${WIKI:-}}" \
       "$SCRIPT_DIR/verify_build_cuda_reex.sh"
   else
     echo ""
     if [[ "${SKIP_CUDA:-0}" == "1" ]]; then
-      echo "[跳过] 6/6 CUDA A/B：SKIP_CUDA=1"
+      echo "[跳过] 5/5 CUDA A/B：SKIP_CUDA=1"
     else
-      echo "[跳过] 6/6 CUDA A/B：未提供可用的模型与 wiki 文本"
+      echo "[跳过] 5/5 CUDA A/B：未提供可用的模型与 wiki 文本"
     fi
   fi
 
@@ -300,63 +291,57 @@ else
   echo "  1) Tier0 + Tier1（run_reex_full_validation.sh）"
   echo "  2) test-reex-lut"
   echo "  3) test-reex-gemm"
-  echo "  4) FP16 pipeline backend-ops + 可选 PPL"
-  echo "  5) verify_variants_wikitext_smoke.sh（需 Q4 模型 + wiki）"
-  echo "  6) verify_build_cuda_reex.sh（无 SKIP_CUDA 时）"
-  echo "  7) verify_reex_gemm_q8_e2e.sh（无 SKIP_CUDA 且有 Q4 模型 + wiki）"
-  echo "  8) run_single_block_compare.sh（需 F16 模型 + Q4 模型）"
+  echo "  4) verify_variants_wikitext_smoke.sh（需 Q4 模型 + wiki）"
+  echo "  5) verify_build_cuda_reex.sh（无 SKIP_CUDA 时）"
+  echo "  6) verify_reex_gemm_q8_e2e.sh（无 SKIP_CUDA 且有 Q4 模型 + wiki）"
+  echo "  7) run_single_block_compare.sh（需 F16 模型 + Q4 模型）"
 
-  run_step "01_tier0_tier1" "1/8 Tier0 + Tier1" \
+  run_step "01_tier0_tier1" "1/7 Tier0 + Tier1" \
     env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" \
     "$SCRIPT_DIR/run_reex_full_validation.sh"
 
-  run_step "02_reex_lut" "2/8 REEX LUT 精度专项 (test-reex-lut)" run_lut_suite
+  run_step "02_reex_lut" "2/7 REEX LUT 精度专项 (test-reex-lut)" run_lut_suite
 
-  run_step "03_reex_gemm_cpu" "3/8 REEX GEMM CPU 专项 (test-reex-gemm)" run_gemm_cpu_suite
-
-  run_step "04_fp16_pipeline" "4/8 FP16 pipeline 专项" \
-    env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" \
-    bash "$REPO_ROOT/tests/reex/scripts/run_fp16_pipeline_precision_test.sh" \
-    "$FP16_BUILD_DIR" "${MODEL_Q4_K:-}" "${WIKI_FILE:-}"
+  run_step "03_reex_gemm_cpu" "3/7 REEX GEMM CPU 专项 (test-reex-gemm)" run_gemm_cpu_suite
 
   if have_gate_model_inputs; then
-    run_step "05_wikitext_smoke" "5/8 各 build_verify_* 的 Wikitext PPL 冒烟" \
+    run_step "04_wikitext_smoke" "4/7 各 build_verify_* 的 Wikitext PPL 冒烟" \
       env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" VERIFY_MODEL="$MODEL_Q4_K" VERIFY_WIKITEXT="$WIKI_FILE" \
       "$SCRIPT_DIR/verify_variants_wikitext_smoke.sh"
   else
     echo ""
-    echo "[跳过] 5/8 Wikitext PPL 冒烟：未提供 Q4 模型或 wiki 文本"
+    echo "[跳过] 4/7 Wikitext PPL 冒烟：未提供 Q4 模型或 wiki 文本"
   fi
 
   if [[ "${SKIP_CUDA:-0}" != "1" ]] && have_gate_model_inputs; then
-    run_step "06_cuda_ab" "6/8 CUDA A/B + batch + Q16 trace" \
+    run_step "05_cuda_ab" "5/7 CUDA A/B + batch + Q16 trace" \
       env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" MODEL="${MODEL_Q4_K:-${MODEL:-}}" WIKI="${WIKI_FILE:-${WIKI:-}}" \
       "$SCRIPT_DIR/verify_build_cuda_reex.sh"
   else
     echo ""
     if [[ "${SKIP_CUDA:-0}" == "1" ]]; then
-      echo "[跳过] 6/8 CUDA A/B：SKIP_CUDA=1"
+      echo "[跳过] 5/7 CUDA A/B：SKIP_CUDA=1"
     else
-      echo "[跳过] 6/8 CUDA A/B：未提供可用的模型与 wiki 文本"
+      echo "[跳过] 5/7 CUDA A/B：未提供可用的模型与 wiki 文本"
     fi
   fi
 
   if [[ "${SKIP_CUDA:-0}" != "1" ]] && have_gate_model_inputs; then
-    run_step "07_gemm_q8_e2e" "7/8 GEMM Q8 / KV Q8-Q4 端到端" \
+    run_step "06_gemm_q8_e2e" "6/7 GEMM Q8 / KV Q8-Q4 端到端" \
       env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" MODEL="$MODEL_Q4_K" WIKI="$WIKI_FILE" \
       "$SCRIPT_DIR/verify_reex_gemm_q8_e2e.sh"
   else
     echo ""
-    echo "[跳过] 7/8 GEMM Q8 E2E：需要 CUDA 且提供可用的 Q4 模型 + wiki"
+    echo "[跳过] 6/7 GEMM Q8 E2E：需要 CUDA 且提供可用的 Q4 模型 + wiki"
   fi
 
   if [[ -n "${MODEL_F16:-}" && -n "${MODEL_Q4_K:-}" ]]; then
-    run_step "08_single_block_compare" "8/8 full-layer/single-block 对比" \
+    run_step "07_single_block_compare" "7/7 full-layer/single-block 对比" \
       env REEX_GATE_PROFILE="$REEX_GATE_PROFILE" MODEL_F16="$MODEL_F16" MODEL_Q4_K="$MODEL_Q4_K" \
       "$REPO_ROOT/tests/reex/scripts/run_single_block_compare.sh"
   else
     echo ""
-    echo "[跳过] 8/8 single-block/full-layer 对比：需要同时提供 MODEL_F16 与 MODEL_Q4_K"
+    echo "[跳过] 7/7 single-block/full-layer 对比：需要同时提供 MODEL_F16 与 MODEL_Q4_K"
   fi
 fi
 
