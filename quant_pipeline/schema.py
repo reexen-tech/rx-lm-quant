@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 
-SCHEMA_VERSION = "1"
+RESOLVED_CONFIG_SCHEMA_VERSION = "1"
 
 
 SUPPORTED_QUANT_TYPES = {
@@ -50,7 +50,7 @@ INTERMEDIATE_GGUF_TYPE_ALIASES = {
 def _pipeline_defaults() -> Dict[str, Any]:
     n_threads = os.cpu_count() or 8
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": RESOLVED_CONFIG_SCHEMA_VERSION,
         "experiment": {
             "name": "unnamed_experiment",
             "description": "",
@@ -148,7 +148,6 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(raw, dict):
         raise ConfigError("config root must be an object")
     allowed_root = {
-        "schema_version",
         "model",
         "quant",
         "output",
@@ -163,10 +162,6 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
                 "top-level 'calib' was removed; use 'quant.calibration'"
             )
         raise ConfigError(f"unknown top-level fields: {sorted(unknown_root)}")
-
-    version = raw.get("schema_version", SCHEMA_VERSION)
-    if version not in {1, "1", "v1"}:
-        raise ConfigError("schema_version must be '1' (or omitted)")
 
     if "model" not in raw:
         raise ConfigError("'model' is required (HF model directory or GGUF file path)")
@@ -288,7 +283,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         )
 
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": RESOLVED_CONFIG_SCHEMA_VERSION,
         "experiment": {
             "name": f"{stem}-{run_name}",
             "output_dir": output_dir,

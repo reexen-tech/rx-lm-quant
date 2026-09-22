@@ -9,18 +9,18 @@ JSON 配置完成 HuggingFace 模型转换、校准、量化、缓存复用和 P
 - 输入：HuggingFace 模型目录或浮点 GGUF。
 - 输出：`Q4_0_64`、`Q4_1_64`、`Q5_0_64`、`Q5_1_64`、`Q8_0_64`、
   `Q8_1_64`。
-- 方法：默认 block-64 量化、GPTQ、AWQ、SmoothQuant、SpinQuant R1 + GPTQ。
+- 方法：直接 block-64 量化，以及面向 Qwen2、Qwen3 和 Qwen3.5 的 GPTQ、AWQ、
+  SmoothQuant、SpinQuant R1 + GPTQ。
 - 平台：Linux x86_64、CPU，以及 CUDA 11.8、12.6、13.0 runtime 镜像。
 - 评测：可选 PPL；更换评测数据不会使量化缓存失效。
 
-标准 GGML 量化类型和 K-quant 不属于产品输出格式。SpinQuant R2/R4 需要额外的
-推理运行时支持，当前流程固定使用 R1。
+SpinQuant 流程固定使用 R1；R2/R4 需要配套的推理运行时实现。
 
 ## 快速开始
 
-以下流程使用 CUDA 12.6 runtime 镜像。宿主机需要 Docker、NVIDIA Container
-Toolkit、兼容驱动、模型目录、评测数据和可写工作目录。镜像选择规则见
-[用户指南](docs/user-guide.md)。
+以下流程使用已经加载到本机的 CUDA 12.6 runtime 镜像。宿主机需要 Docker、
+NVIDIA Container Toolkit、兼容驱动、模型目录、评测数据和可写工作目录。镜像的
+选择与加载方式见[用户指南](docs/user-guide.md)。
 
 在 `/path/to/workspace/config.json` 写入：
 
@@ -62,7 +62,7 @@ docker run --rm --gpus all \
 | `cu118` | 11.8 | 3.10 | CUDA 11 环境 |
 | `cu126` | 12.6 | 3.10 | CUDA 12 环境 |
 | `cu130` | 13.0 | 3.12 | CUDA 13 和 Blackwell 环境 |
-| `cpu` | - | 3.10 | 可选 CPU 工作流 |
+| `cpu` | - | 3.10 | 可选的直接 block-64 量化 |
 
 镜像标签格式为 `rx-lm-quant:v<version>-<variant>`。完整 CUDA 架构、依赖和最低
 驱动版本由 [`docker/variants.json`](docker/variants.json) 维护。
@@ -81,7 +81,7 @@ docker run --rm --gpus all \
 在仓库根目录安装 Python 编排层并运行测试：
 
 ```bash
-python3 -m pip install -e .
+python3 -m pip install -e . pytest
 python3 -m quant_pipeline.tests
 pytest -q tests/test_dependencies.py
 ```

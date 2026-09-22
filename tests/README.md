@@ -1,7 +1,8 @@
 # 测试目录
 
 本目录维护仓库级 pytest 测试。`test_dependencies.py` 检查镜像矩阵、精确依赖 lock、
-wheel tag 和 SHA-256 等构建合同。
+wheel tag 和 SHA-256 等构建合同。先按照[贡献指南](../CONTRIBUTING.md)安装项目和
+pytest。
 
 在仓库根目录执行：
 

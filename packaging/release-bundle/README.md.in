@@ -51,9 +51,27 @@ docker run --rm \
   rx-lm-quant --help
 ```
 
-## 执行量化
+## 预检配置
 
 准备模型、数据集、v1 配置和可写工作目录后执行：
+
+```bash
+docker run --rm --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:@DATE_TAG@-cu126 \
+  rx-lm-quant --dry-run /workspace/config.json
+```
+
+预检退出码为 `0`，并显示正确的模型、方法、格式、目标 GGUF 和阶段列表时，配置与
+挂载有效。
+
+## 执行量化
+
+使用与预检相同的输入执行量化：
 
 ```bash
 docker run --rm --gpus all \
@@ -66,13 +84,28 @@ docker run --rm --gpus all \
   rx-lm-quant /workspace/config.json
 ```
 
-成功运行会在配置的输出目录生成 block-64 GGUF、`manifest.json`、
+成功运行的退出码为 `0`，配置的输出目录包含 block-64 GGUF、`manifest.json`、
 `resolved_config.json`、`experiment_report.md` 和阶段日志。
+
+CPU 发布包适用于直接 block-64 量化。确认配置中的 `quant` 使用字符串形式后执行：
+
+```bash
+docker run --rm \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v /path/to/workspace:/workspace \
+  rx-lm-quant:@DATE_TAG@-cpu \
+  rx-lm-quant /workspace/config.json
+```
+
+CPU 量化需要足够的系统内存。
 
 匹配的转换、imatrix 和量化产物通过 `.rx-cache.json` 自动复用。修改评测数据不会
 使量化 GGUF 失效；`--force` 会重建全部阶段。
 
-校准方法要求挂载本地 JSONL 数据，runtime 不下载校准数据集。配置示例位于发布包
-的 `examples/config/`。
+校准方法要求挂载本地 JSONL 数据。配置示例位于发布包的 `examples/config/`；使用
+前需要复制到工作目录，并把占位路径改为实际容器路径。
 
 镜像中的 Python 包版本为 `@VERSION@`。

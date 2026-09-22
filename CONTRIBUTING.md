@@ -2,16 +2,19 @@
 
 ## 开发环境
 
-项目要求 Linux x86_64、Python 3.10 或更高版本、Git 和 CMake。CUDA 修改还需要
-对应 CUDA Toolkit、NVIDIA GPU 和兼容驱动。
+项目要求 Linux x86_64、带 `venv` 和 pip 的 Python 3.10 或更高版本、Git 和
+CMake。CUDA 修改还需要对应 CUDA Toolkit、NVIDIA GPU 和兼容驱动。
 
-在仓库根目录安装 Python 编排层：
+在仓库根目录创建虚拟环境，安装 Python 编排层和测试工具：
 
 ```bash
-python3 -m pip install -e .
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -e . pytest
 ```
 
-native 工具和 Docker 环境的构建方式见[构建与发布](docs/Release_packaging.md)。
+安装成功时 `rx-lm-quant --help` 和 `pytest --version` 均返回退出码 `0`。native 工具
+和 Docker 环境的构建方式见[构建与发布](docs/Release_packaging.md)。
 
 ## 修改原则
 
@@ -20,7 +23,7 @@ native 工具和 Docker 环境的构建方式见[构建与发布](docs/Release_p
 - 新增量化方法时提供方法适配器、缓存签名、配置校验和测试。
 - 新增用户字段时说明类型、默认值、错误行为和缓存影响。
 - 修改 `docker/variants.json` 后重新生成并检查依赖 lock。
-- 更新内嵌第三方源码时保留版权、版本和许可证信息。
+- 更新内嵌第三方源码时同步维护来源基线，并保留版权和许可证。
 
 ## 测试
 

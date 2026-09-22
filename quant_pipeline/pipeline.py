@@ -43,7 +43,6 @@ from .cli import (
 )
 from .schema import (
     ConfigError,
-    SCHEMA_VERSION,
     hf_intermediate_gguf_path,
     imatrix_path,
     load_config,
@@ -57,6 +56,9 @@ from .methods import (
     plan_quantization_method,
     prepared_output_ready,
 )
+
+
+MANIFEST_SCHEMA_VERSION = 1
 
 
 @dataclass
@@ -294,7 +296,7 @@ class LLMQuantPipeline:
         cfg = self.config
         b = cfg["binaries"]
         self.manifest = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": MANIFEST_SCHEMA_VERSION,
             "experiment": cfg["experiment"]["name"],
             "host": {
                 "hostname": os.uname().nodename,
@@ -586,7 +588,12 @@ class LLMQuantPipeline:
         if exp.get("description"):
             lines.append(f"\n> {exp['description']}\n")
         lines.append("")
-        lines.append(f"- schema_version: `{SCHEMA_VERSION}`")
+        lines.append(
+            f"- resolved_config_schema_version: `{cfg['schema_version']}`"
+        )
+        lines.append(
+            f"- manifest_schema_version: `{MANIFEST_SCHEMA_VERSION}`"
+        )
         lines.append(f"- started_at: `{self._started_at}`")
         lines.append(f"- finished_at: `{self._finished_at}`")
         lines.append(f"- total_elapsed_s: `{round(self._total_elapsed, 3)}`")

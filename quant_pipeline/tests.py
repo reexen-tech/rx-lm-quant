@@ -18,7 +18,7 @@ from quant_pipeline import LLMQuantPipeline
 from quant_pipeline.cache import PipelineCache
 from quant_pipeline.schema import (
     ConfigError,
-    SCHEMA_VERSION,
+    RESOLVED_CONFIG_SCHEMA_VERSION,
     SUPPORTED_QUANT_TYPES,
     resolve_config,
 )
@@ -148,7 +148,10 @@ def test_defaults_applied():
     ppl = _tmp_file(".txt")
     resolved = resolve_config(_base_config(model, ppl))
     expect(resolved["quantization"]["n_threads"] == (os.cpu_count() or 8), "n_threads")
-    expect(resolved["schema_version"] == SCHEMA_VERSION, "schema v1")
+    expect(
+        resolved["schema_version"] == RESOLVED_CONFIG_SCHEMA_VERSION,
+        "resolved config schema v1",
+    )
 
 
 def test_supported_quant_types_match_hardware_contract():
@@ -202,14 +205,14 @@ def test_eval_string_shorthand():
     )
 
 
-def test_schema_v1_rejects_nested_implementation_fields():
+def test_user_v1_rejects_non_public_fields():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
     configs = []
 
-    wrong_version = _base_config(model, ppl)
-    wrong_version["schema_version"] = "2"
-    configs.append(wrong_version)
+    config_schema = _base_config(model, ppl)
+    config_schema["schema_version"] = "1"
+    configs.append(config_schema)
 
     raw_eval_args = _base_config(model, ppl)
     raw_eval_args["eval"]["extra_args"] = ["--flash-attn", "off"]
