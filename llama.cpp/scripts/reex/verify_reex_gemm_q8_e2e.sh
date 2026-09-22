@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 端到端 Wikitext PPL + prompt tok/s：
 #   1) cuda_only
-#   2) cuda_reex_gemm_q8     — GEMM Q8 + USE_REEX（PWNL/LUT），KV 默认 f16
-#   3) cuda_reex_full_q8     — 再加 REEX FP16 管线；下列为同一构建上的 KV 运行时组合：
+#   2) cuda_reex_gemm_q8     — GEMM Q8 + GGML_REEX_LUT（PWNL/LUT），KV 默认 f16
+#   3) cuda_reex_full_q8     — 再加 REEX BF16 管线；下列为同一构建上的 KV 运行时组合：
 #        - KV 全 q8_0
 #        - K=q8_0, V=q4_0（K8 + V4）
 #        - K/V=q4_0（KV Q4）

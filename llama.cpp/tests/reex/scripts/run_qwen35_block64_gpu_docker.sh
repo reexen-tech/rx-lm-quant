@@ -33,7 +33,7 @@ usage() {
     cat <<EOF
 Usage: $0 <build|build-quantize|quantize|dump|dump-test-only|dump-smoke|compare|ppl|hw-dump-smoke|hw-dump|hw-dump-worst|hw-dump-phase2|hw-validate|hw-export|shell>
 
-  build          配置并编译 eval_single_token（GPU + REEX_Q64 + FP16 pipeline）
+  build          配置并编译 eval_single_token（GPU + REEX_Q64 + BF16 pipeline）
   build-quantize 编译 llama-quantize（weight sweep 量化用）
   quantize       从 F16 量化单个 Q*_64 GGUF（需 BLOCK64_TYPE=...）
   dump           dump F16 Gold 与 Q*_64 Test 的逐层 Tensor（Prefill，默认 8192 tok）
@@ -102,8 +102,8 @@ cmake -S . -B '$BUILD_DIR' \\
   -DCMAKE_BUILD_TYPE=Release \\
   -DGGML_CUDA=ON \\
   -DGGML_USE_REEX_Q64=ON \\
-  -DGGML_REEX_FP16_PIPELINE=ON \\
-  -DGGML_USE_REEX=ON
+  -DGGML_REEX_BF16_PIPELINE=ON \\
+  -DGGML_REEX_LUT=ON
 cmake --build '$BUILD_DIR' -j'$JOBS' --target eval_single_token
 test -x '$BUILD_DIR'/bin/eval_single_token
 echo '=== eval_single_token build ok ==='
@@ -117,8 +117,8 @@ cmake -S . -B '$BUILD_DIR' \\
   -DCMAKE_BUILD_TYPE=Release \\
   -DGGML_CUDA=ON \\
   -DGGML_USE_REEX_Q64=ON \\
-  -DGGML_REEX_FP16_PIPELINE=ON \\
-  -DGGML_USE_REEX=ON
+  -DGGML_REEX_BF16_PIPELINE=ON \\
+  -DGGML_REEX_LUT=ON
 cmake --build '$BUILD_DIR' -j'$JOBS' --target llama-quantize
 test -x '$BUILD_DIR'/bin/llama-quantize
 echo '=== llama-quantize build ok ==='
@@ -352,4 +352,3 @@ du -sh '$OUT_ROOT/hw_vectors_rtl_bundle'
         exit 2
         ;;
 esac
-

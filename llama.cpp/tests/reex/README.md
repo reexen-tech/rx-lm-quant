@@ -30,7 +30,6 @@
 常用入口：
 
 - 统一验证：`./scripts/reex/reex_validate.sh`（llama.cpp 仓库脚本，不是本目录）
-- FP16 管线：`./tests/reex/scripts/run_fp16_pipeline_precision_test.sh`
 - TurboQuant OFF 回归：`./tests/reex/scripts/test-reex-turboquant-off.sh`
 - 完整验证说明：`docs/REEX_FULL_VALIDATION.md`
 

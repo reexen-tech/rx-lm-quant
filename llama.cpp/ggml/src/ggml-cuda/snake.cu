@@ -1,7 +1,7 @@
 #include "snake.cuh"
 #include "convert.cuh"
 // === REEX BEGIN: include optional REEX helpers for Snake activation ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -25,7 +25,7 @@ static __global__ void snake_kernel(
 
     const float xi = ggml_cuda_cast<float>(x[idx]);
 // === REEX BEGIN: include optional REEX helpers for Snake activation ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float s  = ggml_cuda_sin_lut_mixed_fp16_reex(a[c] * xi);
 #else
     const float s  = sinf(a[c] * xi);

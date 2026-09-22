@@ -12,7 +12,7 @@
 #endif
 
 // === REEX BEGIN: 为 CPU 内联向量算子引入 REEX 数学接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_div.h"
 #include "reex/reex_lut_direct.h"
 #include "reex/reex_lut_normalized.h"
@@ -141,7 +141,7 @@ inline static void ggml_vec_mul_f16 (const int n, ggml_fp16_t * z, const ggml_fp
 inline static void ggml_vec_div_f32 (const int n, float * z, const float * x, const float * y) {
     for (int i = 0; i < n; ++i) {
 // === REEX BEGIN: F32 向量 DIV 统一走所选除法实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         z[i] = ggml_div_lut_f32_REEX(x[i], y[i]);
 #else
         z[i] = x[i]/y[i];
@@ -152,7 +152,7 @@ inline static void ggml_vec_div_f32 (const int n, float * z, const float * x, co
 inline static void ggml_vec_div_f16 (const int n, ggml_fp16_t * z, const ggml_fp16_t * x, const ggml_fp16_t * y) {
     for (int i = 0; i < n; ++i) {
 // === REEX BEGIN: F16 向量 DIV 提升到 F32 后走统一除法，再舍入回 F16 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         z[i] = GGML_CPU_FP32_TO_FP16(ggml_div_lut_f32_REEX(
             GGML_CPU_FP16_TO_FP32(x[i]), GGML_CPU_FP16_TO_FP32(y[i])));
 #else
@@ -933,7 +933,7 @@ inline static void ggml_vec_step_f16 (const int n, ggml_fp16_t * y, const ggml_f
 }
 inline static void ggml_vec_tanh_f32 (const int n, float * y, const float * x) {
     for (int i = 0; i < n; ++i) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = ggml_tanh_lut_mixed_fp16_f32_REEX(x[i]);
 #else
         y[i] = tanhf(x[i]);
@@ -942,7 +942,7 @@ inline static void ggml_vec_tanh_f32 (const int n, float * y, const float * x) {
 }
 inline static void ggml_vec_tanh_f16 (const int n, ggml_fp16_t * y, const ggml_fp16_t * x) {
     for (int i = 0; i < n; ++i) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = GGML_CPU_FP32_TO_FP16(ggml_tanh_lut_mixed_fp16_f32_REEX(GGML_CPU_FP16_TO_FP32(x[i])));
 #else
         y[i] = GGML_CPU_FP32_TO_FP16(tanhf(GGML_CPU_FP16_TO_FP32(x[i])));
@@ -951,7 +951,7 @@ inline static void ggml_vec_tanh_f16 (const int n, ggml_fp16_t * y, const ggml_f
 }
 inline static void ggml_vec_elu_f32  (const int n, float * y, const float * x) {
     for (int i = 0; i < n; ++i) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = (x[i] > 0.f) ? x[i] : ggml_exp_lut_mixed_fp16_f32_REEX(x[i]) - 1.0f;
 #else
         y[i] = (x[i] > 0.f) ? x[i] : expm1f(x[i]);
@@ -961,7 +961,7 @@ inline static void ggml_vec_elu_f32  (const int n, float * y, const float * x) {
 inline static void ggml_vec_elu_f16 (const int n, ggml_fp16_t * y, const ggml_fp16_t * x) {
     for (int i = 0; i < n; ++i) {
         const float v = GGML_CPU_FP16_TO_FP32(x[i]);
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = GGML_CPU_FP32_TO_FP16((v > 0.f) ? v : ggml_exp_lut_mixed_fp16_f32_REEX(v) - 1.0f);
 #else
         y[i] = GGML_CPU_FP32_TO_FP16((v > 0.f) ? v : expm1f(v));
@@ -984,7 +984,7 @@ inline static void ggml_vec_leaky_relu_f16 (const int n, ggml_fp16_t * y, const 
 }
 inline static void ggml_vec_sigmoid_f32 (const int n, float * y, const float * x) {
     for (int i = 0; i < n; ++i) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = ggml_sigmoid_lut_mixed_fp16_f32_REEX(x[i]);
 #else
         y[i] = 1.f / (1.f + expf(-x[i]));
@@ -993,7 +993,7 @@ inline static void ggml_vec_sigmoid_f32 (const int n, float * y, const float * x
 }
 inline static void ggml_vec_sigmoid_f16 (const int n, ggml_fp16_t * y, const ggml_fp16_t * x) {
     for (int i = 0; i < n; ++i) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = GGML_CPU_FP32_TO_FP16(ggml_sigmoid_lut_mixed_fp16_f32_REEX(GGML_CPU_FP16_TO_FP32(x[i])));
 #else
         y[i] = GGML_CPU_FP32_TO_FP16(1.f / (1.f + expf(-GGML_CPU_FP16_TO_FP32(x[i]))));
@@ -1016,7 +1016,7 @@ inline static void ggml_vec_hardsigmoid_f16 (const int n, ggml_fp16_t * y, const
 }
 inline static void ggml_vec_exp_f32 (const int n, float * y, const float * x) {
     for (int i = 0; i < n; ++i) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = ggml_exp_lut_mixed_fp16_f32_REEX(x[i]);
 #else
         y[i] = expf(x[i]);
@@ -1025,7 +1025,7 @@ inline static void ggml_vec_exp_f32 (const int n, float * y, const float * x) {
 }
 inline static void ggml_vec_exp_f16 (const int n, ggml_fp16_t * y, const ggml_fp16_t * x) {
     for (int i = 0; i < n; ++i) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = GGML_CPU_FP32_TO_FP16(ggml_exp_lut_mixed_fp16_f32_REEX(GGML_CPU_FP16_TO_FP32(x[i])));
 #else
         y[i] = GGML_CPU_FP32_TO_FP16(expf(GGML_CPU_FP16_TO_FP32(x[i])));
@@ -1039,7 +1039,7 @@ static const float SQRT_2_OVER_PI  = 0.79788456080286535587989211986876f;
 static const float SQRT_2_INV      = 0.70710678118654752440084436210484f;
 
 inline static float ggml_gelu_f32(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return 0.5f*x*(1.0f + ggml_tanh_lut_mixed_fp16_f32_REEX(SQRT_2_OVER_PI*x*(1.0f + GELU_COEF_A*x*x)));
 #else
     return 0.5f*x*(1.0f + tanhf(SQRT_2_OVER_PI*x*(1.0f + GELU_COEF_A*x*x)));
@@ -1063,7 +1063,7 @@ inline static void ggml_vec_gelu_erf_f16(const int n, ggml_fp16_t * y, const ggm
 
 #ifdef GGML_GELU_FP16
 inline static void ggml_vec_gelu_f32(const int n, float * y, const float * x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     for (int i = 0; i < n; ++i) {
         y[i] = ggml_gelu_f32(x[i]);
     }
@@ -1098,7 +1098,7 @@ inline static void ggml_vec_gelu_erf_f32(const int n, float * y, const float * x
 }
 
 inline static float ggml_gelu_quick_f32(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return x*ggml_sigmoid_lut_mixed_fp16_f32_REEX(-GELU_QUICK_COEF*x);
 #else
     return x*(1.0f/(1.0f+expf(GELU_QUICK_COEF*x)));
@@ -1108,7 +1108,7 @@ inline static float ggml_gelu_quick_f32(float x) {
 inline static void ggml_vec_gelu_quick_f16(const int n, ggml_fp16_t * y, const ggml_fp16_t * x) {
     for (int i = 0; i < n; ++i) {
         float v = GGML_CPU_FP16_TO_FP32(x[i]);
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = GGML_CPU_FP32_TO_FP16(v*ggml_sigmoid_lut_mixed_fp16_f32_REEX(-GELU_QUICK_COEF*v));
 #else
         y[i] = GGML_CPU_FP32_TO_FP16(v*(1.0f/(1.0f+expf(GELU_QUICK_COEF*v))));
@@ -1118,7 +1118,7 @@ inline static void ggml_vec_gelu_quick_f16(const int n, ggml_fp16_t * y, const g
 
 #ifdef GGML_GELU_QUICK_FP16
 inline static void ggml_vec_gelu_quick_f32(const int n, float * y, const float * x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     for (int i = 0; i < n; ++i) {
         y[i] = ggml_gelu_quick_f32(x[i]);
     }
@@ -1141,7 +1141,7 @@ inline static void ggml_vec_gelu_quick_f32(const int n, float * y, const float *
 
 // Sigmoid Linear Unit (SiLU) function
 inline static float ggml_silu_f32(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_silu_lut_mixed_fp16_f32_REEX(x);
 #else
     return x/(1.0f + expf(-x));
@@ -1149,7 +1149,7 @@ inline static float ggml_silu_f32(float x) {
 }
 inline static ggml_fp16_t ggml_silu_f16(ggml_fp16_t x) {
     float v = GGML_CPU_FP16_TO_FP32(x);
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return GGML_CPU_FP32_TO_FP16(ggml_silu_lut_mixed_fp16_f32_REEX(v));
 #else
     return GGML_CPU_FP32_TO_FP16(v/(1.0f + expf(-v)));
@@ -1481,7 +1481,7 @@ inline static void ggml_vec_silu_f16(const int n, ggml_fp16_t * y, const ggml_fp
 }
 
 inline static float ggml_silu_backward_f32(float x, float dy) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float s = ggml_sigmoid_lut_mixed_fp16_f32_REEX(x);
 #else
     const float s = 1.0f/(1.0f + expf(-x));
@@ -1491,7 +1491,7 @@ inline static float ggml_silu_backward_f32(float x, float dy) {
 
 inline static ggml_fp16_t ggml_silu_backward_f16(ggml_fp16_t x, ggml_fp16_t dy) {
     const float v = GGML_CPU_FP16_TO_FP32(x);
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float s = ggml_sigmoid_lut_mixed_fp16_f32_REEX(v);
 #else
     const float s = 1.0f/(1.0f + expf(-v));
@@ -1582,7 +1582,7 @@ inline static void ggml_vec_geglu_erf_f16(const int n, ggml_fp16_t * y, const gg
 
 #ifdef GGML_GELU_QUICK_FP16
 inline static void ggml_vec_geglu_quick_f32(const int n, float * y, const float * x, const float * g) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     for (int i = 0; i < n; ++i) {
         y[i] = ggml_gelu_quick_f32(x[i]) * g[i];
     }
@@ -1604,12 +1604,12 @@ inline static void ggml_vec_geglu_quick_f32(const int n, float * y, const float 
 #endif
 
 inline static void ggml_vec_geglu_quick_f16(const int n, ggml_fp16_t * y, const ggml_fp16_t * x, const ggml_fp16_t * g) {
-#ifndef GGML_USE_REEX
+#ifndef GGML_REEX_LUT
     const uint16_t * i16 = (const uint16_t *) x;
 #endif
     for (int i = 0; i < n; ++i) {
         float v = GGML_CPU_FP16_TO_FP32(g[i]);
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         y[i] = GGML_CPU_FP32_TO_FP16(ggml_gelu_quick_f32(GGML_CPU_FP16_TO_FP32(x[i])) * v);
 #else
         y[i] = GGML_CPU_FP32_TO_FP16(GGML_CPU_FP16_TO_FP32(ggml_table_gelu_quick_f16[i16[i]]) * v);

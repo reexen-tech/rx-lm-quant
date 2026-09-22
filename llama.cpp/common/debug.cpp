@@ -413,7 +413,7 @@ bool common_debug_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
     // === REEX END: MoE golden-reference dump callback ===
 
     // === REEX BEGIN: generic per-layer tensor dump ===
-    // Runtime-gated via REEX_DUMP_DIR; not tied to GGML_USE_REEX (LUT).
+    // Runtime-gated via REEX_DUMP_DIR; not tied to GGML_REEX_LUT (LUT).
     // REEX_DUMP_LAYER=-1 dumps ALL layers; >=0 dumps only that layer (default 0).
     {
     static const char * dump_dir = getenv("REEX_DUMP_DIR");

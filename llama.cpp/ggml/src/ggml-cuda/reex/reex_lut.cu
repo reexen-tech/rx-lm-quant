@@ -1,4 +1,4 @@
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 
 #include "reex_lut.cuh"
 #include "reex_lut_test.h"
@@ -600,4 +600,4 @@ bool ggml_cuda_reex_div_test_launch(
     return ok;
 }
 
-#endif /* GGML_USE_REEX */
+#endif /* GGML_REEX_LUT */

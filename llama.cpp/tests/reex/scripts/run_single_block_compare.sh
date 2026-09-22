@@ -5,34 +5,34 @@
 #
 # ─── 各配置说明 ───
 # 1) gold（build_gold）
-#    模型：F16。REEX_GEMM=OFF，USE_REEX=OFF。
+#    模型：F16。REEX_GEMM=OFF，GGML_REEX_LUT=OFF。
 #    矩阵乘：原生 float×float。sin/cos：系统 libm。
 #    用途：金标基线，与其余 4 组对比。
 #
 # 2) W4×float（build_w4f32）
-#    模型：Q4_K。REEX_GEMM=ON，ACTIVATION=FLOAT，USE_REEX=OFF。
+#    模型：Q4_K。REEX_GEMM=ON，ACTIVATION=FLOAT，GGML_REEX_LUT=OFF。
 #    矩阵乘：REEX GEMM，权重 Q4_K × 激活 float。sin/cos：libm。
 #    用途：REX 量化 GEMM 的精度参考路径。
 #
 # 3) W4×INT16（build_w4q16）
-#    模型：Q4_K。REEX_GEMM=ON，ACTIVATION=Q16，USE_REEX=OFF。
+#    模型：Q4_K。REEX_GEMM=ON，ACTIVATION=Q16，GGML_REEX_LUT=OFF。
 #    矩阵乘：REEX GEMM，权重 Q4_K × 激活 INT16（每 block scale）。sin/cos：libm。
 #    用途：REX 中等精度/带宽路径。
 #
 # 4) W4×INT8（build_w4q8）
-#    模型：Q4_K。REEX_GEMM=ON，ACTIVATION=Q8，USE_REEX=OFF。
+#    模型：Q4_K。REEX_GEMM=ON，ACTIVATION=Q8，GGML_REEX_LUT=OFF。
 #    矩阵乘：REEX GEMM，权重 Q4_K × 激活 INT8（每 block scale）。sin/cos：libm。
 #    用途：REX 低精度/带宽路径。
 #
 # 5) gold_reex_lut（build_gold_reex_lut，新增）
-#    模型：F16。REEX_GEMM=OFF，USE_REEX=ON。
-#    矩阵乘：同上 gold，原生 float×float。sin/cos：REEX 分段线性 LUT。
-#    用途：仅替换 sin/cos 为 LUT，与 gold 对比可隔离 LUT 的端到端影响。
+#    模型：F16。REEX_GEMM=OFF，GGML_REEX_LUT=ON。
+#    矩阵乘：同上 gold，原生 float×float；数学 helper 使用产品 DSP SFU LUT。
+#    用途：与 gold 对比，隔离整套产品 LUT 数学路径的端到端影响。
 #
 # ─── 本脚本用到的 CMake 宏 ───
 # GGML_REEX_GEMM     OFF=原生矩阵乘，ON=REX GEMM（激活格式由下一项定）。
 # GGML_REEX_GEMM_ACTIVATION   FLOAT | Q16 | Q8（仅当 REEX_GEMM=ON 时有效）。
-# GGML_USE_REEX      OFF=sin/cos 用 libm，ON=sin/cos 用 REX 分段线性 LUT。
+# GGML_REEX_LUT      OFF=使用 native math，ON=使用 REEX LUT 数学路径。
 # GGML_CPU_REPACK    OFF（REX 路径下关闭 CPU repack）。
 #
 set -e
@@ -72,48 +72,67 @@ touch "$LLAMA_CPP_ROOT/ggml/src/ggml-cpu/ggml-cpu.c"
 
 # 1) gold：F16 模型，原生 float×float + libm sin/cos，金标基线
 BUILD_GOLD="$BUILD_BASE/build_gold"
-echo "--- Build 1/5: gold (F16, REEX_GEMM=OFF, USE_REEX=OFF) ---"
+echo "--- Build 1/5: gold (F16, REEX_GEMM=OFF, GGML_REEX_LUT=OFF) ---"
 cmake -B "$BUILD_GOLD" -S "$LLAMA_CPP_ROOT" \
     -DGGML_REEX_GEMM=OFF \
+    -DGGML_REEX_LUT=OFF \
+    -DGGML_REEX_LUT_SFU=OFF \
+    -DGGML_REEX_LUT_SFU_TANH=OFF \
+    -DGGML_REEX_LUT_DIV_HIGH_PRECISION=OFF \
     -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_GOLD" --target eval_single_token -j
 
 # 2) W4×float：Q4_K 模型，REX GEMM 激活=FLOAT，sin/cos=libm
 BUILD_W4F32="$BUILD_BASE/build_w4f32"
-echo "--- Build 2/5: W4×float (Q4_K, REEX_GEMM=ON FLOAT, USE_REEX=OFF) ---"
+echo "--- Build 2/5: W4×float (Q4_K, REEX_GEMM=ON FLOAT, GGML_REEX_LUT=OFF) ---"
 cmake -B "$BUILD_W4F32" -S "$LLAMA_CPP_ROOT" \
     -DGGML_REEX_GEMM=ON \
     -DGGML_REEX_GEMM_ACTIVATION=FLOAT \
+    -DGGML_REEX_LUT=OFF \
+    -DGGML_REEX_LUT_SFU=OFF \
+    -DGGML_REEX_LUT_SFU_TANH=OFF \
+    -DGGML_REEX_LUT_DIV_HIGH_PRECISION=OFF \
     -DGGML_CPU_REPACK=OFF \
     -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_W4F32" --target eval_single_token -j
 
 # 3) W4×INT16：Q4_K 模型，REX GEMM 激活=Q16，sin/cos=libm
 BUILD_W4Q16="$BUILD_BASE/build_w4q16"
-echo "--- Build 3/5: W4×INT16 (Q4_K, REEX_GEMM=ON Q16, USE_REEX=OFF) ---"
+echo "--- Build 3/5: W4×INT16 (Q4_K, REEX_GEMM=ON Q16, GGML_REEX_LUT=OFF) ---"
 cmake -B "$BUILD_W4Q16" -S "$LLAMA_CPP_ROOT" \
     -DGGML_REEX_GEMM=ON \
     -DGGML_REEX_GEMM_ACTIVATION=Q16 \
+    -DGGML_REEX_LUT=OFF \
+    -DGGML_REEX_LUT_SFU=OFF \
+    -DGGML_REEX_LUT_SFU_TANH=OFF \
+    -DGGML_REEX_LUT_DIV_HIGH_PRECISION=OFF \
     -DGGML_CPU_REPACK=OFF \
     -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_W4Q16" --target eval_single_token -j
 
 # 4) W4×INT8：Q4_K 模型，REX GEMM 激活=Q8，sin/cos=libm
 BUILD_W4Q8="$BUILD_BASE/build_w4q8"
-echo "--- Build 4/5: W4×INT8 (Q4_K, REEX_GEMM=ON Q8, USE_REEX=OFF) ---"
+echo "--- Build 4/5: W4×INT8 (Q4_K, REEX_GEMM=ON Q8, GGML_REEX_LUT=OFF) ---"
 cmake -B "$BUILD_W4Q8" -S "$LLAMA_CPP_ROOT" \
     -DGGML_REEX_GEMM=ON \
     -DGGML_REEX_GEMM_ACTIVATION=Q8 \
+    -DGGML_REEX_LUT=OFF \
+    -DGGML_REEX_LUT_SFU=OFF \
+    -DGGML_REEX_LUT_SFU_TANH=OFF \
+    -DGGML_REEX_LUT_DIV_HIGH_PRECISION=OFF \
     -DGGML_CPU_REPACK=OFF \
     -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_W4Q8" --target eval_single_token -j
 
-# 5) gold_reex_lut：F16 模型，仅 sin/cos 改为 REX LUT（新增配置）
+# 5) gold_reex_lut：F16 模型，启用产品 DSP SFU LUT 数学路径
 BUILD_GOLD_LUT="$BUILD_BASE/build_gold_reex_lut"
-echo "--- Build 5/5: gold_reex_lut (F16, REEX_GEMM=OFF, USE_REEX=ON) ---"
+echo "--- Build 5/5: gold_reex_lut (F16, REEX_GEMM=OFF, GGML_REEX_LUT=ON) ---"
 cmake -B "$BUILD_GOLD_LUT" -S "$LLAMA_CPP_ROOT" \
     -DGGML_REEX_GEMM=OFF \
-    -DGGML_USE_REEX=ON \
+    -DGGML_REEX_LUT=ON \
+    -DGGML_REEX_LUT_SFU=ON \
+    -DGGML_REEX_LUT_SFU_TANH=ON \
+    -DGGML_REEX_LUT_DIV_HIGH_PRECISION=ON \
     -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_GOLD_LUT" --target eval_single_token -j
 
@@ -185,7 +204,7 @@ for KV in $KV_TYPES; do
         env REEX_DUMP_DIR="$DUMP_DIR/dump_w4q8" REEX_DUMP_LAYER=0 \
         "$EVAL_W4Q8" -m "$MODEL_Q4_K" -t "$N_THREADS" -p "$PROMPT" $KV_ARGS
 
-    run_eval "gold+REEX_LUT (F16, sin/cos LUT, KV=$KV)" "$LOG_DIR/gold_lut.log" \
+    run_eval "gold+REEX_LUT (F16, product LUT math, KV=$KV)" "$LOG_DIR/gold_lut.log" \
         env REEX_DUMP_DIR="$DUMP_DIR/dump_f32f32_lut" REEX_DUMP_LAYER=0 \
         "$EVAL_GOLD_LUT" -m "$MODEL_F16" -t "$N_THREADS" -p "$PROMPT" $KV_ARGS
 

@@ -14,7 +14,7 @@
 
 往官方树上加能力时按下面做。目标是：开关关掉后热路径仍等于官方；下次合官方时能按标记把增量贴回去。
 
-**1. 新功能必须有宏开关。** 在 `ggml/CMakeLists.txt` 或根 `CMakeLists.txt` 登记选项，默认 OFF。产品例外默认 ON：`GGML_USE_REEX_Q64`、`GGML_USE_REEX`、`GGML_REEX_LUT_SFU`、`GGML_REEX_BF16_PIPELINE`、`GGML_REEX_GDN_STEP_BF16`、`GGML_REEX_BF16_SCALE`、`REEX_SAGE_A8W8`。实现、头文件、CMake 源文件列表都包在对应宏里。关开关时：能编过；CPU/CUDA 热路径与官方等价；不得泄漏 `reex` / `REEX` 符号到官方路径。
+**1. 新功能必须有宏开关。** 在 `ggml/CMakeLists.txt` 或根 `CMakeLists.txt` 登记选项，默认 OFF。产品例外默认 ON：`GGML_USE_REEX_Q64`、`GGML_REEX_LUT`、`GGML_REEX_LUT_SFU`、`GGML_REEX_LUT_SFU_TANH`、`GGML_REEX_LUT_DIV_HIGH_PRECISION`、`GGML_REEX_BF16_PIPELINE`、`GGML_REEX_GDN_STEP_BF16`、`GGML_REEX_BF16_SCALE`、`REEX_SAGE_A8W8`。实现、头文件、CMake 源文件列表都包在对应宏里。关开关时：能编过；CPU/CUDA 热路径与官方等价；不得泄漏 `reex` / `REEX` 符号到官方路径。
 
 **例外：只加 CLI / 运行时参数、且默认关闭时，可以不包 CMake 宏。** 不传该参数时行为必须等于官方。实现仍进 `reex_*` 文件，官方文件只留带 `REEX BEGIN/END` 的短接缝。不要用「默认关的 CLI」去绕过 kernel / 库热路径的宏要求。
 
@@ -45,7 +45,7 @@
 
 模块多时用 `REEX` / `REEX_Q64` / `REEX_TURBOQUANT` 区分。BEGIN 和 END 必须成对；不要只改官方代码不打标记。合官方时以目标官方为底稿，再按这些块移植。
 
-**5. 热路径替换写在调用点，不要新造通用包装。** 例如 LUT：每个 `expf`/`rsqrtf` 用 `#ifdef GGML_USE_REEX` 直接调 `ggml_*_lut_*_REEX`，`#else` 走 native。不要再加一层 `GGML_EXPF` / `REEX_CPU_RSQRT` 之类全文件包装。官方已有的接缝宏（如 FATTN 里的 `FATTN_EXPF`）沿用，不另起一套。
+**5. 热路径替换写在调用点，不要新造通用包装。** 例如 LUT：每个 `expf`/`rsqrtf` 用 `#ifdef GGML_REEX_LUT` 直接调 `ggml_*_lut_*_REEX`，`#else` 走 native。不要再加一层 `GGML_EXPF` / `REEX_CPU_RSQRT` 之类全文件包装。官方已有的接缝宏（如 FATTN 里的 `FATTN_EXPF`）沿用，不另起一套。
 
 **6. 公开 ABI 和类型号。** `include/llama.h` 不增加内部 ftype。内部类型走 500–529 私有号段，C / 私有 `llama_ftype` / Python 必须同号。`ggml.h` 里占位的 `ggml_type` / `GGML_OP_REEX_WHT` 可以不包 ifdef（关开关时 ID 仍占位），但实现必须包开关。
 
@@ -198,9 +198,9 @@ Q64 tensor 不计入 strict 统计或 activation trace。
 
 ## LUT 激活近似
 
-**做什么。** 用分段线性/二次 LUT 近似 sin/cos/exp/log/silu/sigmoid/rsqrt/sqrt/reciprocal，对齐硬件查表。段数 `GGML_LUT_NUM_SEGMENTS_REEX`（16/31/63）。各算子可单独 `GGML_*_NO_LUT` 退回 native。默认核心输出先收到 FP16；`GGML_REEX_LUT_FP32_OUTPUT` 保持 FP32。`GGML_REEX_LUT_QUADRATIC_FIT` 选二次表。
+**做什么。** 用分段线性/二次 LUT 近似 sin/cos/exp/log/silu/sigmoid/rsqrt/sqrt/reciprocal，对齐硬件查表。段数 `GGML_REEX_LUT_SEGMENTS`（16/31/63）。各算子可用 `GGML_REEX_LUT_NATIVE_*` 单独退回 native。默认核心输出先收到 FP16；`GGML_REEX_LUT_FP32_OUTPUT` 保持 FP32。`GGML_REEX_LUT_QUADRATIC_FIT` 选二次表。
 
-开关 `GGML_USE_REEX`，默认 ON。Q4/Q8 精度门禁关 LUT。
+开关 `GGML_REEX_LUT`，默认 ON。Q4/Q8 精度门禁关 LUT。
 
 **自有文件。**
 
@@ -211,7 +211,7 @@ Q64 tensor 不计入 strict 统计或 activation trace。
 
 **官方接缝。**
 
-`GGML_USE_REEX` 打开时，CPU/CUDA 热路径把对应 SFU 换成 LUT，写法是调用点上的 `#ifdef GGML_USE_REEX`，直接调 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`，不开则走 native。各算子仍可用 `GGML_REEX_*_NO_LUT` 单独退回 native。
+`GGML_REEX_LUT` 打开时，CPU/CUDA 热路径把对应 SFU 换成 LUT，写法是调用点上的 `#ifdef GGML_REEX_LUT`，直接调 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`，不开则走 native。各算子仍可用 `GGML_REEX_LUT_NATIVE_*` 单独退回 native。
 
 CPU：
 
@@ -248,11 +248,11 @@ CUDA：
 
 ## DSP SFU LUT
 
-**做什么。** 同一套 REEX LUT 入口上的**另一套**六原语实现：把 `Program/sfu` 的定点二次插值器（Oberman/Siu，硬件 DSP SFU）接到 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`。官方热路径的调用点**不改**。sigmoid / silu / tanh / softplus 默认仍用上一节的组合（exp+rcp）。专用 tanh 表见下一节。关 `GGML_REEX_LUT_SFU` 时走上一节的多项式 LUT。
+**做什么。** 同一套 REEX LUT 入口上的**另一套**六原语实现：把 `Program/sfu` 的定点二次插值器（Oberman/Siu，硬件 DSP SFU）接到 `ggml_*_lut_mixed_fp16_f32_REEX` / `ggml_cuda_*_lut_mixed_fp16_reex`。官方热路径的调用点**不改**。产品默认同时开启专用 tanh 表；关闭该子开关时 sigmoid / silu / tanh 才退回 exp+rcp 组合。关 `GGML_REEX_LUT_SFU` 时走上一节的多项式 LUT。
 
 硬件表：exp2 / log2 / sqrt / rsqrt / sin 各 64 项，rcp 128 项。自然 `exp`/`log` 和弧度 `sin`/`cos` 在包装函数里换底（`exp(x)=exp2(x·log2e)`，`log(x)=log2(x)·ln2`，`sin/cos` 先乘 `2/π` 再查 `sin(π/2·x)` 表）。sqrt / rsqrt 按指数奇偶分 even/odd 两张表。
 
-开关 `GGML_REEX_LUT_SFU`，默认 ON，**要求** `GGML_USE_REEX=ON`。与多项式路径编译期互斥：开 SFU 后不再加载 `ggml-reex-lut-data.h` 的 a/b/c 表，也不走 `GGML_LUT_NUM_SEGMENTS_REEX` / `GGML_REEX_LUT_QUADRATIC_FIT` / `GGML_REEX_LUT_FP32_OUTPUT`。各算子 `GGML_REEX_*_NO_LUT` 仍优先，退回 native。
+开关 `GGML_REEX_LUT_SFU`，默认 ON，**要求** `GGML_REEX_LUT=ON`。与多项式路径编译期互斥：开 SFU 后不再加载 `ggml-reex-lut-data.h` 的 a/b/c 表，也不走 `GGML_REEX_LUT_SEGMENTS` / `GGML_REEX_LUT_QUADRATIC_FIT` / `GGML_REEX_LUT_FP32_OUTPUT`。各算子 `GGML_REEX_LUT_NATIVE_*` 仍优先，退回 native。
 
 **自有文件。**
 
@@ -266,9 +266,9 @@ CUDA：
 - CPU：`ggml/src/ggml-cpu/reex/reex_lut.cpp`（sin/cos）、`reex_lut_direct.cpp`（exp）、`reex_lut_normalized.cpp`（sqrt/log/rcp/rsqrt）
 - CUDA：`ggml/src/ggml-cuda/reex/reex_lut.cuh`（同样六个包装）
 - 表定义与上传：`ggml/src/ggml-cuda/unary.cu` 在 `GGML_REEX_SFU_LUT_DEFINE` 下实例化 `__constant__` 表；`ggml_cuda_init_trigonometric_lut_REEX` 里 `cudaMemcpyToSymbol` 拷 exp2/log2/rcp/sqrt_{even,odd}/rsqrt_{even,odd}/sin。开 SFU 时跳过多项式 `GGML_CUDA_REEX_COPY_TABLE`
-- CMake：`ggml/CMakeLists.txt` 登记选项与 `GGML_USE_REEX` / `GGML_REEX_LUT_SFU` 依赖；CPU/CUDA CMake 给对应 target 加宏
+- CMake：`ggml/CMakeLists.txt` 登记选项与 `GGML_REEX_LUT` / `GGML_REEX_LUT_SFU` 依赖；CPU/CUDA CMake 给对应 target 加宏
 
-编译：`-DGGML_USE_REEX=ON -DGGML_REEX_LUT_SFU=ON`。
+编译：`-DGGML_REEX_LUT=ON -DGGML_REEX_LUT_SFU=ON`。
 
 ---
 
@@ -285,7 +285,7 @@ CUDA：
 - 插值参数与 SIN 相同：`{m=6, signs=+ + −, exps=0,1,1}`。
 - 系数来自 `Program/sfu/lut/tanh-near-coeffs.txt`（64）和 `tanh-far-coeffs.txt`（128），LS fit `SCALE=1<<26`。
 
-开关 `GGML_REEX_LUT_SFU_TANH`，默认 OFF。要求 `GGML_USE_REEX=ON`、`GGML_REEX_LUT_SFU=ON`。只开本开关、不开 SFU 会 cmake 报错。
+开关 `GGML_REEX_LUT_SFU_TANH`，默认 ON。要求 `GGML_REEX_LUT=ON`、`GGML_REEX_LUT_SFU=ON`。只开本开关、不开 SFU 会 cmake 报错。
 
 **自有文件。**
 
@@ -307,20 +307,21 @@ CUDA：
 
 ```bash
 # 1) native（关 LUT）
-cmake -B build_nolut -DGGML_CUDA=ON -DGGML_USE_REEX_Q64=ON -DGGML_USE_REEX=OFF
+cmake -B build_nolut -DGGML_CUDA=ON -DGGML_USE_REEX_Q64=ON -DGGML_REEX_LUT=OFF
 cmake --build build_nolut --config Release -j
 
 # 2) DSP SFU，sigmoid/silu/tanh 仍是 exp+rcp 组合（对照臂）
 cmake -B build_sfu -DGGML_CUDA=ON \
   -DGGML_USE_REEX_Q64=ON \
-  -DGGML_USE_REEX=ON \
-  -DGGML_REEX_LUT_SFU=ON
+  -DGGML_REEX_LUT=ON \
+  -DGGML_REEX_LUT_SFU=ON \
+  -DGGML_REEX_LUT_SFU_TANH=OFF
 cmake --build build_sfu --config Release -j
 
 # 3) DSP SFU + 专用 tanh 表
 cmake -B build_sfu_tanh -DGGML_CUDA=ON \
   -DGGML_USE_REEX_Q64=ON \
-  -DGGML_USE_REEX=ON \
+  -DGGML_REEX_LUT=ON \
   -DGGML_REEX_LUT_SFU=ON \
   -DGGML_REEX_LUT_SFU_TANH=ON \
   -DLLAMA_BUILD_TESTS=ON
@@ -331,7 +332,7 @@ cmake --build build_sfu_tanh --config Release -j
 
 - `tanh` 查近/远表；`sigmoid(x)=(tanh(x/2)+1)/2`；`silu(x)=x*sigmoid(x)`。
 - GELU-quick、GELU-tanh、FlashAttention `logit_softcap` / `softcap` 共用 helper，一并切到专用表。
-- 只开 `GGML_USE_REEX`、不开 `GGML_REEX_LUT_SFU` 时没有这张表，仍是多项式 LUT 的 exp+rcp 组合。
+- 只开 `GGML_REEX_LUT`、不开 `GGML_REEX_LUT_SFU` 时没有这张表，仍是多项式 LUT 的 exp+rcp 组合。
 - Host smoke：`./build_sfu_tanh/bin/test-reex-sfu-tanh`。
 
 Qwen3.5-35B-A3B 的 FFN/GDN 用 silu + sigmoid，不走 GELU / logit_softcap。
@@ -348,7 +349,7 @@ classify/normalize -> DSP SFU RCP -> NR1(2*FMA.RN) -> MUL.RN
                    -> special/sign mux
 ```
 
-开关 `GGML_REEX_DIV_HIGH_PRECISION`，默认 OFF。要求 `GGML_USE_REEX=ON`、`GGML_REEX_LUT_SFU=ON`，并禁止 `GGML_REEX_RECIPROCAL_NO_LUT=ON`。关高精度开关时统一 DIV 入口保持原有 `numerator * selected_reciprocal_LUT(denominator)`，因此可直接做 fast/high 对照。
+开关 `GGML_REEX_LUT_DIV_HIGH_PRECISION`，默认 ON。要求 `GGML_REEX_LUT=ON`、`GGML_REEX_LUT_SFU=ON`，并禁止 `GGML_REEX_LUT_NATIVE_RECIPROCAL=ON`。关高精度开关时统一 DIV 入口保持原有 `numerator * selected_reciprocal_LUT(denominator)`，因此可直接做 fast/high 对照。
 
 **自有文件。**
 
@@ -357,7 +358,7 @@ classify/normalize -> DSP SFU RCP -> NR1(2*FMA.RN) -> MUL.RN
 - CUDA device 窄入口：`ggml/src/ggml-cuda/reex/reex_div.cuh`，函数 `ggml_cuda_div_reex(a,b)`
 - 设计文档（方案、单算子实验、端到端实验）：`docs/reex/DSP_SFU_HIGH_PRECISION_DIVISION_E2E.md`
 
-这两个 DIV 函数是该算法必须同时接收 numerator/denominator 的私有窄入口，不是替代官方数学 API 的通用宏。官方调用点仍显式保留 `#ifdef GGML_USE_REEX` / native 分支；复杂 classify/NR/pack/exact-select 不复制到官方文件。
+这两个 DIV 函数是该算法必须同时接收 numerator/denominator 的私有窄入口，不是替代官方数学 API 的通用宏。官方调用点仍显式保留 `#ifdef GGML_REEX_LUT` / native 分支；复杂 classify/NR/pack/exact-select 不复制到官方文件。
 
 **官方接缝。**
 
@@ -550,8 +551,6 @@ Decode `kδᵀ` 的 δ = INT16，无运行时位宽环境变量。
 
 `REEX_CUSTOM_UNIFIED_SPLIT`**。** `src/llama-reex-custom.h` 解析环境变量；`src/llama-model.cpp` 在 recurrent/hybrid 多 sequence 时决定是否走自定义 unified split。与 TurboQuant 无关，合官方时跟 `llama-model.cpp` 的 memory 构造一起看。`llama-kv-cache` 在官方 `name_tag` 后追加可选 REEX `cparams`；hybrid、hybrid-ISWA、hybrid-idx 均透传配置，indexed-hybrid 同时保留自定义 split 策略。
 
-`GGML_REEX_KV_EXPERIMENTAL`**。** `ggml/CMakeLists.txt` / `src/CMakeLists.txt` 会定义宏，**源码里目前没有引用**。不要当成已接线的 KV 功能。
-
 **MoE / 层 dump。** `common/debug.cpp` 在官方 `cb_eval` 上增加 `REEX_DUMP_DIR`、`REEX_DUMP_LAYER`、`REEX_DUMP_MOE_ONLY`。给黄金对照，不是推理功能。
 
 ---
@@ -681,14 +680,14 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
   pack；`nr1-bound` 穷举全部 `2^23` 个分母尾数并对残差界和定向商做 CPU/CUDA
   交叉检查，`norm_nr1_exact1` 验证单次相邻中点选择。CUDA 诊断 kernel/API
   位于 `ggml/src/ggml-cuda/reex/reex_lut.{cu,test.h}`；普通诊断 variant 不直接改变生产
-  DIV，`production` variant 则位级比对 `GGML_REEX_DIV_HIGH_PRECISION` 的真实 helper。
+  DIV，`production` variant 则位级比对 `GGML_REEX_LUT_DIV_HIGH_PRECISION` 的真实 helper。
   该文件只构建诊断 target，不登记 CTest pass/fail 门禁。
 - 脚本：`scripts/reex/`（验证入口 `reex_validate.sh`、LUT 矩阵与数据集辅助脚本、`gguf_store_native_f32_as_bf16.py`）。同步工具与测试统一放在下述 skill 的 `scripts/` 中。
 - 文档：`docs/reex/`（本目录）
 
 同步 skill：`scripts/reex/skills/reex-upstream-sync/` 保存可安装的技能源码；`scripts/` 包含 `sync_official.py` 入口、snapshot/trial/resolutions/validation 模块及测试，`assets/` 包含验证配置示例。安装包自带同步工具，用显式仓库路径处理语义迁移、候选验证与方案修订；功能合同与来源 manifest 仍在本项目文档中维护，不包含定时调度，无官方源码接缝。流程和调用方式见 `sync.md`。
 
-**官方接缝。** `tests/CMakeLists.txt` 只 `add_subdirectory(reex)`；`tests/reex/CMakeLists.txt` 按开关加内部测试，并在 `GGML_USE_REEX` 下登记
+**官方接缝。** `tests/CMakeLists.txt` 只 `add_subdirectory(reex)`；`tests/reex/CMakeLists.txt` 按开关加内部测试，并在 `GGML_REEX_LUT` 下登记
 `test-reex-div-precision` 诊断 target；各层 CMake 已在对应模块列出。
 
 ---
@@ -701,18 +700,17 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | --------------------------------------------------------------- | --------- | ------------------------------------------------------- |
 | `GGML_USE_REEX_Q64`                                           | ON        | Q64                                                     |
 | `GGML_REEX_BF16_SCALE`                                        | ON        | Q64 Legacy 权重及 CUDA 激活 `d/s` 用 BF16               |
-| `GGML_USE_REEX`                                               | ON        | LUT                                                     |
-| `GGML_LUT_NUM_SEGMENTS_REEX`                                  | 16        | LUT 段数                                                |
-| `GGML_REEX_*_NO_LUT`                                          | OFF       | 单算子退回 native                                       |
+| `GGML_REEX_LUT`                                               | ON        | LUT                                                     |
+| `GGML_REEX_LUT_SEGMENTS`                                  | 16        | LUT 段数                                                |
+| `GGML_REEX_LUT_NATIVE_*`                                      | OFF       | 单算子退回 native                                       |
 | `GGML_REEX_LUT_FP32_OUTPUT` / `GGML_REEX_LUT_QUADRATIC_FIT` | OFF       | LUT 数值形态                                            |
-| `GGML_REEX_LUT_SFU`                                           | ON        | DSP SFU 定点 LUT；要求`GGML_USE_REEX`                 |
-| `GGML_REEX_LUT_SFU_TANH`                                      | OFF       | 专用 tanh LUT（sigmoid/silu 跟）；要求 SFU LUT         |
-| `GGML_REEX_DIV_HIGH_PRECISION`                                | OFF       | DSP SFU RCP + NR1 + exact-select RN DIV；要求 SFU LUT   |
+| `GGML_REEX_LUT_SFU`                                           | ON        | DSP SFU 定点 LUT；要求`GGML_REEX_LUT`                 |
+| `GGML_REEX_LUT_SFU_TANH`                                      | ON        | 专用 tanh LUT（sigmoid/silu 跟）；要求 SFU LUT          |
+| `GGML_REEX_LUT_DIV_HIGH_PRECISION`                             | ON        | DSP SFU RCP + NR1 + exact-select RN DIV；要求 SFU LUT   |
 | `GGML_REEX_GEMM` / `GGML_REEX_GEMM_ACTIVATION`              | OFF / Q16 | GEMM                                                    |
 | `GGML_REEX_BF16_PIPELINE`                                     | ON        | 层间 BF16 总线                                          |
 | `GGML_REEX_BF16_FMA`                                          | OFF       | BF16`__hfma2`（decode mmvf + 2D/3D SIMT GEMM）     |
 | `GGML_REEX_GDN_STEP_BF16`                                     | ON        | GDN state BF16；BF16×BF16 走 `reex_gdn_bf16_mm`（HFMA2） |
-| `GGML_REEX_BF16_MMVF`                                         | OFF       | decode mmvf 的 BF16`__hfma2`                          |
 | `GGML_REEX_LINEAR_ATTN_FIXED_SIM`                             | OFF       | Linear Attention 定点仿真：S/V/conv/QK INT8，Decode δ INT16；要求 BF16 scale |
 | `REEX_TURBOQUANT`                                             | OFF       | TurboQuant                                              |
 | `REEX_SAGE_A8W8`                                              | ON        | SageAttention A8W8                                      |
@@ -720,7 +718,6 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | `REEX_VISION_PERPLEXITY`                                      | OFF       | MTMD 多模态 VLPPL 评测工具                              |
 | `REEX_HW_CONVERT` / `REEX_GEMM_DATAGEN`                     | OFF       | 离线工具                                                |
 | `REEX_Q64_HW_DUMP`                                            | 关        | 编译期 MMVQ dump                                        |
-| `GGML_REEX_KV_EXPERIMENTAL`                                   | OFF       | 目前无源码引用                                          |
 
 运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`LLAMA_REEX_PAD_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype`、`--vision-quant-pad`。
 

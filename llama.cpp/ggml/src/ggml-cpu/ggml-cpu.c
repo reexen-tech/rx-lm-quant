@@ -22,7 +22,7 @@
 #if defined(GGML_USE_REEX_GEMM)
 #include "reex/reex_gemm_cpu.h"
 #endif
-#if defined(GGML_USE_REEX)
+#if defined(GGML_REEX_LUT)
 #include "reex/reex_lut.h"
 #endif
 #if defined(GGML_USE_REEX_Q64)
@@ -4156,7 +4156,7 @@ void ggml_cpu_init(void) {
         {
             const uint64_t t_start = ggml_time_us(); UNUSED(t_start);
 
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
             ggml_init_trigonometric_lut_REEX();
 #endif
 

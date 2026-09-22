@@ -1,4 +1,4 @@
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 
 #include "reex_lut.h"
 #include "reex_lut_core.h"
@@ -14,7 +14,7 @@
 #include <limits>
 
 #ifndef GGML_REEX_LUT_SFU
-#ifndef GGML_REEX_SIN_COS_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_SIN_COS
 static inline float sin_core_mixed_fp16(float u) {
     const ggml_reex_lut_table table = {
         ggml_reex_sin_fp32_compare_max, ggml_reex_sin_fp32_a,
@@ -47,11 +47,11 @@ static inline float sin_like_mixed_fp16(float x, double phase) {
     const float core = sin_core_mixed_fp16(u);
     return quadrant <= 1 ? core : -core;
 }
-#endif /* GGML_REEX_SIN_COS_NO_LUT */
+#endif /* GGML_REEX_LUT_NATIVE_SIN_COS */
 #endif /* GGML_REEX_LUT_SFU */
 
 float ggml_sin_lut_mixed_fp16_f32_REEX(float x) {
-#ifdef GGML_REEX_SIN_COS_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_SIN_COS
     return std::sin(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_sinf(x);
@@ -61,7 +61,7 @@ float ggml_sin_lut_mixed_fp16_f32_REEX(float x) {
 }
 
 float ggml_cos_lut_mixed_fp16_f32_REEX(float x) {
-#ifdef GGML_REEX_SIN_COS_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_SIN_COS
     return std::cos(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_cosf(x);
@@ -70,4 +70,4 @@ float ggml_cos_lut_mixed_fp16_f32_REEX(float x) {
 #endif
 }
 
-#endif /* GGML_USE_REEX */
+#endif /* GGML_REEX_LUT */

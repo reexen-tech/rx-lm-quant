@@ -17,7 +17,7 @@
 ## 官方等价与开关
 
 - 关闭全部 REEX 开关时，行为与目标官方 SHA 等价；内部行为必须受开关隔离。
-- 保持产品默认 ON：`GGML_USE_REEX_Q64`、`GGML_USE_REEX`、`GGML_REEX_LUT_SFU`、`GGML_REEX_BF16_PIPELINE`、`GGML_REEX_GDN_STEP_BF16`、`GGML_REEX_BF16_SCALE`、`REEX_SAGE_A8W8`。「官方等价」门禁必须显式关掉它们以及所有其他 REEX/TurboQuant 开关。普通默认构建 ≠ 官方构建。
+- 保持产品默认 ON：`GGML_USE_REEX_Q64`、`GGML_REEX_LUT`、`GGML_REEX_LUT_SFU`、`GGML_REEX_LUT_SFU_TANH`、`GGML_REEX_LUT_DIV_HIGH_PRECISION`、`GGML_REEX_BF16_PIPELINE`、`GGML_REEX_GDN_STEP_BF16`、`GGML_REEX_BF16_SCALE`、`REEX_SAGE_A8W8`。「官方等价」门禁必须显式关掉它们以及所有其他 REEX/TurboQuant 开关。普通默认构建 ≠ 官方构建。
 - REEX 开启时保留内部功能意图和既有质量门限；允许按新官方架构重写并重新建立数值基线，不强行保留旧实现或逐 bit 输出。
 - FATTN、MMQ、KV cache 等高风险区域以新版官方架构为底，REEX 抽成适配层和薄钩子；删除旧 WMMA/MMQ/KV 双轨。
 - 16/31/63 段 LUT 都是正式支持能力；同步时修订任何「production 只允许 16 段」的文档或编译限制。
@@ -48,7 +48,7 @@
 
 - 分层：构建、单测、官方等价、核心 REEX 必须过。所有 REEX runtime 相关的文档化/用户可调用功能、构建开关、输出协议、量化工作流必须有对应 E2E。与 REEX runtime 无关的纯研究工作流保留源码，不作为本次放行门禁。
 - 「需 E2E 的内部能力」按每个 REEX runtime 相关的文档化/用户可调用功能、构建开关和输出协议定义。内部 helper 由这些入口的调用链覆盖，不逐 helper 建门禁。
-- 全部已跟踪构建选项进端到端矩阵，包括 `GGML_REEX_KV_EXPERIMENTAL`、31/63 段 LUT、BF16 LUT/scale 和各 NO_LUT 组合；不能以「实验/非默认」跳过。
+- 全部已跟踪构建选项进端到端矩阵，包括 31/63 段 LUT、BF16 scale 和各 `GGML_REEX_LUT_NATIVE_*` 组合；不能以「实验/非默认」跳过。
 - 构建选项：每项 ON/OFF + pairwise，再补产品默认和高风险组合。不跑除互斥项外的完整笛卡尔积。
 - 每个构建选项至少在一个适用模型完成 E2E；产品默认及高风险组合覆盖全部三模型。
 - 代表模型固定：Qwen2.5-7B（普通 dense）、Qwen3.5-9B（hybrid dense）、Qwen3.5-35B-A3B（MoE）。

@@ -2,7 +2,7 @@
 
 // Fixed-point quadratic SFU LUT from Program/sfu (Oberman/Siu interpolator).
 // Enabled by GGML_REEX_LUT_SFU. Does not replace the existing REEX polynomial
-// LUT sources; those stay behind the default GGML_USE_REEX path.
+// LUT sources; those stay behind the default GGML_REEX_LUT path.
 
 #include <cstdint>
 #include <cstring>

@@ -153,43 +153,85 @@ option(GGML_CPU_REPACK       "ggml: use runtime weight conversion of Q4_0 to Q4_
 option(GGML_CPU_KLEIDIAI     "ggml: use KleidiAI optimized kernels if applicable" OFF)
 # === REEX BEGIN ===
 option(GGML_REEX_GEMM        "ggml: Reex GEMM backend (W4 x Q8/Q16/FLOAT, see GGML_REEX_GEMM_ACTIVATION)" OFF)
-option(GGML_USE_REEX         "ggml: Reex LUT for sin/cos/silu/rsqrt etc." ON)
-set(GGML_LUT_NUM_SEGMENTS_REEX "16" CACHE STRING "ggml: number of segments in the Reex LUT (16, 31, or 63)")
-set_property(CACHE GGML_LUT_NUM_SEGMENTS_REEX PROPERTY STRINGS "16" "31" "63")
-if (NOT GGML_LUT_NUM_SEGMENTS_REEX STREQUAL "16" AND
-    NOT GGML_LUT_NUM_SEGMENTS_REEX STREQUAL "31" AND
-    NOT GGML_LUT_NUM_SEGMENTS_REEX STREQUAL "63")
-    message(FATAL_ERROR "GGML_LUT_NUM_SEGMENTS_REEX must be 16, 31, or 63")
+
+# Reject removed names explicitly so stale build scripts cannot silently lose
+# the requested numerical contract.
+if (DEFINED GGML_USE_REEX)
+    message(FATAL_ERROR "GGML_USE_REEX was renamed to GGML_REEX_LUT")
 endif()
-if (GGML_USE_REEX)
-    add_compile_definitions(GGML_LUT_NUM_SEGMENTS_REEX=${GGML_LUT_NUM_SEGMENTS_REEX})
+if (DEFINED GGML_LUT_NUM_SEGMENTS_REEX)
+    message(FATAL_ERROR "GGML_LUT_NUM_SEGMENTS_REEX was renamed to GGML_REEX_LUT_SEGMENTS")
 endif()
-option(GGML_REEX_SIN_COS_NO_LUT "ggml: use native sin/cos while keeping other Reex LUT operators enabled" OFF)
-option(GGML_REEX_EXP_NO_LUT "ggml: use native exp while keeping other Reex LUT operators enabled" OFF)
-option(GGML_REEX_LOG_NO_LUT "ggml: use native log while keeping other Reex LUT operators enabled" OFF)
-option(GGML_REEX_RECIPROCAL_NO_LUT "ggml: use native reciprocal while keeping other Reex LUT operators enabled" OFF)
-option(GGML_REEX_RSQRT_NO_LUT "ggml: use native reciprocal sqrt while keeping other Reex LUT operators enabled" OFF)
-option(GGML_REEX_SQRT_NO_LUT "ggml: use native sqrt while keeping other Reex LUT operators enabled" OFF)
+foreach(REEX_OLD_LUT_OPTION IN ITEMS
+        GGML_REEX_SIN_COS_NO_LUT
+        GGML_REEX_EXP_NO_LUT
+        GGML_REEX_LOG_NO_LUT
+        GGML_REEX_RECIPROCAL_NO_LUT
+        GGML_REEX_RSQRT_NO_LUT
+        GGML_REEX_SQRT_NO_LUT)
+    if (DEFINED ${REEX_OLD_LUT_OPTION})
+        message(FATAL_ERROR "${REEX_OLD_LUT_OPTION} was replaced by GGML_REEX_LUT_NATIVE_*")
+    endif()
+endforeach()
+if (DEFINED GGML_REEX_DIV_HIGH_PRECISION)
+    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION was renamed to GGML_REEX_LUT_DIV_HIGH_PRECISION")
+endif()
+if (DEFINED GGML_USE_BF16_LUT)
+    message(FATAL_ERROR "GGML_USE_BF16_LUT was removed because it had no implementation")
+endif()
+
+option(GGML_REEX_LUT         "ggml: Reex LUT for sin/cos/silu/rsqrt etc." ON)
+set(GGML_REEX_LUT_SEGMENTS "16" CACHE STRING "ggml: number of segments in the Reex LUT (16, 31, or 63)")
+set_property(CACHE GGML_REEX_LUT_SEGMENTS PROPERTY STRINGS "16" "31" "63")
+if (NOT GGML_REEX_LUT_SEGMENTS STREQUAL "16" AND
+    NOT GGML_REEX_LUT_SEGMENTS STREQUAL "31" AND
+    NOT GGML_REEX_LUT_SEGMENTS STREQUAL "63")
+    message(FATAL_ERROR "GGML_REEX_LUT_SEGMENTS must be 16, 31, or 63")
+endif()
+option(GGML_REEX_LUT_NATIVE_SIN_COS "ggml: use native sin/cos while keeping other Reex LUT operators enabled" OFF)
+option(GGML_REEX_LUT_NATIVE_EXP "ggml: use native exp while keeping other Reex LUT operators enabled" OFF)
+option(GGML_REEX_LUT_NATIVE_LOG "ggml: use native log while keeping other Reex LUT operators enabled" OFF)
+option(GGML_REEX_LUT_NATIVE_RECIPROCAL "ggml: use native reciprocal while keeping other Reex LUT operators enabled" OFF)
+option(GGML_REEX_LUT_NATIVE_RSQRT "ggml: use native reciprocal sqrt while keeping other Reex LUT operators enabled" OFF)
+option(GGML_REEX_LUT_NATIVE_SQRT "ggml: use native sqrt while keeping other Reex LUT operators enabled" OFF)
 option(GGML_REEX_LUT_FP32_OUTPUT "ggml: keep Reex LUT primitive core output in FP32" OFF)
 option(GGML_REEX_LUT_QUADRATIC_FIT "ggml: use quadratic Reex LUT fitting" OFF)
-option(GGML_REEX_LUT_SFU "ggml: use Program/sfu fixed-point quadratic LUT (exp2/log2/rcp/sqrt/rsqrt/sin/cos) instead of the existing REEX polynomial LUT" ON)
-if (GGML_REEX_LUT_SFU AND NOT GGML_USE_REEX)
-    message(FATAL_ERROR "GGML_REEX_LUT_SFU requires GGML_USE_REEX=ON")
+option(GGML_REEX_LUT_SFU "ggml: use Program/sfu fixed-point quadratic LUT (exp2/log2/rcp/sqrt/rsqrt/sin/cos) instead of the existing REEX polynomial LUT" ${GGML_REEX_LUT})
+if (GGML_REEX_LUT_SFU AND NOT GGML_REEX_LUT)
+    message(FATAL_ERROR "GGML_REEX_LUT_SFU requires GGML_REEX_LUT=ON")
 endif()
-option(GGML_REEX_LUT_SFU_TANH "ggml: DSP SFU dedicated tanh LUT for tanh/sigmoid/silu (near[0,0.5)+far[0.5,8)); requires GGML_REEX_LUT_SFU" OFF)
+option(GGML_REEX_LUT_SFU_TANH "ggml: DSP SFU dedicated tanh LUT for tanh/sigmoid/silu (near[0,0.5)+far[0.5,8)); requires GGML_REEX_LUT_SFU" ${GGML_REEX_LUT_SFU})
 if (GGML_REEX_LUT_SFU_TANH AND NOT GGML_REEX_LUT_SFU)
     message(FATAL_ERROR "GGML_REEX_LUT_SFU_TANH requires GGML_REEX_LUT_SFU=ON")
 endif()
 # === REEX BEGIN: 配置 DSP SFU 高精度除法 ===
-option(GGML_REEX_DIV_HIGH_PRECISION "ggml: correctly-rounded FP32 division from DSP SFU reciprocal + NR1 + exact neighbor select" OFF)
-if (GGML_REEX_DIV_HIGH_PRECISION AND NOT GGML_USE_REEX)
-    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION requires GGML_USE_REEX=ON")
+option(GGML_REEX_LUT_DIV_HIGH_PRECISION "ggml: correctly-rounded FP32 division from DSP SFU reciprocal + NR1 + exact neighbor select" ${GGML_REEX_LUT_SFU})
+if (GGML_REEX_LUT_DIV_HIGH_PRECISION AND NOT GGML_REEX_LUT)
+    message(FATAL_ERROR "GGML_REEX_LUT_DIV_HIGH_PRECISION requires GGML_REEX_LUT=ON")
 endif()
-if (GGML_REEX_DIV_HIGH_PRECISION AND NOT GGML_REEX_LUT_SFU)
-    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION requires GGML_REEX_LUT_SFU=ON")
+if (GGML_REEX_LUT_DIV_HIGH_PRECISION AND NOT GGML_REEX_LUT_SFU)
+    message(FATAL_ERROR "GGML_REEX_LUT_DIV_HIGH_PRECISION requires GGML_REEX_LUT_SFU=ON")
 endif()
-if (GGML_REEX_DIV_HIGH_PRECISION AND GGML_REEX_RECIPROCAL_NO_LUT)
-    message(FATAL_ERROR "GGML_REEX_DIV_HIGH_PRECISION is incompatible with GGML_REEX_RECIPROCAL_NO_LUT")
+if (GGML_REEX_LUT_DIV_HIGH_PRECISION AND GGML_REEX_LUT_NATIVE_RECIPROCAL)
+    message(FATAL_ERROR "GGML_REEX_LUT_DIV_HIGH_PRECISION is incompatible with GGML_REEX_LUT_NATIVE_RECIPROCAL")
+endif()
+foreach(REEX_LUT_NATIVE_OPTION IN ITEMS
+        GGML_REEX_LUT_NATIVE_SIN_COS
+        GGML_REEX_LUT_NATIVE_EXP
+        GGML_REEX_LUT_NATIVE_LOG
+        GGML_REEX_LUT_NATIVE_RECIPROCAL
+        GGML_REEX_LUT_NATIVE_RSQRT
+        GGML_REEX_LUT_NATIVE_SQRT)
+    if (${REEX_LUT_NATIVE_OPTION} AND NOT GGML_REEX_LUT)
+        message(FATAL_ERROR "${REEX_LUT_NATIVE_OPTION} requires GGML_REEX_LUT=ON")
+    endif()
+endforeach()
+if (GGML_REEX_LUT_SFU AND (GGML_REEX_LUT_FP32_OUTPUT OR GGML_REEX_LUT_QUADRATIC_FIT))
+    message(FATAL_ERROR
+        "GGML_REEX_LUT_FP32_OUTPUT and GGML_REEX_LUT_QUADRATIC_FIT are polynomial-LUT-only options")
+endif()
+if (GGML_REEX_LUT AND NOT GGML_REEX_LUT_SFU)
+    add_compile_definitions(GGML_REEX_LUT_SEGMENTS=${GGML_REEX_LUT_SEGMENTS})
 endif()
 # === REEX END ===
 option(GGML_USE_REEX_Q64     "ggml: Reex block=64 quantization types" ON)
@@ -205,8 +247,6 @@ if (GGML_REEX_LINEAR_ATTN_FIXED_SIM AND NOT GGML_CUDA)
 endif()
 option(GGML_REEX_BF16_PIPELINE    "ggml: Reex BF16 per-step activation truncate (F32->BF16->F32 after each compute)" ON)
 option(GGML_REEX_BF16_FMA         "ggml: CUDA BF16 weights use BF16 FMA (__hfma2) instead of FP32 acc (decode mmvf + 2D/3D prefill GEMM; Ampere+)" OFF)
-option(GGML_REEX_KV_EXPERIMENTAL  "ggml: Reex KV cache experimental features (smooth scaling, per-layer type override)" OFF)
-option(GGML_USE_BF16_LUT     "ggml: use BF16 Reex LUT tables" OFF)
 set(GGML_REEX_GEMM_ACTIVATION "Q16" CACHE STRING "Reex GEMM activation: Q8, Q16, or FLOAT")
 set_property(CACHE GGML_REEX_GEMM_ACTIVATION PROPERTY STRINGS "Q8" "Q16" "FLOAT")
 option(GGML_REEX_GDN_STEP_BF16    "ggml: Reex GDN BF16 canonical state + BF16xBF16 SIMT GEMM (HFMA2, F32 dst)" ON)

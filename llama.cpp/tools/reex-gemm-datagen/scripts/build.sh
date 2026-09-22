@@ -21,7 +21,7 @@ if [[ ! -d "$BUILD_DIR" ]]; then
     echo "==> configuring $BUILD_DIR (CUDA arch $CUDA_ARCH)"
     cmake -S . -B "$BUILD_DIR" \
         -DCMAKE_BUILD_TYPE=Release \
-        -DGGML_CUDA=ON -DGGML_USE_REEX_Q64=ON -DGGML_USE_REEX=ON \
+        -DGGML_CUDA=ON -DGGML_USE_REEX_Q64=ON -DGGML_REEX_LUT=ON \
         -DREEX_GEMM_DATAGEN=ON -DREEX_GEMM_DATAGEN_CUDA_ARCH="$CUDA_ARCH"
 fi
 

@@ -9,8 +9,8 @@ add_executable(test-reex-gdn-norm src/test-reex-gdn-norm.cpp)
 target_link_libraries(test-reex-gdn-norm PRIVATE ggml)
 target_include_directories(test-reex-gdn-norm PRIVATE
   ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
-if (GGML_USE_REEX)
-  target_compile_definitions(test-reex-gdn-norm PRIVATE GGML_USE_REEX)
+if (GGML_REEX_LUT)
+  target_compile_definitions(test-reex-gdn-norm PRIVATE GGML_REEX_LUT)
 endif()
 add_test(NAME test-reex-gdn-norm COMMAND test-reex-gdn-norm CPU)
 # CUDA is explicitly requested by the sync validation on a GPU-equipped host:
@@ -19,12 +19,12 @@ add_test(NAME test-reex-gdn-norm COMMAND test-reex-gdn-norm CPU)
 llama_build_and_test(src/test-reex-custom-switch.cpp)
 llama_build_and_test(src/test-reex-fattn-policy.cpp)
 
-if (GGML_USE_REEX)
+if (GGML_REEX_LUT)
   add_executable(test-reex-lut src/test-reex-lut.cpp)
   target_link_libraries(test-reex-lut PRIVATE ggml)
   target_compile_definitions(test-reex-lut PRIVATE
-    GGML_USE_REEX
-    GGML_LUT_NUM_SEGMENTS_REEX=${GGML_LUT_NUM_SEGMENTS_REEX})
+    GGML_REEX_LUT
+    GGML_REEX_LUT_SEGMENTS=${GGML_REEX_LUT_SEGMENTS})
   target_include_directories(test-reex-lut PRIVATE
     ${PROJECT_SOURCE_DIR}/ggml/src
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu
@@ -47,7 +47,7 @@ if (GGML_USE_REEX)
   # 该程序只输出聚合精度指标，因此不注册为 CTest pass/fail 门禁。
   add_executable(test-reex-div-precision src/test-reex-div-precision.cpp)
   target_link_libraries(test-reex-div-precision PRIVATE ggml)
-  target_compile_definitions(test-reex-div-precision PRIVATE GGML_USE_REEX)
+  target_compile_definitions(test-reex-div-precision PRIVATE GGML_REEX_LUT)
   target_include_directories(test-reex-div-precision PRIVATE
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu
     ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cuda/reex)
@@ -61,6 +61,9 @@ if (GGML_USE_REEX_Q64)
   # Internal model-level diagnostics used by the Q4_0_64/Q8_0_64 release gate.
   llama_build(src/eval_single_token.cpp)
   llama_build(src/dump_moe_prefill.cpp)
+  if (GGML_REEX_GEMM)
+    target_compile_definitions(eval_single_token PRIVATE GGML_REEX_GEMM)
+  endif()
 
   llama_build_and_test(src/test-reex-q64-strict-dispatch.cpp)
   target_compile_definitions(test-reex-q64-strict-dispatch PRIVATE

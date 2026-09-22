@@ -1,7 +1,7 @@
 #include "vec.h"
 
 // === REEX BEGIN: 为 CPU 向量算子引入 REEX 数学接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_div.h"
 #include "reex/reex_lut_direct.h"
 #include "reex/reex_lut_normalized.h"
@@ -387,7 +387,7 @@ void ggml_vec_dot_f16(int n, float * GGML_RESTRICT s, size_t bs, ggml_fp16_t * G
 
 void ggml_vec_silu_f32(const int n, float * y, const float * x) {
     int i = 0;
-#ifndef GGML_USE_REEX
+#ifndef GGML_REEX_LUT
 #if defined(__AVX512F__) && defined(__AVX512DQ__)
     for (; i + 15 < n; i += 16) {
         _mm512_storeu_ps(y + i, ggml_v_silu(_mm512_loadu_ps(x + i)));
@@ -418,7 +418,7 @@ void ggml_vec_silu_f32(const int n, float * y, const float * x) {
         __riscv_vse32_v_f32m2(&y[i], vy, vl);
     }
 #endif
-#endif // GGML_USE_REEX
+#endif // GGML_REEX_LUT
     for (; i < n; ++i) {
         y[i] = ggml_silu_f32(x[i]);
     }
@@ -426,7 +426,7 @@ void ggml_vec_silu_f32(const int n, float * y, const float * x) {
 
 void ggml_vec_swiglu_f32(const int n, float * y, const float * x, const float * g) {
     int i = 0;
-#ifndef GGML_USE_REEX
+#ifndef GGML_REEX_LUT
 #if defined(__AVX512F__) && defined(__AVX512DQ__)
     for (; i + 15 < n; i += 16) {
         _mm512_storeu_ps(y + i, _mm512_mul_ps(ggml_v_silu(_mm512_loadu_ps(x + i)), _mm512_loadu_ps(g + i)));
@@ -458,7 +458,7 @@ void ggml_vec_swiglu_f32(const int n, float * y, const float * x, const float * 
         __riscv_vse32_v_f32m2(&y[i], vy, vl);
     }
 #endif
-#endif // GGML_USE_REEX
+#endif // GGML_REEX_LUT
     for (; i < n; ++i) {
         y[i] = ggml_silu_f32(x[i]) * g[i];
     }
@@ -538,7 +538,7 @@ ggml_float ggml_vec_cvar_f32(const int n, float * y, const float * x, const floa
         sum += (ggml_float)val;
     }
 // === REEX BEGIN: 变异系数的均值计算走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_div_lut_f32_REEX((float) sum, (float) n);
 #else
     return sum/n;
@@ -547,7 +547,7 @@ ggml_float ggml_vec_cvar_f32(const int n, float * y, const float * x, const floa
 }
 
 static inline float ggml_soft_max_expf(float v) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_exp_lut_mixed_fp16_f32_REEX(v);
 #else
     return expf(v);
@@ -557,7 +557,7 @@ static inline float ggml_soft_max_expf(float v) {
 ggml_float ggml_vec_soft_max_f32(const int n, float * y, const float * x, float max) {
     int i = 0;
     ggml_float sum = 0;
-#if defined(GGML_USE_REEX)
+#if defined(GGML_REEX_LUT)
     for (; i < n; ++i) {
         float val = ggml_soft_max_expf(x[i] - max);
         y[i] = val;
@@ -642,7 +642,7 @@ ggml_float ggml_vec_log_soft_max_f32(const int n, float * y, const float * x, fl
         y[i] = val;
         sum += (ggml_float)ggml_soft_max_expf(val);
     }
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return sum = (ggml_float)ggml_log_lut_mixed_fp16_f32_REEX((float)sum);
 #else
     return sum = (ggml_float)logf(sum);

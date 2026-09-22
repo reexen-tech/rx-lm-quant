@@ -1,7 +1,7 @@
 #include "common.cuh"
 #include "fwht.cuh"
 // === REEX BEGIN: include optional REEX helpers for FWHT ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -11,7 +11,7 @@ __launch_bounds__(4*ggml_cuda_get_physical_warp_size(), 1)
 __global__ void fwht_cuda(const float * src, float * dst, const int64_t n_rows, const float scale_arg) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
 // === REEX BEGIN: include optional REEX helpers for FWHT ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float scale = ggml_cuda_rsqrt_lut_mixed_fp16_reex((float) N);
     GGML_UNUSED(scale_arg);
 #else

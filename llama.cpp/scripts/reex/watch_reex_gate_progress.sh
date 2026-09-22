@@ -155,7 +155,7 @@ for line in lines[:20]:
 
 step_lines = []
 interesting = [
-    "Tier 0", "Tier 1", "Project build matrix", "REEX LUT", "REEX GEMM CPU", "FP16 pipeline",
+    "Tier 0", "Tier 1", "Project build matrix", "REEX LUT", "REEX GEMM CPU",
     "Wikitext", "CUDA A/B", "GEMM Q8", "single-block", "full-layer",
     "[失败]", "[跳过]", "[通过]", "[恢复]",
     "=== 汇总 ===", "=== REEX ", "REEX_GATE_PROFILE=", "PROJECT_VARIANTS=",

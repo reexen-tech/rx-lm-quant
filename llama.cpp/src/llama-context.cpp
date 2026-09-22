@@ -242,7 +242,7 @@ llama_context::llama_context(
     cparams.flash_attn = params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
     cparams.auto_fa    = params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO;
 
-#if defined(GGML_REEX_BF16_PIPELINE) || defined(GGML_USE_REEX) || defined(GGML_REEX_GDN_STEP_BF16) || defined(GGML_REEX_LINEAR_ATTN_FIXED_SIM)
+#if defined(GGML_REEX_BF16_PIPELINE) || defined(GGML_REEX_LUT) || defined(GGML_REEX_GDN_STEP_BF16) || defined(GGML_REEX_LINEAR_ATTN_FIXED_SIM)
     // Prefill uses graph chunking (CS=64); decode uses graph AR.
     // Leave auto_fgdn off so CUDA does not re-enable fused GDN.
     cparams.fused_gdn_ar = false;

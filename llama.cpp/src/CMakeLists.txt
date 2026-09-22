@@ -76,8 +76,8 @@ if (BUILD_SHARED_LIBS)
     target_compile_definitions(llama PUBLIC  LLAMA_SHARED)
 endif()
 
-if (GGML_USE_REEX)
-    target_compile_definitions(llama PRIVATE GGML_USE_REEX)
+if (GGML_REEX_LUT)
+    target_compile_definitions(llama PRIVATE GGML_REEX_LUT)
 endif()
 if (GGML_USE_REEX_Q64)
     target_compile_definitions(llama PRIVATE GGML_USE_REEX_Q64)
@@ -91,10 +91,6 @@ endif()
 if (GGML_REEX_LINEAR_ATTN_FIXED_SIM)
     target_compile_definitions(llama PRIVATE GGML_REEX_LINEAR_ATTN_FIXED_SIM)
 endif()
-if (GGML_REEX_KV_EXPERIMENTAL)
-    target_compile_definitions(llama PRIVATE GGML_REEX_KV_EXPERIMENTAL)
-endif()
-
 if (REEX_SAGE_A8W8)
     # === REEX_SAGE BEGIN ===
     target_sources(llama PRIVATE

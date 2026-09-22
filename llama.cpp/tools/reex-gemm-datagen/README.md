@@ -16,7 +16,7 @@
 
 ```bash
 cmake -S . -B build_cuda_q64 -DCMAKE_BUILD_TYPE=Release \
-  -DGGML_CUDA=ON -DGGML_USE_REEX_Q64=ON -DGGML_USE_REEX=ON \
+  -DGGML_CUDA=ON -DGGML_USE_REEX_Q64=ON -DGGML_REEX_LUT=ON \
   -DREEX_GEMM_DATAGEN=ON -DREEX_GEMM_DATAGEN_CUDA_ARCH=120
 cmake --build build_cuda_q64 -j --target reex-gemm-datagen
 # 产物：build_cuda_q64/bin/reex-gemm-datagen

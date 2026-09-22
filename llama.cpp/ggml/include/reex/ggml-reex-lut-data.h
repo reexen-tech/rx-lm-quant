@@ -2,12 +2,12 @@
 #ifndef GGML_REEX_LUT_DATA_H
 #define GGML_REEX_LUT_DATA_H
 
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #ifdef GGML_REEX_LUT_QUADRATIC_FIT
 #include "ggml-reex-lut-data-quadratic.h"
 #else
 #include "ggml-reex-lut-data-linear.h"
 #endif
-#endif /* GGML_USE_REEX */
+#endif /* GGML_REEX_LUT */
 
 #endif /* GGML_REEX_LUT_DATA_H */

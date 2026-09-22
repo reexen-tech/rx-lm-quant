@@ -1,4 +1,4 @@
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 
 #include "reex_lut_normalized.h"
 #include "reex_lut_core.h"
@@ -39,7 +39,7 @@ static inline int floor_divide_by_two(int value) {
 }
 
 float ggml_sqrt_lut_mixed_fp16_f32_REEX(float x) {
-#ifdef GGML_REEX_SQRT_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_SQRT
     return std::sqrt(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_sqrtf(x);
@@ -67,7 +67,7 @@ float ggml_sqrt_lut_mixed_fp16_f32_REEX(float x) {
 }
 
 float ggml_log_lut_mixed_fp16_f32_REEX(float x) {
-#ifdef GGML_REEX_LOG_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_LOG
     return std::log(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_logf(x);
@@ -96,7 +96,7 @@ float ggml_log_lut_mixed_fp16_f32_REEX(float x) {
 }
 
 float ggml_reciprocal_lut_mixed_fp16_f32_REEX(float x) {
-#ifdef GGML_REEX_RECIPROCAL_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_RECIPROCAL
     return 1.0f / x;
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_rcpf(x);
@@ -126,7 +126,7 @@ float ggml_reciprocal_lut_mixed_fp16_f32_REEX(float x) {
 }
 
 float ggml_rsqrt_lut_mixed_fp16_f32_REEX(float x) {
-#ifdef GGML_REEX_RSQRT_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_RSQRT
     return 1.0f / std::sqrt(x);
 #elif defined(GGML_REEX_LUT_SFU)
     return ggml_reex_sfu_rsqrtf(x);
@@ -171,4 +171,4 @@ float ggml_sqr_mixed_fp16_f32_REEX(float x) {
     return round_fp16(x * x);
 }
 
-#endif /* GGML_USE_REEX */
+#endif /* GGML_REEX_LUT */

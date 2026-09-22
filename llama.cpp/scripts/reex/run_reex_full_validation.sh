@@ -146,7 +146,7 @@ tier0_upstream_cpu() {
   prepare_build_dir "$bdir"
   local -a cmake_args=(
     -DCMAKE_BUILD_TYPE=Release
-    -DGGML_USE_REEX=OFF
+    -DGGML_REEX_LUT=OFF
     -DGGML_REEX_GEMM=OFF
   )
   if [[ -n "$VERIFY_CMAKE_GENERATOR" ]]; then
@@ -179,7 +179,7 @@ tier0_upstream_cuda() {
   local -a cmake_args=(
     -DCMAKE_BUILD_TYPE=Release
     -DGGML_CUDA=ON
-    -DGGML_USE_REEX=OFF
+    -DGGML_REEX_LUT=OFF
     -DGGML_REEX_GEMM=OFF
   )
   if [[ -n "$VERIFY_CMAKE_GENERATOR" ]]; then
@@ -248,6 +248,4 @@ fi
 
 echo ""
 echo "=== 全部完成：Tier0（上游）+ Tier1（自研矩阵）已通过 ==="
-echo "  若修改 FP16/KV/算子，请再跑 Tier2:"
-echo "    ./tests/reex/scripts/run_fp16_pipeline_precision_test.sh build_fp16 [model.gguf] [wiki.txt]"
 exit 0

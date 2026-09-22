@@ -1,6 +1,6 @@
 #include "softcap.cuh"
 // === REEX BEGIN: include optional REEX helpers for softcap ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #endif
 // === REEX END ===
@@ -15,7 +15,7 @@ static __global__ void softcap_f32(const float * x, float * dst, const float sca
 
     ggml_cuda_pdl_sync();
 // === REEX BEGIN: include optional REEX helpers for softcap ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     dst[i] = ggml_cuda_tanh_lut_mixed_fp16_reex(scale * x[i]) * softcap;
 #else
     dst[i] = tanhf(scale * x[i]) * softcap;

@@ -1,6 +1,6 @@
 #pragma once
 
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 
 #include "ggml-impl.h"
 
@@ -22,8 +22,8 @@ static inline float ggml_reex_lut_core_output(float value) {
 }
 
 static inline float ggml_reex_lut_core_eval(float x, const ggml_reex_lut_table & table) {
-    for (int i = 0; i < GGML_LUT_NUM_SEGMENTS_REEX; ++i) {
-        if (x <= table.compare_max[i] || i == GGML_LUT_NUM_SEGMENTS_REEX - 1) {
+    for (int i = 0; i < GGML_REEX_LUT_SEGMENTS; ++i) {
+        if (x <= table.compare_max[i] || i == GGML_REEX_LUT_SEGMENTS - 1) {
 #ifdef GGML_REEX_LUT_QUADRATIC_FIT
             // Preserve the Python reference order: x*x, a*x2, b*x, ax2+bx, +c.
             volatile float x2 = x * x;
@@ -41,4 +41,4 @@ static inline float ggml_reex_lut_core_eval(float x, const ggml_reex_lut_table &
     return std::numeric_limits<float>::quiet_NaN();
 }
 
-#endif /* GGML_USE_REEX */
+#endif /* GGML_REEX_LUT */

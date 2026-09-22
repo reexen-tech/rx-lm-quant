@@ -33,6 +33,33 @@ Dockerfile
 环境构建会下载精确 wheel，验证包名、版本、Python/platform tag 和 SHA-256，
 然后离线安装。产品构建只安装项目产物，不访问 Python package index。
 
+## Native 编译合同
+
+`scripts/package_native.sh` 不依赖 llama.cpp 的 CMake 默认值，而是显式固定产品
+宏。发布构建开启：
+
+| 开关 | 值 | 用途 |
+| --- | --- | --- |
+| `GGML_USE_REEX_Q64` | `ON` | block-64 权重量化 |
+| `GGML_REEX_BF16_SCALE` | `ON` | Q64 权重和 CUDA activation scale 使用 BF16 |
+| `GGML_REEX_LUT` | `ON` | REEX LUT 路径 |
+| `GGML_REEX_LUT_SFU` | `ON` | 硬件 SFU 定点 LUT |
+| `GGML_REEX_LUT_SFU_TANH` | `ON` | 硬件 SFU 专用 tanh/sigmoid/silu LUT |
+| `GGML_REEX_LUT_DIV_HIGH_PRECISION` | `ON` | 硬件 SFU 高精度除法 |
+| `GGML_REEX_BF16_PIPELINE` | `ON` | 层间 BF16 总线模拟 |
+| `GGML_REEX_GDN_STEP_BF16` | `ON` | GDN BF16 state/GEMM |
+| `REEX_SAGE_A8W8` | `ON` | 编译文本 SageAttention；运行时仍默认关闭 |
+| `REEX_HW_CONVERT` | `ON` | 构建离线硬件权重转换工具 |
+
+以下实验能力显式关闭：单算子 native LUT fallback、REEX GEMM、BF16 FMA、
+Linear Attention fixed sim、KV experimental、GDN state quant、TurboQuant、
+视觉 Sage、视觉 PPL 和 GEMM datagen。多项式 LUT 专属的段数、FP32 输出和
+quadratic fit 不属于 SFU 产品配置。
+
+`REEX_Q64_HW_DUMP` 目前只是源码编译定义，没有注册为 CMake option；产品构建不
+定义它。`GGML_REEX_BF16_MMVF` 是历史名称，当前对应开关为
+`GGML_REEX_BF16_FMA`。
+
 ## 环境镜像
 
 ```bash

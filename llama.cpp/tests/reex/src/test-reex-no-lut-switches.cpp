@@ -18,10 +18,10 @@
 #include <stdexcept>
 #include <vector>
 
-#if !defined(GGML_REEX_EXP_NO_LUT) && !defined(GGML_REEX_LOG_NO_LUT) && \
-    !defined(GGML_REEX_RECIPROCAL_NO_LUT) && !defined(GGML_REEX_RSQRT_NO_LUT) && \
-    !defined(GGML_REEX_SQRT_NO_LUT)
-#error "test-reex-no-lut-switches requires at least one NO_LUT switch"
+#if !defined(GGML_REEX_LUT_NATIVE_EXP) && !defined(GGML_REEX_LUT_NATIVE_LOG) && \
+    !defined(GGML_REEX_LUT_NATIVE_RECIPROCAL) && !defined(GGML_REEX_LUT_NATIVE_RSQRT) && \
+    !defined(GGML_REEX_LUT_NATIVE_SQRT)
+#error "test-reex-no-lut-switches requires at least one GGML_REEX_LUT_NATIVE_* switch"
 #endif
 
 enum class test_op {
@@ -45,19 +45,19 @@ static const char * op_name(test_op op) {
 
 static std::vector<test_op> active_ops() {
     std::vector<test_op> result;
-#ifdef GGML_REEX_EXP_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_EXP
     result.push_back(test_op::exp);
 #endif
-#ifdef GGML_REEX_LOG_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_LOG
     result.push_back(test_op::log);
 #endif
-#ifdef GGML_REEX_RECIPROCAL_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_RECIPROCAL
     result.push_back(test_op::reciprocal);
 #endif
-#ifdef GGML_REEX_RSQRT_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_RSQRT
     result.push_back(test_op::rsqrt);
 #endif
-#ifdef GGML_REEX_SQRT_NO_LUT
+#ifdef GGML_REEX_LUT_NATIVE_SQRT
     result.push_back(test_op::sqrt);
 #endif
     return result;

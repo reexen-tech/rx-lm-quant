@@ -1,12 +1,12 @@
 // === REEX BEGIN: own the single device-side LUT table definitions in this TU ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #define GGML_CUDA_REEX_LUT_DEFINE
 #ifdef GGML_REEX_LUT_SFU
 #define GGML_REEX_SFU_LUT_DEFINE
 #endif
 #endif
 #include "unary.cuh"
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #undef GGML_CUDA_REEX_LUT_DEFINE
 #ifdef GGML_REEX_LUT_SFU
 #undef GGML_REEX_SFU_LUT_DEFINE
@@ -22,13 +22,13 @@
 
 #define GGML_CUDA_REEX_COPY_TABLE(OP)                                                         \
     CUDA_CHECK(cudaMemcpyToSymbol(ggml_cuda_##OP##_fp32_compare_max,                           \
-        ggml_reex_##OP##_fp32_compare_max, sizeof(float)*GGML_LUT_NUM_SEGMENTS_REEX));         \
+        ggml_reex_##OP##_fp32_compare_max, sizeof(float)*GGML_REEX_LUT_SEGMENTS));         \
     CUDA_CHECK(cudaMemcpyToSymbol(ggml_cuda_##OP##_fp32_a, ggml_reex_##OP##_fp32_a,            \
-        sizeof(float)*GGML_LUT_NUM_SEGMENTS_REEX));                                             \
+        sizeof(float)*GGML_REEX_LUT_SEGMENTS));                                             \
     CUDA_CHECK(cudaMemcpyToSymbol(ggml_cuda_##OP##_fp32_b, ggml_reex_##OP##_fp32_b,            \
-        sizeof(float)*GGML_LUT_NUM_SEGMENTS_REEX));                                             \
+        sizeof(float)*GGML_REEX_LUT_SEGMENTS));                                             \
     CUDA_CHECK(cudaMemcpyToSymbol(ggml_cuda_##OP##_fp32_c, ggml_reex_##OP##_fp32_c,            \
-        sizeof(float)*GGML_LUT_NUM_SEGMENTS_REEX))
+        sizeof(float)*GGML_REEX_LUT_SEGMENTS))
 #endif
 
 void ggml_cuda_init_trigonometric_lut_REEX(int device_id) {
@@ -49,22 +49,22 @@ void ggml_cuda_init_trigonometric_lut_REEX(int device_id) {
 #endif
 #endif
 #ifndef GGML_REEX_LUT_SFU
-#ifndef GGML_REEX_SIN_COS_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_SIN_COS
     GGML_CUDA_REEX_COPY_TABLE(sin);
 #endif
-#ifndef GGML_REEX_EXP_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_EXP
     GGML_CUDA_REEX_COPY_TABLE(exponential);
 #endif
-#ifndef GGML_REEX_RSQRT_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_RSQRT
     GGML_CUDA_REEX_COPY_TABLE(rsqrt);
 #endif
-#ifndef GGML_REEX_SQRT_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_SQRT
     GGML_CUDA_REEX_COPY_TABLE(sqrt);
 #endif
-#ifndef GGML_REEX_LOG_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_LOG
     GGML_CUDA_REEX_COPY_TABLE(log);
 #endif
-#ifndef GGML_REEX_RECIPROCAL_NO_LUT
+#ifndef GGML_REEX_LUT_NATIVE_RECIPROCAL
     GGML_CUDA_REEX_COPY_TABLE(reciprocal);
 #endif
 #endif /* GGML_REEX_LUT_SFU */
@@ -108,7 +108,7 @@ static __device__ __forceinline__ float op_gelu_quick(float x) {
     const float GELU_QUICK_COEF = -1.702f;
 
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return x * ggml_cuda_sigmoid_lut_mixed_fp16_reex(-GELU_QUICK_COEF * x);
 #else
     return x * (1.0f / (1.0f + expf(GELU_QUICK_COEF * x)));
@@ -122,7 +122,7 @@ static __device__ __forceinline__ float op_silu(float x) {
 
 static __device__ __forceinline__ float op_tanh(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_tanh_lut_mixed_fp16_reex(x);
 #else
     return tanhf(x);
@@ -136,7 +136,7 @@ static __device__ __forceinline__ float op_relu(float x) {
 
 static __device__ __forceinline__ float op_sigmoid(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_sigmoid_lut_mixed_fp16_reex(x);
 #else
     return 1.0f / (1.0f + expf(-x));
@@ -154,7 +154,7 @@ static __device__ __forceinline__ float op_hardswish(float x) {
 
 static __device__ __forceinline__ float op_exp(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_exp_lut_mixed_fp16_reex(x);
 #else
     return expf(x);
@@ -173,7 +173,7 @@ static __device__ __forceinline__ float op_relu_sqr(float x) {
 
 static __device__ __forceinline__ float op_sqrt(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_sqrt_lut_mixed_fp16_reex(x);
 #else
     return sqrtf(x);
@@ -183,7 +183,7 @@ static __device__ __forceinline__ float op_sqrt(float x) {
 
 static __device__ __forceinline__ float op_sin(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_sin_lut_mixed_fp16_reex(x);
 #else
     return sinf(x);
@@ -193,7 +193,7 @@ static __device__ __forceinline__ float op_sin(float x) {
 
 static __device__ __forceinline__ float op_cos(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_cos_lut_mixed_fp16_reex(x);
 #else
     return cosf(x);
@@ -203,7 +203,7 @@ static __device__ __forceinline__ float op_cos(float x) {
 
 static __device__ __forceinline__ float op_log(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_log_lut_mixed_fp16_reex(x);
 #else
     return logf(x);
@@ -213,7 +213,7 @@ static __device__ __forceinline__ float op_log(float x) {
 
 static __device__ __forceinline__ float op_expm1(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cuda_exp_lut_mixed_fp16_reex(x) - 1.0f;
 #else
     return expm1f(x);
@@ -223,7 +223,7 @@ static __device__ __forceinline__ float op_expm1(float x) {
 
 static __device__ __forceinline__ float op_softplus(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return x > 20.0f ? x : ggml_cuda_log_lut_mixed_fp16_reex(1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(x));
 #else
     return (x > 20.0f) ? x : logf(1.0f + expf(x));
@@ -233,7 +233,7 @@ static __device__ __forceinline__ float op_softplus(float x) {
 
 static __device__ __forceinline__ float op_elu(float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return (x > 0.f) ? x : ggml_cuda_exp_lut_mixed_fp16_reex(x) - 1.0f;
 #else
     return (x > 0.f) ? x : expm1f(x);
@@ -695,7 +695,7 @@ static __global__ void xielu_kernel(const T * x, T * dst, const int k, float alp
     const float y_pos = alpha_p * xi * xi + beta * xi;
     const float min_v_eps = fminf(xi, eps);
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float y_neg = (ggml_cuda_exp_lut_mixed_fp16_reex(min_v_eps) - 1.0f - xi) * alpha_n + beta * xi;
 #else
     const float y_neg = (expm1f(min_v_eps) - xi) * alpha_n + beta * xi;
@@ -742,7 +742,7 @@ void ggml_cuda_op_xielu(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
 static __device__ __forceinline__ float op_silu_back(float grad, float x) {
 // === REEX BEGIN: select REEX math in unary operations ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     const float s = ggml_cuda_sigmoid_lut_mixed_fp16_reex(x);
 #else
     const float s = 1.0f / (1.0f + expf(-x));

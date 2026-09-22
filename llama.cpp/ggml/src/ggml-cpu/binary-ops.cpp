@@ -1,7 +1,7 @@
 #include "binary-ops.h"
 
 // === REEX BEGIN: 引入 CPU 统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_div.h"
 #endif
 // === REEX END ===
@@ -26,7 +26,7 @@ static inline float op_mul(float a, float b) {
 
 static inline float op_div(float a, float b) {
 // === REEX BEGIN: 图级 binary DIV 统一走所选 REEX 除法实现 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_div_lut_f32_REEX(a, b);
 #else
     return a / b;
@@ -84,7 +84,7 @@ static void apply_binary_op(const ggml_compute_params * params, ggml_tensor * ds
         } else if (op == op_mul) {
             vDSP_op = vDSP_vmul;
         }
-#ifndef GGML_USE_REEX
+#ifndef GGML_REEX_LUT
         else if (op == op_div) {
             vDSP_op = vDSP_vdiv;
         }

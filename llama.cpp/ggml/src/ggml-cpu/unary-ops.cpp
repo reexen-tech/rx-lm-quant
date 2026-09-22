@@ -1,5 +1,5 @@
 #include "unary-ops.h"
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.h"
 #include "reex/reex_lut_direct.h"
 #include "reex/reex_lut_normalized.h"
@@ -22,7 +22,7 @@ static inline float op_step(float x) {
 }
 
 static inline float op_tanh(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_tanh_lut_mixed_fp16_f32_REEX(x);
 #else
     return tanhf(x);
@@ -30,7 +30,7 @@ static inline float op_tanh(float x) {
 }
 
 static inline float op_elu(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return (x > 0.f) ? x : ggml_exp_lut_mixed_fp16_f32_REEX(x) - 1.0f;
 #else
     return (x > 0.f) ? x : expm1f(x);
@@ -42,7 +42,7 @@ static inline float op_relu(float x) {
 }
 
 static inline float op_sigmoid(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_sigmoid_lut_mixed_fp16_f32_REEX(x);
 #else
     return 1.f / (1.f + expf(-x));
@@ -54,7 +54,7 @@ static inline float op_hardsigmoid(float x) {
 }
 
 static inline float op_exp(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_exp_lut_mixed_fp16_f32_REEX(x);
 #else
     return expf(x);
@@ -66,7 +66,7 @@ static inline float op_hardswish(float x) {
 }
 
 static inline float op_sqr(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_sqr_mixed_fp16_f32_REEX(x);
 #else
     return x * x;
@@ -74,7 +74,7 @@ static inline float op_sqr(float x) {
 }
 
 static inline float op_sqrt(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_sqrt_lut_mixed_fp16_f32_REEX(x);
 #else
     return sqrtf(x);
@@ -86,7 +86,7 @@ static inline float op_xielu(float x, float alpha_n, float alpha_p, float beta, 
         return alpha_p * x * x + beta * x;
     } else {
         const float min_x_eps = fminf(x, eps);
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
         return (ggml_exp_lut_mixed_fp16_f32_REEX(min_x_eps) - 1.0f - x) * alpha_n + beta * x;
 #else
         return (expm1f(min_x_eps) - x) * alpha_n + beta * x;
@@ -95,7 +95,7 @@ static inline float op_xielu(float x, float alpha_n, float alpha_p, float beta, 
 }
 
 static inline float op_sin(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_sin_lut_mixed_fp16_f32_REEX(x);
 #else
     return sinf(x);
@@ -103,7 +103,7 @@ static inline float op_sin(float x) {
 }
 
 static inline float op_cos(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_cos_lut_mixed_fp16_f32_REEX(x);
 #else
     return cosf(x);
@@ -111,7 +111,7 @@ static inline float op_cos(float x) {
 }
 
 static inline float op_log(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_log_lut_mixed_fp16_f32_REEX(x);
 #else
     return logf(x);
@@ -119,7 +119,7 @@ static inline float op_log(float x) {
 }
 
 static inline float op_expm1(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return ggml_exp_lut_mixed_fp16_f32_REEX(x) - 1.0f;
 #else
     return expf(x) - 1.0f;
@@ -127,7 +127,7 @@ static inline float op_expm1(float x) {
 }
 
 static inline float op_softplus(float x) {
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     return (x > 20.0f) ? x : ggml_log_lut_mixed_fp16_f32_REEX(1.0f + ggml_exp_lut_mixed_fp16_f32_REEX(x));
 #else
     return (x > 20.0f) ? x : logf(1.0f + expf(x));

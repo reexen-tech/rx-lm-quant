@@ -138,8 +138,8 @@ target_link_libraries     (${TARGET} PUBLIC vendor::nlohmann vendor::sheredom)
 target_compile_features   (${TARGET} PUBLIC cxx_std_17)
 
 # === REEX BEGIN: common-layer feature guards ===
-if (GGML_USE_REEX)
-    target_compile_definitions(${TARGET} PRIVATE GGML_USE_REEX)
+if (GGML_REEX_LUT)
+    target_compile_definitions(${TARGET} PRIVATE GGML_REEX_LUT)
 endif()
 if (GGML_USE_REEX_Q64)
     target_compile_definitions(${TARGET} PRIVATE GGML_USE_REEX_Q64)

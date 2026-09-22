@@ -5,7 +5,7 @@
 #include "vecdotq.cuh"
 
 // === REEX BEGIN: 为官方 FATTN kernel 接入 LUT 数学和 TurboQuant adapter ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
 #define FATTN_EXPF(x) ggml_cuda_exp_for_softmax(x)
 #else
@@ -831,7 +831,7 @@ static __global__ void flash_attn_stream_k_fixup_uniform(
 
     // Write back final result:
 // === REEX BEGIN: FlashAttention common 输出归一化走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     *dst = ggml_cuda_div_reex(dst_val, rowsum);
 #else
     *dst = dst_val / rowsum;
@@ -948,7 +948,7 @@ static __global__ void flash_attn_stream_k_fixup_general(
 
     // Write back final result:
 // === REEX BEGIN: FlashAttention common fixup 归一化走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     *dst = ggml_cuda_div_reex(dst_val, rowsum);
 #else
     *dst = dst_val / rowsum;
@@ -1012,7 +1012,7 @@ static __global__ void flash_attn_combine_results(
     }
 
 // === REEX BEGIN: FlashAttention partial-combine 归一化走统一除法接口 ===
-#ifdef GGML_USE_REEX
+#ifdef GGML_REEX_LUT
     dst[tid] = ggml_cuda_div_reex(VKQ_numerator, VKQ_denominator);
 #else
     dst[tid] = VKQ_numerator / VKQ_denominator;

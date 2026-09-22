@@ -25,16 +25,16 @@ q_fast = numerator * reciprocal_lut(denominator)
 新增宏：
 
 ```text
-GGML_REEX_DIV_HIGH_PRECISION
+GGML_REEX_LUT_DIV_HIGH_PRECISION
 ```
 
 依赖关系：
 
 ```text
-GGML_REEX_DIV_HIGH_PRECISION
-    => GGML_USE_REEX=ON
+GGML_REEX_LUT_DIV_HIGH_PRECISION
+    => GGML_REEX_LUT=ON
     => GGML_REEX_LUT_SFU=ON
-    => GGML_REEX_RECIPROCAL_NO_LUT=OFF
+    => GGML_REEX_LUT_NATIVE_RECIPROCAL=OFF
 ```
 
 两种 REEX DIV 模式为：
@@ -343,7 +343,7 @@ subnormal、underflow、overflow 和特殊值语义。CUDA fast 受 `-use_fast_m
 本轮只研究 reciprocal LUT 和高精度补偿。`exp/log/rsqrt/sqrt/sin/cos` 均回到 CUDA native math，不再使用 LUT。
 
 
-| 变体                   | `GGML_USE_REEX` | reciprocal `NO_LUT` | 其他五类 `NO_LUT` | `DIV_HIGH_PRECISION` | 用途                                                 |
+| 变体                   | `GGML_REEX_LUT` | native reciprocal | 其他五类 native fallback | 高精度 DIV | 用途                                                 |
 | -------------------- | --------------- | ------------------- | ------------- | -------------------- | -------------------------------------------------- |
 | native BF16          | OFF             | 不适用                 | 不适用           | OFF                  | 原生基准                                               |
 | no-LUT route control | ON              | ON                  | ON            | OFF                  | 量化 REEX 公共路由本身的差异，不使用任何 LUT                        |
@@ -351,24 +351,24 @@ subnormal、underflow、overflow 和特殊值语义。CUDA fast 受 `-use_fast_m
 | DIV-only high        | ON              | OFF                 | ON            | ON                   | 只保留 DSP SFU reciprocal LUT，增加 NR1、RNE pack 和精确邻值选择 |
 
 
-这里“其他五类 `NO_LUT`”具体为：
+这里“其他五类 native fallback”具体为：
 
 ```text
-GGML_REEX_EXP_NO_LUT=ON
-GGML_REEX_LOG_NO_LUT=ON
-GGML_REEX_RSQRT_NO_LUT=ON
-GGML_REEX_SQRT_NO_LUT=ON
-GGML_REEX_SIN_COS_NO_LUT=ON
+GGML_REEX_LUT_NATIVE_EXP=ON
+GGML_REEX_LUT_NATIVE_LOG=ON
+GGML_REEX_LUT_NATIVE_RSQRT=ON
+GGML_REEX_LUT_NATIVE_SQRT=ON
+GGML_REEX_LUT_NATIVE_SIN_COS=ON
 ```
 
 DIV-only fast/high 另有：
 
 ```text
 GGML_REEX_LUT_SFU=ON
-GGML_REEX_RECIPROCAL_NO_LUT=OFF
+GGML_REEX_LUT_NATIVE_RECIPROCAL=OFF
 ```
 
-因此从 LUT 选择维度看，唯一启用的表是 reciprocal LUT。no-LUT route control 是实验后补充的控制组：它表明 `GGML_USE_REEX=ON` 即使不使用任何 LUT，也不保证与 `GGML_USE_REEX=OFF` 逐位一致，因为部分 kernel 会改写除法表达式或执行位置。
+因此从 LUT 选择维度看，唯一启用的表是 reciprocal LUT。no-LUT route control 是实验后补充的控制组：它表明 `GGML_REEX_LUT=ON` 即使不使用任何 LUT，也不保证与 `GGML_REEX_LUT=OFF` 逐位一致，因为部分 kernel 会改写除法表达式或执行位置。
 
 ### 3.2 模型与数据
 
@@ -483,7 +483,7 @@ CUDA_VISIBLE_DEVICES=0 <build>/bin/llama-perplexity \
 
 首先，LUT 变量已经收敛：fast/high 中只有 reciprocal 使用 DSP SFU LUT，其他五类 LUT 均关闭。上一轮“全部 SFU LUT 打开”的数字不再用于最终除法归因。
 
-其次，no-LUT route control 相对 native 仍有非零差异，且 35B 更明显。这不是隐藏的其他 LUT，而是 `GGML_USE_REEX` 公共接线会让部分 kernel 从原表达式切换到统一 helper；例如 native softmax/FATTN 的部分路径使用一次 native reciprocal 后广播乘法，而 high 路径对每个 numerator 执行正确舍入除法。数学目标更精确并不意味着与原实现的逐步舍入轨迹相同。
+其次，no-LUT route control 相对 native 仍有非零差异，且 35B 更明显。这不是隐藏的其他 LUT，而是 `GGML_REEX_LUT` 公共接线会让部分 kernel 从原表达式切换到统一 helper；例如 native softmax/FATTN 的部分路径使用一次 native reciprocal 后广播乘法，而 high 路径对每个 numerator 执行正确舍入除法。数学目标更精确并不意味着与原实现的逐步舍入轨迹相同。
 
 high 相对 fast 的观测变化为：
 
@@ -575,4 +575,3 @@ IEEE 正确性。当前结果不否定 high 的单算子 Max ULP=0，也不支�
 /tmp/reex_route23_fast_final_clean.log
 /tmp/reex_route23_high_final_clean.log
 ```
-
