@@ -551,8 +551,6 @@ Decode `kδᵀ` 的 δ = INT16，无运行时位宽环境变量。
 
 `REEX_CUSTOM_UNIFIED_SPLIT`**。** `src/llama-reex-custom.h` 解析环境变量；`src/llama-model.cpp` 在 recurrent/hybrid 多 sequence 时决定是否走自定义 unified split。与 TurboQuant 无关，合官方时跟 `llama-model.cpp` 的 memory 构造一起看。`llama-kv-cache` 在官方 `name_tag` 后追加可选 REEX `cparams`；hybrid、hybrid-ISWA、hybrid-idx 均透传配置，indexed-hybrid 同时保留自定义 split 策略。
 
-`GGML_REEX_KV_EXPERIMENTAL`**。** `ggml/CMakeLists.txt` / `src/CMakeLists.txt` 会定义宏，**源码里目前没有引用**。不要当成已接线的 KV 功能。
-
 **MoE / 层 dump。** `common/debug.cpp` 在官方 `cb_eval` 上增加 `REEX_DUMP_DIR`、`REEX_DUMP_LAYER`、`REEX_DUMP_MOE_ONLY`。给黄金对照，不是推理功能。
 
 ---
@@ -720,7 +718,6 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | `REEX_VISION_PERPLEXITY`                                      | OFF       | MTMD 多模态 VLPPL 评测工具                              |
 | `REEX_HW_CONVERT` / `REEX_GEMM_DATAGEN`                     | OFF       | 离线工具                                                |
 | `REEX_Q64_HW_DUMP`                                            | 关        | 编译期 MMVQ dump                                        |
-| `GGML_REEX_KV_EXPERIMENTAL`                                   | OFF       | 目前无源码引用                                          |
 
 运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`LLAMA_REEX_PAD_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype`、`--vision-quant-pad`。
 

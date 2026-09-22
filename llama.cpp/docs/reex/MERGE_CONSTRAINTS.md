@@ -48,7 +48,7 @@
 
 - 分层：构建、单测、官方等价、核心 REEX 必须过。所有 REEX runtime 相关的文档化/用户可调用功能、构建开关、输出协议、量化工作流必须有对应 E2E。与 REEX runtime 无关的纯研究工作流保留源码，不作为本次放行门禁。
 - 「需 E2E 的内部能力」按每个 REEX runtime 相关的文档化/用户可调用功能、构建开关和输出协议定义。内部 helper 由这些入口的调用链覆盖，不逐 helper 建门禁。
-- 全部已跟踪构建选项进端到端矩阵，包括 `GGML_REEX_KV_EXPERIMENTAL`、31/63 段 LUT、BF16 scale 和各 `GGML_REEX_LUT_NATIVE_*` 组合；不能以「实验/非默认」跳过。
+- 全部已跟踪构建选项进端到端矩阵，包括 31/63 段 LUT、BF16 scale 和各 `GGML_REEX_LUT_NATIVE_*` 组合；不能以「实验/非默认」跳过。
 - 构建选项：每项 ON/OFF + pairwise，再补产品默认和高风险组合。不跑除互斥项外的完整笛卡尔积。
 - 每个构建选项至少在一个适用模型完成 E2E；产品默认及高风险组合覆盖全部三模型。
 - 代表模型固定：Qwen2.5-7B（普通 dense）、Qwen3.5-9B（hybrid dense）、Qwen3.5-35B-A3B（MoE）。
