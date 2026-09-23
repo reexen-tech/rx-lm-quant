@@ -11,7 +11,7 @@ JSON 配置完成 HuggingFace 模型转换、校准、量化、缓存复用和 P
   `Q8_1_64`。
 - 方法：直接 block-64 量化，以及面向 Qwen2、Qwen3 和 Qwen3.5 的 GPTQ、AWQ、
   SmoothQuant、SpinQuant R1 + GPTQ。
-- 平台：Linux x86_64、CPU，以及 CUDA 11.8、12.6、13.0 runtime 镜像。
+- 平台：Linux x86_64，以及 CUDA 11.8、12.6、13.0 runtime 镜像。
 - 评测：可选 PPL；自动对比中间浮点 GGUF 与最终量化 GGUF，更换评测数据不会使
   量化缓存失效。
 
@@ -67,7 +67,6 @@ docker run --rm --gpus all \
 | `cu118` | 11.8 | 3.10 | CUDA 11 环境 |
 | `cu126` | 12.6 | 3.10 | CUDA 12 环境 |
 | `cu130` | 13.0 | 3.12 | CUDA 13 和 Blackwell 环境 |
-| `cpu` | - | 3.10 | 可选的直接 block-64 量化 |
 
 镜像标签格式为 `rx-lm-quant:v<version>-<variant>`。完整 CUDA 架构、依赖和最低
 驱动版本由 [`docker/variants.json`](docker/variants.json) 维护。

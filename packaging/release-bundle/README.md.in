@@ -5,15 +5,14 @@
 
 ## 选择镜像
 
-宿主机需要 Docker 和 `zstd`。GPU 镜像还要求 NVIDIA Container Toolkit、兼容的
-NVIDIA 驱动和 GPU 计算能力。
+宿主机需要 Docker、`zstd`、NVIDIA Container Toolkit、兼容的 NVIDIA 驱动和
+GPU 计算能力。
 
 | 变体 | CUDA | Python | 最低驱动 |
 | --- | --- | --- | --- |
 | `cu118` | 11.8 | 3.10 | 520.61.05 |
 | `cu126` | 12.6 | 3.10 | 560.35.05 |
 | `cu130` | 13.0 | 3.12 | 580.126.20 |
-| `cpu` | - | 3.10 | - |
 
 实际可用变体以发布包中的归档文件为准。GPU 用户可以通过 `nvidia-smi` 查看宿主机
 驱动版本；容器使用镜像内的 CUDA 用户态环境，本地 `nvcc` 版本不决定镜像选择。
@@ -135,11 +134,5 @@ rx-lm-quant --dry-run /workspace/examples/config/llm_quant.json
 确认无误后，可以在容器内去掉 `--dry-run` 执行量化。输入模型和数据以只读方式
 挂载，配置、GGUF、报告及日志应保存在 `/workspace` 中；退出后容器会被删除，
 `~/rx-lm-quant-user-test` 中的文件仍会保留。
-
-## CPU 镜像
-
-CPU 归档只在发布包包含 `cpu` 变体时可用。加载方式与 GPU 镜像相同。运行时使用
-`rx-lm-quant:@DATE_TAG@-cpu` 并移除 `--gpus all`。CPU 镜像适用于直接 block-64
-量化，并需要足够的系统内存。
 
 镜像中的 Python 包版本为 `@VERSION@`。

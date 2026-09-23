@@ -24,4 +24,5 @@ rx-lm-quant --force examples/config/llm_quant.json
 量化方法支持 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 固定流程。
 GPTQ/SpinQuant 的 BF16 scale、resume 和 device 等硬件/实现参数不属于用户配置。
 
-二进制查找顺序：`$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` → `llama.cpp/build_cuda|build_cpu`。
+二进制查找顺序：`$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` →
+`llama.cpp/build_cuda`。

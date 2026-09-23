@@ -107,9 +107,8 @@ SpinQuant 直接生成 packed GGUF；启用评测时，pipeline 会从原始 Hug
 
 ## 构建与发布结构
 
-`Dockerfile.environment` 和 `Dockerfile.environment.cpu` 构建稳定依赖环境。
-`Dockerfile` 和 `Dockerfile.cpu` 在稳定环境上构建项目 wheel 与 native 工具，并
-安装到 runtime 镜像。
+`Dockerfile.environment` 构建稳定依赖环境。`Dockerfile` 在稳定环境上构建项目
+wheel 与 native 工具，并安装到 runtime 镜像。
 
 依赖和平台的机器可读权威源是：
 

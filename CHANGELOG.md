@@ -10,7 +10,7 @@
 - 提供 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 的统一量化入口。
 - 支持六种 REEX block-64 输出格式。
 - 提供按版本、输入、配置和工具身份校验的阶段缓存。
-- 提供直接 block-64 量化使用的 CPU 镜像，以及 CUDA 11.8、12.6 和 13.0 镜像。
+- 提供 CUDA 11.8、12.6 和 13.0 runtime 镜像。
 
 ### 行为
 

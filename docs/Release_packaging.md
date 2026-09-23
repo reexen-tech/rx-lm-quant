@@ -11,7 +11,7 @@
 - 构建 GPU 镜像时可访问对应 CUDA/PyTorch 软件源；
 - 执行 GPU 验证时具有 NVIDIA GPU、Container Toolkit 和兼容驱动。
 
-CPU target 不要求 NVIDIA GPU。仅构建不代表 GPU runtime 已通过验证。
+仅构建不代表 GPU runtime 已通过验证。
 
 ## 生命周期
 
@@ -43,7 +43,6 @@ Dockerfile
 
 - `docker/docker-bake.hcl`；
 - `docker/requirements/build.lock`；
-- `docker/requirements/cpu-py310.lock`；
 - `docker/requirements/cu118-py310.lock`；
 - `docker/requirements/cu126-py310.lock`；
 - `docker/requirements/cu130-py312.lock`。
@@ -89,12 +88,6 @@ Attention fixed simulation、GDN state quant、TurboQuant、视觉 SageAttention
 ./scripts/environment/build.sh --no-export
 ```
 
-CPU 环境需要显式选择：
-
-```bash
-./scripts/environment/build.sh --no-export cpu
-```
-
 每个 target 生成匹配的 build-env/runtime-env。示例：
 
 ```text
@@ -138,10 +131,9 @@ manifest、README 和 `SHA256SUMS`。
 ./scripts/release/build.sh --no-export
 ```
 
-构建 CPU 或单个 GPU 变体：
+构建单个 GPU 变体：
 
 ```bash
-./scripts/release/build.sh cpu
 ./scripts/release/build.sh --no-export cu126
 ```
 

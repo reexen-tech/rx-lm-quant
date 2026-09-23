@@ -5,12 +5,11 @@
 
 ## 选择镜像
 
-所有 runtime 镜像要求 Linux x86_64 和 Docker。GPU 镜像还要求 NVIDIA GPU、
-NVIDIA Container Toolkit，以及与镜像匹配的驱动和计算能力。
+所有 runtime 镜像要求 Linux x86_64、Docker、NVIDIA GPU、NVIDIA Container
+Toolkit，以及与镜像匹配的驱动和计算能力。
 
 | 变体 | CUDA | Python | 编译架构 | 最低驱动 |
 | --- | --- | --- | --- | --- |
-| `cpu` | - | 3.10 | x86_64 | - |
 | `cu118` | 11.8 | 3.10 | 80、86、89、90 | 520.61.05 |
 | `cu126` | 12.6 | 3.10 | 80、86、89、90 | 560.35.05 |
 | `cu130` | 13.0 | 3.12 | 80、86、89、90、120 | 580.126.20 |
@@ -31,12 +30,7 @@ docker image inspect rx-lm-quant:v1.0.0-cu126 >/dev/null
 ```
 
 校验文件全部显示 `OK`、`docker load` 输出镜像名称且最终命令退出码为 `0` 时，镜像
-加载成功。CPU 发布包使用对应的 `cpu` 归档和镜像标签：
-
-```bash
-zstd -dc rx-lm-quant-v1.0.0-cpu-linux-amd64.tar.zst | docker load
-docker image inspect rx-lm-quant:v1.0.0-cpu >/dev/null
-```
+加载成功。
 
 需要从源码生成镜像时，按照[构建与发布](Release_packaging.md)执行产品构建流程。
 
@@ -89,7 +83,7 @@ GPTQ 等校准方法使用对象形式：
 配置使用容器内路径。pipeline 负责 BF16 scale、device、resume、默认转换精度和
 工具路径等底层参数。
 
-## 运行 GPU 任务
+## 运行任务
 
 先在任意宿主机目录执行预检：
 
@@ -127,25 +121,6 @@ docker run --rm --gpus all \
 评测中间浮点 GGUF，再评测最终量化 GGUF，并输出 PPL 的绝对变化和相对变化。命令
 退出码为 `0`，且目标 GGUF 和 `manifest.json` 均存在时，量化成功。
 
-## 运行 CPU 任务
-
-CPU 镜像适用于直接 block-64 量化。确认配置中的 `quant` 使用字符串形式，然后使用
-相同目录挂载并移除 GPU 参数：
-
-```bash
-docker run --rm \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
-  rx-lm-quant:v1.0.0-cpu \
-  rx-lm-quant /workspace/config.json
-```
-
-CPU 镜像适用于无 NVIDIA runtime 的直接 block-64 量化。校准方法应按照对应方法的
-设备要求选择 GPU 镜像。大模型转换和量化需要充足的系统内存。
-
 ## 缓存与重新评测
 
 pipeline 为转换、imatrix、方法预处理和量化产物生成 `.rx-cache.json`。缓存签名
@@ -156,7 +131,7 @@ pipeline 为转换、imatrix、方法预处理和量化产物生成 `.rx-cache.j
 - 修改模型、量化格式、方法或校准数据时重建受影响的阶段。
 - 产物缺少 sidecar 或内容发生变化时重建对应阶段。
 
-需要无条件重建全部阶段时，在 GPU 执行命令中加入 `--force`：
+需要无条件重建全部阶段时，在执行命令中加入 `--force`：
 
 ```bash
 docker run --rm --gpus all \
