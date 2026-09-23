@@ -60,4 +60,4 @@ pipeline 实现管理。`reports/resolved_config.json` 仅用于审计，不作�
 - 用户输入只接受“决策”一节列出的字段，`reports/resolved_config.json` 只用于审计。
 - 高级算法参数使用项目默认值；经过验证且具有稳定语义的参数才能加入 v1。
 - 多阶段组合通过命名方法提供，用户配置不接受任意阶段数组。
-- 接口变化需要同步更新配置参考、示例、测试和 Changelog。
+- 接口变化需要同步更新配置说明、示例、测试和 Changelog。
