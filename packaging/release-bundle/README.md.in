@@ -1,9 +1,11 @@
 # rx-lm-quant @DATE_TAG@
 
-本发布包提供可直接运行的 Linux x86_64 runtime 镜像，不需要 rx-lm-quant 源码
-仓库。包内镜像变体为：`@TARGETS@`。
+源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
 
-## 选择镜像
+本发布包提供可直接运行的 Linux x86_64 runtime 镜像，不需要 rx-lm-quant 源码
+仓库。包内镜像变体为：`@TARGETS@`。首次运行按以下三个步骤完成。
+
+## 步骤 1：选择并加载镜像
 
 宿主机需要 Docker、`zstd`、NVIDIA Container Toolkit、兼容的 NVIDIA 驱动和
 GPU 计算能力。
@@ -18,7 +20,7 @@ GPU 计算能力。
 驱动版本；容器使用镜像内的 CUDA 用户态环境，本地 `nvcc` 版本不决定镜像选择。
 runtime 镜像默认以 group 64 启用 SageAttention A8W8，该行为不需要在 JSON 中配置。
 
-## 校验和加载
+### 校验并加载
 
 在发布包目录校验全部文件：
 
@@ -37,7 +39,7 @@ docker run --rm --gpus all \
 
 CLI 输出帮助且退出码为 `0` 时，镜像可以启动。
 
-## 准备输入和配置
+## 步骤 2：准备输入和配置
 
 量化任务需要模型目录或浮点 GGUF，以及一个可写工作目录。GPTQ、AWQ、SmoothQuant
 和 SpinQuant 还需要本地 JSONL 校准集；直接 block-64 量化可以选择文本数据生成
@@ -66,27 +68,9 @@ cp -a examples ~/rx-lm-quant-user-test/
 `/datasets` 和 `/workspace`。宿主机目录结构与示例不一致时，再参考复制出的
 `~/rx-lm-quant-user-test/examples/config/README.md` 修改路径和参数。
 
-## 预检
+## 步骤 3：执行量化
 
-先使用 dry-run 检查配置、路径和执行阶段：
-
-```bash
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v ~/rx-lm-quant-user-test:/workspace \
-  rx-lm-quant:@DATE_TAG@-cu126 \
-  rx-lm-quant --dry-run /workspace/examples/config/llm_quant.json
-```
-
-预检成功时会显示模型、方法、格式、目标 GGUF 和阶段列表，不会执行实际量化。增加
-`--verbose` 可以查看底层命令。
-
-## 执行量化
-
-确认预检结果后，使用相同挂载执行任务：
+准备完成后，挂载模型、数据和 workspace 执行任务：
 
 ```bash
 docker run --rm --gpus all \
@@ -123,17 +107,21 @@ docker run --rm -it --gpus all \
   rx-lm-quant:@DATE_TAG@-cu126
 ```
 
-镜像默认进入 `/workspace` 下的 Bash。可以在容器内检查路径并运行预检：
+镜像默认进入 `/workspace` 下的 Bash。可以在容器内检查路径和配置内容：
 
 ```bash
 pwd
 ls -la /models /datasets /workspace/examples/config
 cat /workspace/examples/config/llm_quant.json
-rx-lm-quant --dry-run /workspace/examples/config/llm_quant.json
 ```
 
-确认无误后，可以在容器内去掉 `--dry-run` 执行量化。输入模型和数据以只读方式
-挂载，配置、GGUF、报告及日志应保存在 `/workspace` 中；退出后容器会被删除，
-`~/rx-lm-quant-user-test` 中的文件仍会保留。
+确认无误后，在容器内执行：
+
+```bash
+rx-lm-quant /workspace/examples/config/llm_quant.json
+```
+
+输入模型和数据以只读方式挂载，配置、GGUF、报告及日志应保存在 `/workspace` 中；
+退出后容器会被删除，`~/rx-lm-quant-user-test` 中的文件仍会保留。
 
 镜像中的 Python 包版本为 `@VERSION@`。
