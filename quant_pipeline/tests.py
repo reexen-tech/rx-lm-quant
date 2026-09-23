@@ -446,14 +446,24 @@ def test_awq_and_smoothquant_method_plans_feed_rtn():
         expect("--no_zero_point" in awq["awq"], "symmetric AWQ search")
         expect("hf_convert" in awq and "quantize" in awq, "AWQ feeds RTN")
 
-        smooth = LLMQuantPipeline(
-            _preprocess_config(
-                "smoothquant", model, calibration, evaluation, root / "smooth"
-            )
-        ).plan()
+        smooth_output = root / "smooth"
+        smooth_config = _preprocess_config(
+            "smoothquant", model, calibration, evaluation, smooth_output
+        )
+        smooth = LLMQuantPipeline(smooth_config).plan()
         expect("smoothquant" in smooth, "SmoothQuant stage")
-        expect("--resume_act_scales" in smooth["smoothquant"], "SQ resume")
+        expect(
+            "--resume_act_scales" not in smooth["smoothquant"],
+            "first SmoothQuant run must not resume a missing cache",
+        )
         expect("hf_convert" in smooth and "quantize" in smooth, "SQ feeds RTN")
+
+        smooth_output.mkdir()
+        (smooth_output / "smoothquant-act-scales.pt").write_bytes(b"partial")
+        resumed = LLMQuantPipeline(smooth_config).plan()["smoothquant"]
+        expect("--resume_act_scales" in resumed, "existing SQ cache resumes")
+        forced = LLMQuantPipeline(smooth_config, force=True).plan()["smoothquant"]
+        expect("--resume_act_scales" not in forced, "force disables SQ resume")
 
 
 def test_spinquant_method_plan_uses_safe_packed_preset():

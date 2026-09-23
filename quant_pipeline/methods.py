@@ -176,7 +176,7 @@ class SmoothQuantMethod(QuantizationMethod):
             command.extend(["--dtype", options["dtype"]])
         if options.get("alpha") is not None:
             command.extend(["--alpha", str(options["alpha"])])
-        if options["resume"] and not force:
+        if options["resume"] and not force and act_scales.is_file():
             command.append("--resume_act_scales")
         return MethodPlan(
             method=self.name,

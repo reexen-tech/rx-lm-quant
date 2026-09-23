@@ -20,6 +20,11 @@
 - CLI 默认显示用户级计划和结果；`--verbose` 显示底层命令。
 - CUDA runtime 默认启用 SageAttention A8W8。
 
+### 修复
+
+- SmoothQuant 首次运行不再尝试恢复尚未生成的 activation scale cache；已有 cache
+  时继续自动恢复，`--force` 时重新校准。
+
 ### 兼容性
 
 - 最终 GGUF 只支持 REEX block-64 格式。
