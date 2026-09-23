@@ -118,8 +118,11 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 | `context` | 整数 | `512` | 传递给 llama-perplexity 的上下文长度 |
 | `chunks` | 整数 | `8` | 传递给 llama-perplexity 的数据块数 |
 
-评测参数必须满足 llama-perplexity 的取值要求。修改 `eval` 只重新执行 PPL，不会使
-已经匹配的量化 GGUF 缓存失效。
+评测参数必须满足 llama-perplexity 的取值要求。启用 `eval` 后，pipeline 使用相同
+参数分别评测中间浮点 GGUF 和最终量化 GGUF，并计算 PPL 的绝对变化及相对变化。
+两次工具输出分别写入 `perplexity_baseline.log` 和
+`perplexity_quantized.log`。修改 `eval` 只重新执行两次评测，不会使已经匹配的转换
+或量化 GGUF 缓存失效。
 
 ## 高级配置
 

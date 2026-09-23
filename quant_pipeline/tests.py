@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
@@ -315,6 +318,12 @@ def test_hf_plan_uses_conversion_output():
         expect(convert[convert.index("--outtype") + 1] == "bf16", "HF output type")
         expect("--reex-outtype-all" in convert, "all HF tensors must use BF16")
         expect(plan["quantize"][-4] == expected, "HF quantize input")
+        expect(
+            plan["perplexity_baseline"][
+                plan["perplexity_baseline"].index("-m") + 1
+            ] == expected,
+            "HF baseline evaluates the intermediate GGUF",
+        )
         expect("None" not in plan["quantize"], "HF plan must not contain None")
 
 
@@ -368,7 +377,12 @@ def test_gptq_method_plan_uses_direct_packed_conversion():
         expect("--reex-outtype-all" in plan["quantize"], "packed converter")
         expect("--no-mtp" in plan["quantize"], "Qwen3.5 excludes MTP")
         expect("--pure" not in plan["quantize"], "no RTN quantizer")
-        expect("--sidecar" in plan["validate"], "GPTQ validation")
+        expect("hf_convert" in plan, "GPTQ creates a float baseline GGUF")
+        expect(
+            "perplexity_baseline" in plan and "perplexity_quantized" in plan,
+            "GPTQ evaluates baseline and quantized GGUFs",
+        )
+        expect("--sidecar" in plan["gptq_validate"], "GPTQ validation")
         forced = LLMQuantPipeline(
             _gptq_config(model, calibration, evaluation, root / "forced"),
             force=True,
@@ -460,7 +474,7 @@ def test_spinquant_method_plan_uses_safe_packed_preset():
         expect("--no-apply_r4" in command, "R4 disabled")
         expect(command[command.index("--seed") + 1] == "0", "SpinQuant seed")
         expect("--reex-outtype-all" in plan["quantize"], "packed converter")
-        expect("--sidecar" in plan["validate"], "packed validation")
+        expect("--sidecar" in plan["gptq_validate"], "packed validation")
 
 
 def test_quantized_intermediate_type_rejected():
@@ -556,6 +570,7 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
         eval_a.write_text("first", encoding="utf-8")
         eval_b.write_text("second", encoding="utf-8")
         counts = {"quantize": 0, "perplexity": 0}
+        summaries = []
 
         def fake_run(cmd, *, stdout, stderr, env, check):
             if "--pure" in cmd:
@@ -563,7 +578,11 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
                 Path(cmd[-3]).write_bytes(b"quantized")
             elif "-f" in cmd:
                 counts["perplexity"] += 1
-                stdout.write("Final estimate: PPL = 1.0 +/- 0.1\n")
+                evaluated_model = Path(cmd[cmd.index("-m") + 1])
+                if evaluated_model == model:
+                    stdout.write("Final estimate: PPL = 8.0 +/- 0.1\n")
+                else:
+                    stdout.write("Final estimate: PPL = 9.0 +/- 0.2\n")
 
             class Result:
                 returncode = 0
@@ -576,12 +595,33 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
             for dataset in (eval_a, eval_b):
                 config = _base_config(model, dataset)
                 config["output"] = str(root / "run")
-                LLMQuantPipeline(config).run()
+                summaries.append(LLMQuantPipeline(config).run())
         finally:
             pipeline_mod.subprocess.run = original_run
 
         expect(counts["quantize"] == 1, "quantization runs once")
-        expect(counts["perplexity"] == 2, "evaluation runs for each dataset")
+        expect(
+            counts["perplexity"] == 4,
+            "baseline and quantized evaluations run for each dataset",
+        )
+        comparison = summaries[-1]["evaluation"]["comparison"]
+        expect(comparison["ppl_delta"] == 1.0, "absolute PPL delta")
+        expect(
+            comparison["ppl_relative_change_percent"] == 12.5,
+            "relative PPL change",
+        )
+        output = root / "run"
+        expect(
+            (output / "perplexity_baseline.log").is_file(),
+            "baseline PPL log",
+        )
+        expect(
+            (output / "perplexity_quantized.log").is_file(),
+            "quantized PPL log",
+        )
+        report = (output / "experiment_report.md").read_text(encoding="utf-8")
+        expect("## Perplexity comparison" in report, "PPL comparison report")
+        expect("ppl_delta: `+1.0`" in report, "PPL delta report")
 
 
 def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
@@ -636,9 +676,22 @@ def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
             pipeline_mod.subprocess.run = original_run
 
         expect(counts["gptq"] == 1, "GPTQ preprocessing runs once")
-        expect(counts["convert"] == 1, "packed conversion runs once")
+        expect(
+            counts["convert"] == 2,
+            "baseline and packed conversions run once",
+        )
         expect(counts["validate"] == 1, "GPTQ validation runs once")
-        expect(counts["perplexity"] == 2, "each evaluation runs")
+        expect(
+            counts["perplexity"] == 4,
+            "both evaluations run for each dataset",
+        )
+        manifest = json.loads(
+            (root / "run" / "manifest.json").read_text(encoding="utf-8")
+        )
+        expect(
+            "intermediate_gguf" in manifest["outputs"],
+            "GPTQ baseline GGUF is recorded",
+        )
 
 
 def test_preprocessing_methods_reuse_staging_across_evaluations():
@@ -711,7 +764,7 @@ def test_preprocessing_methods_reuse_staging_across_evaluations():
             expect(counts[method]["preprocess"] == 1, f"{method} preprocess")
             expect(counts[method]["convert"] == 1, f"{method} conversion")
             expect(counts[method]["quantize"] == 1, f"{method} quantization")
-            expect(counts[method]["ppl"] == 2, f"{method} evaluations")
+            expect(counts[method]["ppl"] == 4, f"{method} evaluations")
 
 
 def test_quant_cache_rejects_version_force_and_modified_artifact():
@@ -800,6 +853,30 @@ def test_removed_hw_export_is_rejected():
     except ConfigError:
         return
     raise AssertionError("removed hw_export field accepted")
+
+
+def test_cli_help_is_chinese():
+    help_text = pipeline_mod._build_cli_parser().format_help()
+    for expected in ("用法：", "位置参数", "选项", "JSON 配置文件路径"):
+        expect(expected in help_text, f"CLI help missing Chinese text: {expected}")
+    expect("Path to JSON config" not in help_text, "CLI help still contains English")
+    expect(
+        "show this help message" not in help_text,
+        "default argparse help is still English",
+    )
+
+
+def test_cli_argument_error_is_chinese():
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            pipeline_mod._build_cli_parser().parse_args([])
+        except SystemExit as exc:
+            expect(exc.code == 2, "missing config exit code")
+        else:
+            raise AssertionError("missing config was accepted")
+    message = stderr.getvalue()
+    expect("错误：缺少必填参数" in message, "CLI argument error is not Chinese")
 
 
 def main():

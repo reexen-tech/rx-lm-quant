@@ -108,7 +108,7 @@ docker run --rm --gpus all \
 
 - 进程退出码为 `0`；
 - 输出显示正确的模型、量化方法、格式和目标 GGUF；
-- `stages` 包含预期的转换、校准、量化和评测阶段。
+- `stages` 包含预期的转换、校准、量化、基线评测和量化后评测阶段。
 
 需要检查底层命令时，在 `--dry-run` 后增加 `--verbose`。确认计划后执行量化：
 
@@ -123,8 +123,9 @@ docker run --rm --gpus all \
   rx-lm-quant /workspace/config.json
 ```
 
-每个阶段将标准输出和错误输出写入配置的 `output` 目录。命令退出码为 `0`，且目标
-GGUF 和 `manifest.json` 均存在时，量化成功。
+每个阶段将标准输出和错误输出写入配置的 `output` 目录。启用评测时，pipeline 先
+评测中间浮点 GGUF，再评测最终量化 GGUF，并输出 PPL 的绝对变化和相对变化。命令
+退出码为 `0`，且目标 GGUF 和 `manifest.json` 均存在时，量化成功。
 
 ## 运行 CPU 任务
 
@@ -150,7 +151,8 @@ CPU 镜像适用于无 NVIDIA runtime 的直接 block-64 量化。校准方法�
 pipeline 为转换、imatrix、方法预处理和量化产物生成 `.rx-cache.json`。缓存签名
 包含产品版本、源码身份、模型、校准数据、配置和工具身份。
 
-- 修改评测数据、`context` 或 `chunks` 时重新执行 PPL，并复用匹配的量化产物。
+- 修改评测数据、`context` 或 `chunks` 时重新执行基线和量化后 PPL，并复用匹配的
+  转换与量化产物。
 - 修改模型、量化格式、方法或校准数据时重建受影响的阶段。
 - 产物缺少 sidecar 或内容发生变化时重建对应阶段。
 
@@ -176,11 +178,18 @@ docker run --rm --gpus all \
 | `<model>-<format>.gguf` | 最终 block-64 GGUF |
 | `resolved_config.json` | pipeline 使用的完整解析配置 |
 | `manifest.json` | 输入、工具、产物哈希和阶段信息 |
-| `experiment_report.md` | 配置摘要、阶段和指标 |
+| `experiment_report.md` | 配置摘要、阶段、基线 PPL、量化后 PPL 及变化量 |
+| `perplexity_baseline.log` | 中间浮点 GGUF 的 PPL 工具输出 |
+| `perplexity_quantized.log` | 最终量化 GGUF 的 PPL 工具输出 |
 | `<stage>.log` | 阶段命令、时间和工具输出 |
 | `*.rx-cache.json` | 可复用产物的缓存签名 |
 
 `resolved_config.json` 用于审计。后续任务继续使用原始用户配置。
+
+启用 `eval` 后，两次评测使用相同的数据集、上下文长度和数据块数。终端显示基线
+PPL、量化后 PPL、绝对变化和相对变化；正数表示量化后的 PPL 上升。
+RTN、AWQ 和 SmoothQuant 使用进入最终量化器前的浮点 GGUF 作为基线。GPTQ 和
+SpinQuant 启用评测时会从原始 HuggingFace 模型额外生成一个可复用的浮点 GGUF。
 
 ## 常见问题
 
@@ -201,7 +210,7 @@ GPTQ、AWQ、SmoothQuant 和 SpinQuant 要求 `quant.calibration` 指向本地 `
 
 ### 量化阶段重新执行
 
-终端会显示 cache miss 原因。检查对应 `.rx-cache.json`，确认产品版本、工具、输入和
+终端会显示“缓存未命中”原因。检查对应 `.rx-cache.json`，确认产品版本、工具、输入和
 量化配置是否发生变化。
 
 ### 使用 FP16 或 FP32 中间 GGUF

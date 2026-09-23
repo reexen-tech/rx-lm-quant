@@ -268,7 +268,7 @@ def build_packed_conversion_command(
     config: Dict[str, Any], plan: MethodPlan
 ) -> list[str]:
     if plan.prepared_hf is None:
-        raise ValueError("packed conversion requires a prepared HF directory")
+        raise ValueError("打包转换要求先生成预处理后的 HuggingFace 模型目录")
     command = [
         sys.executable,
         config["binaries"]["convert_hf_to_gguf"],
@@ -294,7 +294,7 @@ def build_gptq_validation_command(
     config: Dict[str, Any], plan: MethodPlan
 ) -> list[str]:
     if plan.method not in {"gptq", "spinquant"} or plan.prepared_hf is None:
-        raise ValueError("GPTQ validation requires a GPTQ method plan")
+        raise ValueError("GPTQ 验证要求使用 GPTQ 或 SpinQuant 方法计划")
     format_name = config["quantization"]["default_type"].lower()
     sidecar = plan.prepared_hf / f"gptq_{format_name}.pt"
     return [

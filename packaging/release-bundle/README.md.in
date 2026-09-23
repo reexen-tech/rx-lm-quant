@@ -99,12 +99,14 @@ docker run --rm --gpus all \
   rx-lm-quant /workspace/examples/config/llm_quant.json
 ```
 
-执行成功时，终端输出最终 GGUF、可选 PPL、输出目录和总耗时。输出目录包含 GGUF、
-`manifest.json`、`resolved_config.json`、`experiment_report.md`、阶段日志和缓存
-sidecar。
+执行成功时，终端输出中间与最终 GGUF、基线 PPL、量化后 PPL、PPL 变化、输出目录
+和总耗时。输出目录包含 GGUF、`manifest.json`、`resolved_config.json`、
+`experiment_report.md`、两份 PPL 日志、其他阶段日志和缓存 sidecar。未配置 `eval`
+时不执行 PPL 评测。
 
-再次运行相同配置时，匹配的转换、校准和量化产物会自动复用，PPL 会重新执行。
-修改评测集不会使量化 GGUF 失效；使用 `--force` 可以重建全部阶段。
+再次运行相同配置时，匹配的转换、校准和量化产物会自动复用，基线和量化后 PPL
+会重新执行。修改评测集不会使中间或量化 GGUF 失效；使用 `--force` 可以重建全部
+阶段。
 
 ## CPU 镜像
 

@@ -100,17 +100,21 @@ def build_quantize_cmd(cfg: Dict[str, Any]) -> List[str]:
     return argv
 
 
-def build_perplexity_cmd(cfg: Dict[str, Any]) -> Optional[List[str]]:
-    """Build the ``llama-perplexity`` invocation, or ``None`` if disabled."""
+def build_perplexity_cmd(
+    cfg: Dict[str, Any],
+    *,
+    model_path: str | Path | None = None,
+) -> Optional[List[str]]:
+    """Build a ``llama-perplexity`` invocation, or ``None`` if disabled."""
     ev = cfg["evaluation"]
     if not ev["enabled"]:
         return None
     ppl = ev["perplexity"]
-    out_path = quantized_path(cfg)
+    evaluated_model = Path(model_path) if model_path else quantized_path(cfg)
 
     argv: List[str] = [
         cfg["binaries"]["llama_perplexity"],
-        "-m", _str(out_path),
+        "-m", _str(evaluated_model),
         "-f", _str(ppl["dataset_file"]),
         "-c", _str(ppl["context_length"]),
         "-ngl", _str(ppl["n_gpu_layers"]),
