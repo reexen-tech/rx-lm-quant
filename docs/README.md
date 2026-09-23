@@ -7,5 +7,5 @@
 - [构建与发布](Release_packaging.md)说明环境镜像、产品镜像和发布制品。
 - [`adr/`](adr/)记录已经接受的架构决策。
 
-配置字段由[配置参考](../examples/config/README.md)统一维护。项目定位和最短运行路径
+配置字段由[配置说明](../examples/config/README.md)统一维护。项目定位和最短运行路径
 位于[根 README](../README.md)。
