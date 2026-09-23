@@ -1,10 +1,10 @@
 {
-  "model": "/models/Qwen/Qwen3.5-35B-A3B",
+  "model": "/models/Qwen/Qwen3.5-9B",
   "quant": {
     "method": "spinquant",
     "format": "Q4_0_64",
     "calibration": "/datasets/calibration.jsonl"
   },
   "eval": "/datasets/test.txt",
-  "output": "/workspace/runs/Qwen3.5-35B-A3B-spinquant-q4-0-64"
+  "output": "/workspace/runs/Qwen3.5-9B-spinquant-q4-0-64"
 }

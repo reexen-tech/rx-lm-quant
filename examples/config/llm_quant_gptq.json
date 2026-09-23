@@ -1,10 +1,10 @@
 {
-  "model": "/models/Qwen/Qwen3.5-35B-A3B",
+  "model": "/models/Qwen/Qwen3.5-9B",
   "quant": {
     "method": "gptq",
     "format": "Q4_0_64",
     "calibration": "/datasets/calibration.jsonl"
   },
   "eval": "/datasets/test.txt",
-  "output": "/workspace/runs/Qwen3.5-35B-A3B-gptq-q4-0-64"
+  "output": "/workspace/runs/Qwen3.5-9B-gptq-q4-0-64"
 }

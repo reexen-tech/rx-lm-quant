@@ -88,16 +88,45 @@ def _safe_hash(path: Optional[str]) -> Optional[Dict[str, Any]]:
     if not path:
         return None
     p = Path(path)
-    if not p.exists() or not p.is_file():
+    if not p.exists():
+        return {"path": str(p), "exists": False}
+    if p.is_dir():
+        digest = hashlib.sha256()
+        file_count = 0
+        total_size = 0
+        for candidate in sorted(p.rglob("*")):
+            if not candidate.is_file():
+                continue
+            stat = candidate.stat()
+            relative = candidate.relative_to(p).as_posix()
+            digest.update(relative.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(str(stat.st_size).encode("ascii"))
+            digest.update(b"\0")
+            digest.update(str(stat.st_mtime_ns).encode("ascii"))
+            digest.update(b"\0")
+            file_count += 1
+            total_size += stat.st_size
+        return {
+            "path": str(p),
+            "kind": "directory",
+            "file_count": file_count,
+            "size_bytes": total_size,
+            "tree_sha256": digest.hexdigest(),
+        }
+    if not p.is_file():
         return {"path": str(p), "exists": False}
     return {
         "path": str(p),
+        "kind": "file",
         "size_bytes": p.stat().st_size,
         "sha256": _sha256_file(p),
     }
 
 
-_PPL_FINAL_RE = re.compile(r"^Final estimate:\s*PPL\s*=\s*([0-9.]+)\s*\+/-\s*([0-9.]+)")
+_PPL_FINAL_RE = re.compile(
+    r"Final estimate:\s*PPL\s*=\s*([0-9.]+)\s*\+/-\s*([0-9.]+)"
+)
 
 
 def _parse_perplexity(log_file: Path) -> Optional[Dict[str, float]]:
@@ -627,6 +656,12 @@ class LLMQuantPipeline:
                 continue
             if val.get("exists") is False:
                 lines.append(f"- **{key}**: `{val['path']}` *(missing)*")
+            elif val.get("kind") == "directory":
+                lines.append(
+                    f"- **{key}**: `{val['path']}`  \n"
+                    f"  tree_sha256=`{val['tree_sha256']}` "
+                    f"files={val['file_count']:,} size={val['size_bytes']:,} B"
+                )
             else:
                 lines.append(
                     f"- **{key}**: `{val['path']}`  \n"

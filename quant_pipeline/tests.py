@@ -154,6 +154,34 @@ def test_defaults_applied():
     )
 
 
+def test_manifest_fingerprints_hf_model_directory():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model"
+        model.mkdir()
+        (model / "config.json").write_text("{}", encoding="utf-8")
+        (model / "model.safetensors").write_bytes(b"weights")
+        pipeline = LLMQuantPipeline(
+            {"model": str(model), "quant": "Q4_0_64"}
+        )
+        pipeline._build_manifest()
+        identity = pipeline.manifest["inputs"]["hf_model"]
+        expect(identity["kind"] == "directory", "HF model identity kind")
+        expect(identity["file_count"] == 2, "HF model file count")
+        expect(identity["size_bytes"] == 9, "HF model total size")
+        expect(len(identity["tree_sha256"]) == 64, "HF model tree digest")
+
+
+def test_perplexity_parser_accepts_llama_log_prefix():
+    log = _tmp_file(".log")
+    log.write_text(
+        "0.11.835 I Final estimate: PPL = 8.1322 +/- 1.00050\n",
+        encoding="utf-8",
+    )
+    parsed = pipeline_mod._parse_perplexity(log)
+    expect(parsed == {"ppl": 8.1322, "stderr": 1.00050}, "prefixed PPL")
+
+
 def test_supported_quant_types_match_hardware_contract():
     expect(
         SUPPORTED_QUANT_TYPES
