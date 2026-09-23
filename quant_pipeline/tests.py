@@ -620,8 +620,29 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
             "quantized PPL log",
         )
         report = (output / "experiment_report.md").read_text(encoding="utf-8")
-        expect("## Perplexity comparison" in report, "PPL comparison report")
-        expect("ppl_delta: `+1.0`" in report, "PPL delta report")
+        for expected in (
+            "# rx-lm-quant 实验报告：",
+            "## 配置摘要",
+            "## PPL 对比",
+            "| 基线 |",
+            "| 量化后 |",
+            "PPL 变化：`+1.0`",
+            "PPL 相对变化：`+12.5%`",
+            "## 输入指纹",
+            "## 输出指纹",
+            "## 执行阶段",
+            "*已跳过*（未启用校准）",
+        ):
+            expect(expected in report, f"report missing Chinese text: {expected}")
+        for old_text in (
+            "experiment report",
+            "Configuration summary",
+            "Perplexity comparison",
+            "Inputs (fingerprinted)",
+            "Outputs (fingerprinted)",
+            "## Stages",
+        ):
+            expect(old_text not in report, f"report still contains: {old_text}")
 
 
 def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():

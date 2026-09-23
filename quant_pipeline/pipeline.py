@@ -79,6 +79,23 @@ def _cache_reason_zh(reason: str) -> str:
     return _CACHE_REASON_ZH.get(reason, reason)
 
 
+def _skip_reason_zh(reason: str) -> str:
+    cache_hit = "cache hit: "
+    not_used = "not used by "
+    reusing_imatrix = "reusing imatrix="
+    if reason.startswith(cache_hit):
+        return f"缓存命中：{_cache_reason_zh(reason.removeprefix(cache_hit))}"
+    if reason.startswith(not_used):
+        return f"量化方法 {reason.removeprefix(not_used)} 不使用该阶段"
+    if reason.startswith(reusing_imatrix):
+        return f"复用 imatrix={reason.removeprefix(reusing_imatrix)}"
+    return {
+        "gguf input already set": "已直接提供 GGUF 输入",
+        "calibration disabled": "未启用校准",
+        "evaluation disabled": "未启用评测",
+    }.get(reason, reason)
+
+
 class _ChineseArgumentParser(argparse.ArgumentParser):
     def format_help(self) -> str:
         return super().format_help().replace("usage:", "用法：", 1)
@@ -769,113 +786,126 @@ class LLMQuantPipeline:
         report = self.output_dir / cfg["report"]["markdown_name"]
         lines: List[str] = []
 
-        lines.append(f"# rx-lm-quant experiment report: `{exp['name']}`")
+        lines.append(f"# rx-lm-quant 实验报告：`{exp['name']}`")
         if exp.get("description"):
             lines.append(f"\n> {exp['description']}\n")
         lines.append("")
         lines.append(
-            f"- resolved_config_schema_version: `{cfg['schema_version']}`"
+            f"- resolved config schema 版本：`{cfg['schema_version']}`"
         )
         lines.append(
-            f"- manifest_schema_version: `{MANIFEST_SCHEMA_VERSION}`"
+            f"- manifest schema 版本：`{MANIFEST_SCHEMA_VERSION}`"
         )
-        lines.append(f"- started_at: `{self._started_at}`")
-        lines.append(f"- finished_at: `{self._finished_at}`")
-        lines.append(f"- total_elapsed_s: `{round(self._total_elapsed, 3)}`")
-        lines.append(f"- host: `{self.manifest['host']['hostname']}` "
-                     f"(python {self.manifest['host']['python']})")
+        lines.append(f"- 开始时间：`{self._started_at}`")
+        lines.append(f"- 结束时间：`{self._finished_at}`")
+        lines.append(f"- 总耗时：`{round(self._total_elapsed, 3)}` 秒")
+        lines.append(f"- 主机：`{self.manifest['host']['hostname']}` "
+                     f"（Python {self.manifest['host']['python']}）")
 
-        lines.append("\n## Configuration summary\n")
-        lines.append(f"- method: **{cfg['quantization'].get('method', 'rtn')}**")
-        lines.append(f"- default_type: **{cfg['quantization']['default_type']}**")
+        lines.append("\n## 配置摘要\n")
+        lines.append(
+            f"- 量化方法（`method`）："
+            f"**{cfg['quantization'].get('method', 'rtn')}**"
+        )
+        lines.append(
+            f"- 默认类型（`default_type`）："
+            f"**{cfg['quantization']['default_type']}**"
+        )
         if cfg["quantization"].get("output_tensor_type"):
             lines.append(
-                f"- output_tensor_type: **{cfg['quantization']['output_tensor_type']}**"
+                f"- 输出张量类型（`output_tensor_type`）："
+                f"**{cfg['quantization']['output_tensor_type']}**"
             )
         if cfg["quantization"].get("token_embedding_type"):
             lines.append(
-                f"- token_embedding_type: "
+                f"- token embedding 类型（`token_embedding_type`）："
                 f"**{cfg['quantization']['token_embedding_type']}**"
             )
         overrides = cfg["quantization"]["tensor_type_overrides"]
         if overrides:
-            lines.append(f"- tensor_type_overrides ({len(overrides)}):")
+            lines.append(
+                f"- 张量类型覆盖（`tensor_type_overrides`，{len(overrides)} 项）："
+            )
             for o in overrides:
                 lines.append(f"    - `{o['pattern']}` → **{o['type']}**")
         lines.append(
-            f"- imatrix: "
-            f"{'used' if cfg['quantization'].get('use_imatrix') else 'not used'}"
+            f"- imatrix："
+            f"{'已使用' if cfg['quantization'].get('use_imatrix') else '未使用'}"
         )
 
         evaluation = self._evaluation_summary()
         if evaluation is not None:
-            lines.append("\n## Perplexity comparison\n")
-            lines.append("| Model | GGUF | PPL | Standard error |")
+            lines.append("\n## PPL 对比\n")
+            lines.append("| 类型 | GGUF | PPL | 标准误差 |")
             lines.append("| --- | --- | ---: | ---: |")
             for label in ("baseline", "quantized"):
                 value = evaluation[label]
                 if value is not None:
+                    display_label = "基线" if label == "baseline" else "量化后"
                     lines.append(
-                        f"| {label} | `{value['model']}` | {value['ppl']} | "
+                        f"| {display_label} | `{value['model']}` | {value['ppl']} | "
                         f"{value['stderr']} |"
                     )
             comparison = evaluation["comparison"]
             if comparison is not None:
                 lines.append("")
                 lines.append(
-                    f"- ppl_delta: `{comparison['ppl_delta']:+}`"
+                    f"- PPL 变化：`{comparison['ppl_delta']:+}`"
                 )
                 relative = comparison["ppl_relative_change_percent"]
                 if relative is not None:
                     lines.append(
-                        f"- ppl_relative_change_percent: `{relative:+}%`"
+                        f"- PPL 相对变化：`{relative:+}%`"
                     )
-        lines.append("\n## Inputs (fingerprinted)\n")
+        lines.append("\n## 输入指纹\n")
         for key, val in self.manifest["inputs"].items():
             if val is None:
                 continue
             if val.get("exists") is False:
-                lines.append(f"- **{key}**: `{val['path']}` *(missing)*")
+                lines.append(f"- **{key}**：`{val['path']}` *（缺失）*")
             elif val.get("kind") == "directory":
                 lines.append(
-                    f"- **{key}**: `{val['path']}`  \n"
+                    f"- **{key}**：`{val['path']}`  \n"
                     f"  tree_sha256=`{val['tree_sha256']}` "
-                    f"files={val['file_count']:,} size={val['size_bytes']:,} B"
+                    f"文件数={val['file_count']:,} 大小={val['size_bytes']:,} B"
                 )
             else:
                 lines.append(
-                    f"- **{key}**: `{val['path']}`  \n"
-                    f"  sha256=`{val['sha256']}` size={val['size_bytes']:,} B"
+                    f"- **{key}**：`{val['path']}`  \n"
+                    f"  sha256=`{val['sha256']}` 大小={val['size_bytes']:,} B"
                 )
 
-        lines.append("\n## Outputs (fingerprinted)\n")
+        lines.append("\n## 输出指纹\n")
         if not self.manifest["outputs"]:
-            lines.append("_(no outputs generated)_")
+            lines.append("_（未生成输出）_")
         for key, val in self.manifest["outputs"].items():
             if val is None:
                 continue
             lines.append(
-                f"- **{key}**: `{val['path']}`  \n"
-                f"  sha256=`{val['sha256']}` size={val['size_bytes']:,} B"
+                f"- **{key}**：`{val['path']}`  \n"
+                f"  sha256=`{val['sha256']}` 大小={val['size_bytes']:,} B"
             )
 
-        lines.append("\n## Stages\n")
+        lines.append("\n## 执行阶段\n")
         for r in self.results:
             if r.skipped:
                 lines.append(
-                    f"### {r.name} — *skipped* ({r.skip_reason})\n"
+                    f"### {r.name} — *已跳过*（{_skip_reason_zh(r.skip_reason)}）\n"
                 )
                 continue
             lines.append(
-                f"### {r.name} — exit={r.exit_code} elapsed={r.elapsed_s:.2f}s\n"
+                f"### {r.name} — 退出码={r.exit_code}，"
+                f"耗时={r.elapsed_s:.2f} 秒\n"
             )
             lines.append("```bash")
             lines.append(format_cmd(r.cmd or []))
             lines.append("```\n")
             if r.log_file:
-                lines.append(f"log: `{r.log_file.name}`\n")
+                lines.append(f"日志：`{r.log_file.name}`\n")
             if r.extra:
-                lines.append(f"extra: `{json.dumps(r.extra, ensure_ascii=False)}`\n")
+                lines.append(
+                    f"附加信息：`{json.dumps(r.extra, ensure_ascii=False)}`\n"
+                )
 
         with report.open("w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
