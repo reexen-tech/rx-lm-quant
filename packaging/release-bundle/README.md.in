@@ -108,6 +108,34 @@ docker run --rm --gpus all \
 会重新执行。修改评测集不会使中间或量化 GGUF 失效；使用 `--force` 可以重建全部
 阶段。
 
+## 交互式调试
+
+标准流程建议使用前述一次性命令。需要检查挂载路径、配置内容或底层工具时，可以
+使用相同挂载进入容器：
+
+```bash
+docker run --rm -it --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v ~/rx-lm-quant-user-test:/workspace \
+  rx-lm-quant:@DATE_TAG@-cu126
+```
+
+镜像默认进入 `/workspace` 下的 Bash。可以在容器内检查路径并运行预检：
+
+```bash
+pwd
+ls -la /models /datasets /workspace/examples/config
+cat /workspace/examples/config/llm_quant.json
+rx-lm-quant --dry-run /workspace/examples/config/llm_quant.json
+```
+
+确认无误后，可以在容器内去掉 `--dry-run` 执行量化。输入模型和数据以只读方式
+挂载，配置、GGUF、报告及日志应保存在 `/workspace` 中；退出后容器会被删除，
+`~/rx-lm-quant-user-test` 中的文件仍会保留。
+
 ## CPU 镜像
 
 CPU 归档只在发布包包含 `cpu` 变体时可用。加载方式与 GPU 镜像相同。运行时使用
