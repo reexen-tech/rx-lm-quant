@@ -1,35 +1,32 @@
 # rx-lm-quant @DATE_TAG@
 
-本发布包包含以下 Linux x86_64 runtime 镜像：`@TARGETS@`。
+本发布包提供可直接运行的 Linux x86_64 runtime 镜像，不需要 rx-lm-quant 源码
+仓库。包内镜像变体为：`@TARGETS@`。
 
-## 运行要求
+## 选择镜像
 
-加载归档需要 Docker 和 `zstd`。GPU 镜像还要求 NVIDIA GPU、NVIDIA Container
-Toolkit，以及满足下表要求的驱动：
+宿主机需要 Docker 和 `zstd`。GPU 镜像还要求 NVIDIA Container Toolkit、兼容的
+NVIDIA 驱动和 GPU 计算能力。
 
 | 变体 | CUDA | Python | 最低驱动 |
 | --- | --- | --- | --- |
-| `cpu` | - | 3.10 | - |
 | `cu118` | 11.8 | 3.10 | 520.61.05 |
 | `cu126` | 12.6 | 3.10 | 560.35.05 |
 | `cu130` | 13.0 | 3.12 | 580.126.20 |
+| `cpu` | - | 3.10 | - |
 
-实际可用变体以本发布包首行的镜像列表为准。
+实际可用变体以发布包中的归档文件为准。GPU 用户可以通过 `nvidia-smi` 查看宿主机
+驱动版本；容器使用镜像内的 CUDA 用户态环境，本地 `nvcc` 版本不决定镜像选择。
 
-## 完整性校验
+## 校验和加载
 
-在发布包目录执行：
+在发布包目录校验全部文件：
 
 ```bash
 sha256sum --check --strict SHA256SUMS
 ```
 
-全部文件显示 `OK` 且命令退出码为 `0` 时，归档完整。
-
-## 加载 GPU 镜像
-
-以下示例加载 CUDA 12.6 镜像。发布包不包含 `cu126` 时，将命令中的变体替换为包内
-GPU 变体：
+全部文件显示 `OK` 后，选择一个镜像归档加载。以下示例使用 CUDA 12.6：
 
 ```bash
 zstd -dc rx-lm-quant-@DATE_TAG@-cu126-linux-amd64.tar.zst | docker load
@@ -38,22 +35,40 @@ docker run --rm --gpus all \
   rx-lm-quant --help
 ```
 
-CLI 输出帮助且退出码为 `0` 表示镜像可以启动。
+CLI 输出帮助且退出码为 `0` 时，镜像可以启动。
 
-## 加载 CPU 镜像
+## 准备输入和配置
 
-CPU 镜像不要求 NVIDIA Container Toolkit。以下命令适用于包含 `cpu` 的发布包：
+量化任务需要模型目录或浮点 GGUF，以及一个可写工作目录。GPTQ、AWQ、SmoothQuant
+和 SpinQuant 还需要本地 JSONL 校准集；直接 block-64 量化可以选择文本数据生成
+imatrix。PPL 评测使用普通文本文件。
+
+发布包的 `examples/config/` 提供以下 v1 配置示例：
+
+| 示例 | 方法 |
+| --- | --- |
+| `llm_quant.json` | 直接 block-64 量化 |
+| `llm_quant_gptq.json` | GPTQ |
+| `llm_quant_awq.json` | AWQ |
+| `llm_quant_smoothquant.json` | SmoothQuant |
+| `llm_quant_spinquant.json` | SpinQuant R1 + GPTQ |
+
+在发布包目录中执行以下命令，在个人目录创建 workspace，再把整个 `examples/`
+复制过去。这样配置参考和所有方法示例会一起保留：
 
 ```bash
-zstd -dc rx-lm-quant-@DATE_TAG@-cpu-linux-amd64.tar.zst | docker load
-docker run --rm \
-  rx-lm-quant:@DATE_TAG@-cpu \
-  rx-lm-quant --help
+mkdir -p ~/rx-lm-quant-user-test
+cp -a examples ~/rx-lm-quant-user-test/
 ```
 
-## 预检配置
+默认配置位于 `~/rx-lm-quant-user-test/examples/config/llm_quant.json`。JSON 使用
+容器内路径；下文把宿主机模型、数据和 workspace 分别挂载为 `/models`、
+`/datasets` 和 `/workspace`。宿主机目录结构与示例不一致时，再参考复制出的
+`~/rx-lm-quant-user-test/examples/config/README.md` 修改路径和参数。
 
-准备模型、数据集、v1 配置和可写工作目录后执行：
+## 预检
+
+先使用 dry-run 检查配置、路径和执行阶段：
 
 ```bash
 docker run --rm --gpus all \
@@ -61,17 +76,17 @@ docker run --rm --gpus all \
   -e HOME=/tmp \
   -v /path/to/models:/models:ro \
   -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
+  -v ~/rx-lm-quant-user-test:/workspace \
   rx-lm-quant:@DATE_TAG@-cu126 \
-  rx-lm-quant --dry-run /workspace/config.json
+  rx-lm-quant --dry-run /workspace/examples/config/llm_quant.json
 ```
 
-预检退出码为 `0`，并显示正确的模型、方法、格式、目标 GGUF 和阶段列表时，配置与
-挂载有效。
+预检成功时会显示模型、方法、格式、目标 GGUF 和阶段列表，不会执行实际量化。增加
+`--verbose` 可以查看底层命令。
 
 ## 执行量化
 
-使用与预检相同的输入执行量化：
+确认预检结果后，使用相同挂载执行任务：
 
 ```bash
 docker run --rm --gpus all \
@@ -79,33 +94,22 @@ docker run --rm --gpus all \
   -e HOME=/tmp \
   -v /path/to/models:/models:ro \
   -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
+  -v ~/rx-lm-quant-user-test:/workspace \
   rx-lm-quant:@DATE_TAG@-cu126 \
-  rx-lm-quant /workspace/config.json
+  rx-lm-quant /workspace/examples/config/llm_quant.json
 ```
 
-成功运行的退出码为 `0`，配置的输出目录包含 block-64 GGUF、`manifest.json`、
-`resolved_config.json`、`experiment_report.md` 和阶段日志。
+执行成功时，终端输出最终 GGUF、可选 PPL、输出目录和总耗时。输出目录包含 GGUF、
+`manifest.json`、`resolved_config.json`、`experiment_report.md`、阶段日志和缓存
+sidecar。
 
-CPU 发布包适用于直接 block-64 量化。确认配置中的 `quant` 使用字符串形式后执行：
+再次运行相同配置时，匹配的转换、校准和量化产物会自动复用，PPL 会重新执行。
+修改评测集不会使量化 GGUF 失效；使用 `--force` 可以重建全部阶段。
 
-```bash
-docker run --rm \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
-  rx-lm-quant:@DATE_TAG@-cpu \
-  rx-lm-quant /workspace/config.json
-```
+## CPU 镜像
 
-CPU 量化需要足够的系统内存。
-
-匹配的转换、imatrix 和量化产物通过 `.rx-cache.json` 自动复用。修改评测数据不会
-使量化 GGUF 失效；`--force` 会重建全部阶段。
-
-校准方法要求挂载本地 JSONL 数据。配置示例位于发布包的 `examples/config/`；使用
-前需要复制到工作目录，并把占位路径改为实际容器路径。
+CPU 归档只在发布包包含 `cpu` 变体时可用。加载方式与 GPU 镜像相同。运行时使用
+`rx-lm-quant:@DATE_TAG@-cpu` 并移除 `--gpus all`。CPU 镜像适用于直接 block-64
+量化，并需要足够的系统内存。
 
 镜像中的 Python 包版本为 `@VERSION@`。
