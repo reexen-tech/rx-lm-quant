@@ -1,7 +1,7 @@
 # 用户指南
 
 本文档说明如何选择并加载 runtime 镜像、准备输入、执行量化、确认结果和处理常见
-错误。配置字段的权威说明位于[配置参考](../examples/config/README.md)。
+错误。配置字段说明见[配置说明](../examples/config/README.md)。
 
 ## 选择镜像
 
@@ -44,14 +44,28 @@ docker image inspect rx-lm-quant:v1.0.0-cu126 >/dev/null
 4. 保存配置和结果的可写工作目录。
 
 校准数据应代表实际输入分布。少量数据适用于接口冒烟，不作为正式精度结论的
-依据。GPTQ、AWQ、SmoothQuant 和 SpinQuant 的模型适配范围见
-[配置参考](../examples/config/README.md)。下文假设宿主机使用以下目录：
+依据。下文假设宿主机使用以下目录：
 
 ```text
 /path/to/models/       模型
 /path/to/datasets/     校准与评测数据
 /path/to/workspace/    配置、结果和日志
 ```
+
+### 支持的模型
+
+直接 block-64 量化适用于内嵌 HuggingFace-to-GGUF converter 能够转换的模型。
+校准方法通过结构适配器支持以下模型族：
+
+| 模型族 | GPTQ | AWQ | SmoothQuant | SpinQuant |
+| --- | --- | --- | --- | --- |
+| Qwen2 | 支持 | 支持 | 支持 | 支持 |
+| Qwen3 | 支持 | 支持 | 支持 | 支持 |
+| Qwen3.5 dense | 支持 | 支持 | 支持 | 支持 |
+| Qwen3.5 MoE | 支持 | 支持 | 支持 | 支持 |
+
+该矩阵表示源码包含对应结构适配和导出路径。具体模型尺寸、Transformers 版本、设备
+内存和校准覆盖仍需在目标环境验证；结构不匹配时 exporter 返回非零退出码。
 
 ## 编写配置
 
@@ -165,7 +179,7 @@ GPTQ 导出元数据也不是模型。已经 packed 的 GGUF 不要再量化一�
 ### 配置包含未知字段
 
 v1 配置接口会拒绝未知字段，并在错误中返回字段名称。根据
-[配置参考](../examples/config/README.md)修改原始用户配置。
+[配置说明](../examples/config/README.md)修改原始用户配置。
 
 ### 校准方法提示缺少数据
 
@@ -210,5 +224,5 @@ GPTQ、AWQ、SmoothQuant 和 SpinQuant 要求 `quant.calibration` 指向本地 `
 - SpinQuant 使用 R1；R2/R4 需要配套的推理运行时实现。v1 不提供 QoQ。
 - 量化会改变数值，不保证与原始浮点输出一致，也不保证达到某一 PPL 或任务分数。
 - 模型权重、校准和评测数据的权利由使用方负责。不要传入无权使用的数据。
-- 用户接口由配置参考中列出的字段组成，底层 llama.cpp 参数由 pipeline 管理。
-- 本工具不承诺某一芯片或 SDK 能加载产物。最低驱动兼容性需要在对应机器上验收。
+- 用户接口由配置说明中列出的字段组成，底层 llama.cpp 参数由 pipeline 管理。
+- 本工具不承诺某一芯片或 SDK 能加载产物。最低驱动兼容性需要在对应最低驱动机器上验收。

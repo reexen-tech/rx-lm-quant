@@ -109,7 +109,7 @@ K-quant。下列张量保持输入精度：
 5. resolved config 写入输出目录供审计。
 
 未知用户字段和非法组合在任何工具启动前失败。配置字段和默认值由
-[配置参考](../examples/config/README.md)维护。
+[配置说明](../examples/config/README.md)维护。
 
 ## 缓存与制品
 

@@ -5,7 +5,7 @@ JSON 驱动的大模型量化流水线。用户通过 v1 配置描述模型、�
 
 ## 用法
 
-配置字段和完整容器流程分别见[配置参考](../examples/config/README.md)与
+配置字段和完整容器流程分别见[配置说明](../examples/config/README.md)与
 [用户指南](../docs/user-guide.md)。在源码仓库根目录安装项目、准备 native 工具并
 修改示例路径后，可以执行：
 

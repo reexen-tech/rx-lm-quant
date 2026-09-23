@@ -75,7 +75,7 @@ docker run --rm --gpus all \
 ## 文档
 
 - [用户指南](docs/user-guide.md)：镜像选择、完整运行流程、输出和常见问题。
-- [配置参考](examples/config/README.md)：v1 字段、默认值、错误行为和示例。
+- [配置说明](examples/config/README.md)：字段、默认值、错误行为和示例。
 - [系统架构](docs/architecture.md)：模块、接口、数据流、缓存和制品关系。
 - [构建与发布](docs/Release_packaging.md)：环境镜像、产品镜像、验证和导出。
 - [贡献指南](CONTRIBUTING.md)：开发环境、测试和提交要求。

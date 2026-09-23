@@ -2,8 +2,7 @@
 
 源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
 
-本发布包提供可直接运行的 Linux x86_64 runtime 镜像，不需要 rx-lm-quant 源码
-仓库。包内镜像变体为：`@TARGETS@`。首次运行按以下三个步骤完成。
+本发布包提供可直接运行的 Linux x86_64 runtime 镜像。包内镜像变体为：`@TARGETS@`。首次运行按以下三个步骤完成。
 
 ## 步骤 1：选择并加载镜像
 
@@ -18,7 +17,6 @@ GPU 计算能力。
 
 实际可用变体以发布包中的归档文件为准。GPU 用户可以通过 `nvidia-smi` 查看宿主机
 驱动版本；容器使用镜像内的 CUDA 用户态环境，本地 `nvcc` 版本不决定镜像选择。
-runtime 镜像默认以 group 64 启用 SageAttention A8W8，该行为不需要在 JSON 中配置。
 
 ### 校验并加载
 
@@ -45,7 +43,7 @@ CLI 输出帮助且退出码为 `0` 时，镜像可以启动。
 和 SpinQuant 还需要本地 JSONL 校准集；直接 block-64 量化可以选择文本数据生成
 imatrix。PPL 评测使用普通文本文件。
 
-发布包的 `examples/config/` 提供以下 v1 配置示例：
+发布包的 `examples/config/` 提供以下配置示例：
 
 | 示例 | 方法 |
 | --- | --- |
@@ -56,17 +54,17 @@ imatrix。PPL 评测使用普通文本文件。
 | `llm_quant_spinquant.json` | SpinQuant R1 + GPTQ |
 
 在发布包目录中执行以下命令，在个人目录创建 workspace，再把整个 `examples/`
-复制过去。这样配置参考和所有方法示例会一起保留：
+复制过去。
 
 ```bash
-mkdir -p ~/rx-lm-quant-user-test
-cp -a examples ~/rx-lm-quant-user-test/
+mkdir -p ~/rx-lm-quant-user
+cp -a examples ~/rx-lm-quant-user/
 ```
 
-默认配置位于 `~/rx-lm-quant-user-test/examples/config/llm_quant.json`。JSON 使用
+默认配置位于 `~/rx-lm-quant-user/examples/config/llm_quant.json`。JSON 使用
 容器内路径；下文把宿主机模型、数据和 workspace 分别挂载为 `/models`、
 `/datasets` 和 `/workspace`。宿主机目录结构与示例不一致时，再参考复制出的
-`~/rx-lm-quant-user-test/examples/config/README.md` 修改路径和参数。
+`~/rx-lm-quant-user/examples/config/README.md` 修改路径和参数。
 
 ## 步骤 3：执行量化
 
@@ -78,7 +76,7 @@ docker run --rm --gpus all \
   -e HOME=/tmp \
   -v /path/to/models:/models:ro \
   -v /path/to/datasets:/datasets:ro \
-  -v ~/rx-lm-quant-user-test:/workspace \
+  -v ~/rx-lm-quant-user:/workspace \
   rx-lm-quant:@DATE_TAG@-cu126 \
   rx-lm-quant /workspace/examples/config/llm_quant.json
 ```
@@ -92,10 +90,10 @@ docker run --rm --gpus all \
 会重新执行。修改评测集不会使中间或量化 GGUF 失效；使用 `--force` 可以重建全部
 阶段。
 
-## 交互式调试
+## 进入容器运行
 
-标准流程建议使用前述一次性命令。需要检查挂载路径、配置内容或底层工具时，可以
-使用相同挂载进入容器：
+需要连续执行多个量化任务或反复调整配置时，可以先使用相同挂载进入容器。宿主机
+只需执行一次完整的 `docker run`：
 
 ```bash
 docker run --rm -it --gpus all \
@@ -103,25 +101,16 @@ docker run --rm -it --gpus all \
   -e HOME=/tmp \
   -v /path/to/models:/models:ro \
   -v /path/to/datasets:/datasets:ro \
-  -v ~/rx-lm-quant-user-test:/workspace \
+  -v ~/rx-lm-quant-user:/workspace \
   rx-lm-quant:@DATE_TAG@-cu126
 ```
 
-镜像默认进入 `/workspace` 下的 Bash。可以在容器内检查路径和配置内容：
-
-```bash
-pwd
-ls -la /models /datasets /workspace/examples/config
-cat /workspace/examples/config/llm_quant.json
-```
-
-确认无误后，在容器内执行：
+镜像默认进入 `/workspace` 下的 Bash。之后只需在容器内执行 CLI：
 
 ```bash
 rx-lm-quant /workspace/examples/config/llm_quant.json
 ```
 
-输入模型和数据以只读方式挂载，配置、GGUF、报告及日志应保存在 `/workspace` 中；
-退出后容器会被删除，`~/rx-lm-quant-user-test` 中的文件仍会保留。
-
-镜像中的 Python 包版本为 `@VERSION@`。
+修改挂载目录中的 JSON 后，可以重复执行同一条 CLI 命令，不需要重新输入 Docker
+挂载参数。输入模型和数据以只读方式挂载，配置、GGUF、报告及日志应保存在
+`/workspace` 中；退出后容器会被删除，`~/rx-lm-quant-user` 中的文件仍会保留。
