@@ -994,6 +994,21 @@ def test_cli_help_is_chinese():
         "show this help message" not in help_text,
         "default argparse help is still English",
     )
+    expect("--dry-run" not in help_text, "CLI still advertises --dry-run")
+
+
+def test_cli_rejects_dry_run():
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            pipeline_mod._build_cli_parser().parse_args(
+                ["--dry-run", "config.json"]
+            )
+        except SystemExit as exc:
+            expect(exc.code == 2, "unknown --dry-run exit code")
+        else:
+            raise AssertionError("--dry-run was accepted")
+    expect("错误" in stderr.getvalue(), "unknown --dry-run error is not Chinese")
 
 
 def test_cli_argument_error_is_chinese():

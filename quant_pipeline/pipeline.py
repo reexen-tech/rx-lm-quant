@@ -350,20 +350,6 @@ class LLMQuantPipeline:
             return Path(gguf_path).resolve()
         return hf_intermediate_gguf_path(config)
 
-    def print_plan(self, *, verbose: bool = False) -> None:
-        plan = self.plan()
-        cfg = self.config
-        print("[rx-lm-quant] 执行计划")
-        print(f"  模型：     {cfg['model'].get('hf_path') or cfg['model'].get('gguf_path')}")
-        print(f"  量化方法： {cfg['quantization']['method']}")
-        print(f"  量化格式： {cfg['quantization']['default_type']}")
-        print(f"  输出文件： {quantized_path(cfg)}")
-        print(f"  执行阶段： {', '.join(plan) if plan else '无'}")
-        if verbose:
-            for name, cmd in plan.items():
-                print(f"\n# 阶段：{name}")
-                print(format_cmd(cmd))
-
     # --- helpers -------------------------------------------------------
 
     def _setup_output_dir(self) -> None:
@@ -942,11 +928,6 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("-h", "--help", action="help", help="显示帮助信息并退出")
     p.add_argument("config", type=Path, metavar="CONFIG", help="JSON 配置文件路径")
     p.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="显示解析后的执行计划并退出，不调用量化工具",
-    )
-    p.add_argument(
         "--force",
         action="store_true",
         help="忽略已有产物缓存，重新执行全部流程阶段",
@@ -969,9 +950,6 @@ def _cli() -> None:
             force=args.force,
             verbose=args.verbose,
         )
-        if args.dry_run:
-            pipe.print_plan(verbose=args.verbose)
-            return
         summary = pipe.run()
     except (ConfigError, FileNotFoundError, RuntimeError, ValueError) as exc:
         p.exit(2, f"rx-lm-quant: 错误：{exc}\n")

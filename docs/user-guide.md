@@ -87,26 +87,7 @@ CUDA runtime 默认以 group 64 启用 SageAttention A8W8，该行为属于产�
 
 ## 运行任务
 
-先在任意宿主机目录执行预检：
-
-```bash
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
-  rx-lm-quant:v1.0.0-cu126 \
-  rx-lm-quant --dry-run /workspace/config.json
-```
-
-预检成功满足以下条件：
-
-- 进程退出码为 `0`；
-- 输出显示正确的模型、量化方法、格式和目标 GGUF；
-- `stages` 包含预期的转换、校准、量化、基线评测和量化后评测阶段。
-
-需要检查底层命令时，在 `--dry-run` 后增加 `--verbose`。确认计划后执行量化：
+在任意宿主机目录执行量化：
 
 ```bash
 docker run --rm --gpus all \
@@ -118,6 +99,9 @@ docker run --rm --gpus all \
   rx-lm-quant:v1.0.0-cu126 \
   rx-lm-quant /workspace/config.json
 ```
+
+配置检查失败时，命令在启动底层工具前以非零退出码返回，并打印简短错误。需要查看
+实际调用的 llama.cpp 命令时，加上 `--verbose`。
 
 每个阶段将标准输出和错误输出写入配置的 `output` 目录。启用评测时，pipeline 先
 评测中间浮点 GGUF，再评测最终量化 GGUF，并输出 PPL 的绝对变化和相对变化。命令

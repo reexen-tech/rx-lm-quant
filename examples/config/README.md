@@ -1,7 +1,7 @@
 # rx-lm-quant 配置 v1
 
 本文件是用户配置的权威参考。`rx-lm-quant` CLI 在进程启动时读取一份 JSON，校验
-模型、量化方法和数据路径，再生成底层工具的执行计划。二进制路径、BF16 scale、
+模型、量化方法和数据路径，再调用底层工具完成量化。二进制路径、BF16 scale、
 GPU offload、缓存、resume、imatrix 参数和报告文件由 pipeline 管理。
 
 ## 最小配置
@@ -233,8 +233,8 @@ pipeline 会根据缓存签名重建受影响的阶段。
 - 方法与格式、高级字段或 mixed precision 组合不兼容；
 - `advanced` 中要求正整数或限定范围的数值字段不合法。
 
-CLI 默认输出简短错误且不显示 Python traceback。先使用 `--dry-run` 检查解析结果和
-阶段计划，使用 `--verbose` 查看完整底层命令。
+CLI 默认输出简短错误且不显示 Python traceback。需要查看完整底层命令时使用
+`--verbose`。
 
 ## 缓存与重新校准
 
@@ -253,20 +253,18 @@ rx-lm-quant --force /path/to/config.json
 并按实际挂载修改 JSON。完整的镜像加载与容器命令见
 [用户指南](../../docs/user-guide.md)。
 
-在源码仓库根目录安装项目并准备 native 工具后，可以预检一个已修改的示例：
+在源码仓库根目录安装项目并准备 native 工具后，可以运行一个已修改路径的示例：
 
 ```bash
-rx-lm-quant --dry-run examples/config/llm_quant.json
+rx-lm-quant examples/config/llm_quant.json
 ```
 
 runtime 镜像中的原始示例位于 `/opt/rx-lm-quant/examples/config/`。实际任务应把
 修改后的配置保存在已挂载的 `/workspace` 中，并按照用户指南执行
 `/workspace/config.json`。
 
-预检成功时命令退出码为 `0`，输出包含模型、方法、格式、目标 GGUF 和阶段列表。
-去掉 `--dry-run` 后执行量化；结果写入配置的 `output`，并至少生成目标 GGUF 和
-`reports/manifest.json`。示例路径是公开占位值，正式精度评估需要使用代表性校准
-数据。
+命令退出码为 `0`，且目标 GGUF 和 `reports/manifest.json` 均存在时，量化成功。
+示例路径是公开占位值，正式精度评估需要使用代表性校准数据。
 
 | 文件 | 用途 |
 | --- | --- |

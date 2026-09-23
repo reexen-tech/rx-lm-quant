@@ -34,7 +34,7 @@ NVIDIA Container Toolkit、兼容驱动、模型目录、评测数据和可写�
 }
 ```
 
-在任意宿主机目录执行预检：
+在任意宿主机目录执行量化：
 
 ```bash
 docker run --rm --gpus all \
@@ -44,11 +44,11 @@ docker run --rm --gpus all \
   -v /path/to/datasets:/datasets:ro \
   -v /path/to/workspace:/workspace \
   rx-lm-quant:v1.0.0-cu126 \
-  rx-lm-quant --dry-run /workspace/config.json
+  rx-lm-quant /workspace/config.json
 ```
 
-预检成功时，命令退出码为 `0`，并输出模型、方法、格式、目标 GGUF 和执行阶段。
-去掉 `--dry-run` 后执行量化。成功运行会在 `output` 目录生成：
+配置检查失败时，命令在启动底层工具前以非零退出码返回，并打印简短错误。需要查看
+实际调用的 llama.cpp 命令时，加上 `--verbose`。成功运行会在 `output` 目录生成：
 
 - `gguf/`：中间与最终 GGUF；
 - `calibration/`：imatrix 和 activation scale cache；
