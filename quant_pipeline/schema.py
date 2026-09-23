@@ -5,7 +5,7 @@ User-facing config (v1) is minimal::
     {"model": "/path/to/hf_model_dir", "quant": "Q4_0_64"}
 
 Resolved pipeline config expands defaults, injects binary paths, and is
-written to ``resolved_config.json`` for audit.
+written to ``reports/resolved_config.json`` for audit.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+from .artifacts import OutputLayout
 
 
 RESOLVED_CONFIG_SCHEMA_VERSION = "1"
@@ -599,17 +601,22 @@ def imatrix_path(cfg: Dict[str, Any]) -> Optional[Path]:
         return None
     if cal.get("reuse_imatrix"):
         return Path(cal["reuse_imatrix"]).resolve()
-    out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-    return out_dir / cal["imatrix_output"]
+    return OutputLayout.from_config(cfg).calibration / cal["imatrix_output"]
 
 
 def quantized_path(cfg: Dict[str, Any]) -> Path:
-    out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-    return out_dir / cfg["quantization"]["output_quantized"]
+    return (
+        OutputLayout.from_config(cfg).gguf
+        / cfg["quantization"]["output_quantized"]
+    )
 
 
 def hf_intermediate_gguf_path(cfg: Dict[str, Any]) -> Path:
-    """GGUF produced from HF conversion inside output_dir."""
-    out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-    stem = Path(cfg["model"]["hf_path"]).name if cfg["model"].get("hf_path") else "model"
-    return out_dir / f"{stem}-{cfg['conversion']['outtype']}.gguf"
+    """GGUF produced from HF conversion inside the run's GGUF directory."""
+    stem = (
+        Path(cfg["model"]["hf_path"]).name
+        if cfg["model"].get("hf_path")
+        else "model"
+    )
+    filename = f"{stem}-{cfg['conversion']['outtype']}.gguf"
+    return OutputLayout.from_config(cfg).gguf / filename

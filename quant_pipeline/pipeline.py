@@ -2,15 +2,15 @@
 
 Stage order:
 
-    1. Resolve config + write ``resolved_config.json`` to ``output_dir``.
+    1. Resolve config + write ``reports/resolved_config.json``.
     2. Hash all input artifacts (model, dataset, binaries) for the manifest.
     3. Convert Hugging Face weights to an all-BF16 GGUF by default when needed.
     4. (optional) Evaluate the intermediate GGUF as the PPL baseline.
     5. (optional) Run ``llama-imatrix`` to produce the importance matrix.
     6. Run ``llama-quantize`` with translated CLI flags.
     7. (optional) Evaluate the quantized GGUF and compare it with the baseline.
-    8. Write a Markdown report capturing every command, log file path,
-       artifact hash and elapsed time.
+    8. Write a Markdown report under ``reports/`` capturing every command,
+       log path, artifact hash and elapsed time.
 
 The whole stage graph is deterministic given the JSON: re-running it
 always produces the same command lines, and the manifest captures the
@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .artifacts import OutputLayout
 from .cache import CacheDecision, PipelineCache, sage_runtime_settings
 from .cli import (
     build_imatrix_cmd,
@@ -214,7 +215,8 @@ class LLMQuantPipeline:
         from . import __version__
 
         self.config: Dict[str, Any] = resolve_config(config)
-        self.output_dir: Path = Path(self.config["experiment"]["output_dir"]).resolve()
+        self.layout = OutputLayout.from_config(self.config)
+        self.output_dir = self.layout.root
         self.cache = PipelineCache(self.config, version=__version__, force=force)
         self.verbose = verbose
         self.method_plan: MethodPlan = plan_quantization_method(
@@ -370,7 +372,7 @@ class LLMQuantPipeline:
                 raise ConfigError(
                     f"输出路径已存在，但不是目录：{self.output_dir}"
                 )
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.layout.ensure()
 
     def _reuse_cached_stage(
         self, stage: str, artifact: Path, decision: CacheDecision
@@ -414,7 +416,7 @@ class LLMQuantPipeline:
     def _save_resolved_config(self) -> None:
         if not self.config["report"]["save_resolved_config"]:
             return
-        path = self.output_dir / "resolved_config.json"
+        path = self.layout.reports / "resolved_config.json"
         with path.open("w", encoding="utf-8") as fh:
             json.dump(self.config, fh, indent=2, ensure_ascii=False)
 
@@ -495,7 +497,7 @@ class LLMQuantPipeline:
         }
 
     def _write_manifest(self) -> None:
-        path = self.output_dir / "manifest.json"
+        path = self.layout.reports / "manifest.json"
         with path.open("w", encoding="utf-8") as fh:
             json.dump(self.manifest, fh, indent=2, ensure_ascii=False)
 
@@ -515,7 +517,7 @@ class LLMQuantPipeline:
             self.results.append(res)
             return res
 
-        log_file = self.output_dir / f"{name}.log"
+        log_file = self.layout.logs / f"{name}.log"
         env = os.environ.copy()
         ld = self.config["binaries"].get("ld_library_path")
         if ld:
@@ -786,7 +788,7 @@ class LLMQuantPipeline:
     def _write_markdown_report(self) -> None:
         cfg = self.config
         exp = cfg["experiment"]
-        report = self.output_dir / cfg["report"]["markdown_name"]
+        report = self.layout.reports / cfg["report"]["markdown_name"]
         lines: List[str] = []
 
         lines.append(f"# rx-lm-quant 实验报告：`{exp['name']}`")
@@ -911,7 +913,9 @@ class LLMQuantPipeline:
             lines.append(format_cmd(r.cmd or []))
             lines.append("```\n")
             if r.log_file:
-                lines.append(f"日志：`{r.log_file.name}`\n")
+                lines.append(
+                    f"日志：`{r.log_file.relative_to(self.output_dir)}`\n"
+                )
             if r.extra:
                 lines.append(
                     f"附加信息：`{json.dumps(r.extra, ensure_ascii=False)}`\n"

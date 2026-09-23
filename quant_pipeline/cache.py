@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .artifacts import OutputLayout
+
 
 CACHE_SCHEMA_VERSION = 1
 _HASHED_ARTIFACT_STAGES = {"preprocess", "imatrix", "quantize"}
@@ -331,8 +333,7 @@ class PipelineCache:
         quantization = cfg["quantization"]
         if quantization.get("method", "rtn") in {"gptq", "spinquant"}:
             method = quantization["method"]
-            output_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-            marker = output_dir / f"{method}-hf" / (
+            marker = OutputLayout.from_config(cfg).method_staging(method) / (
                 "gptq_export_meta.json"
                 if method == "gptq"
                 else "spinquant_export_meta.json"

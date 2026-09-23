@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Literal
 
+from .artifacts import OutputLayout
 from .schema import quantized_path
 
 
@@ -52,8 +53,7 @@ class GPTQMethod(QuantizationMethod):
         quantization = config["quantization"]
         options = quantization["method_config"]
         calibration = options["calibration"]
-        output_dir = Path(config["experiment"]["output_dir"]).resolve()
-        prepared_hf = output_dir / "gptq-hf"
+        prepared_hf = OutputLayout.from_config(config).method_staging(self.name)
         marker = prepared_hf / "gptq_export_meta.json"
         format_name = quantization["default_type"]
         bits = "8" if format_name == "Q8_0_64" else "4"
@@ -98,9 +98,7 @@ class AWQMethod(QuantizationMethod):
         quantization = config["quantization"]
         options = quantization["method_config"]
         calibration = options["calibration"]
-        prepared_hf = (
-            Path(config["experiment"]["output_dir"]).resolve() / "awq-hf"
-        )
+        prepared_hf = OutputLayout.from_config(config).method_staging(self.name)
         command = [
             sys.executable,
             config["binaries"]["export_awq_hf"],
@@ -147,11 +145,9 @@ class SmoothQuantMethod(QuantizationMethod):
     def plan(self, config: Dict[str, Any], *, force: bool = False) -> MethodPlan:
         options = config["quantization"]["method_config"]
         calibration = options["calibration"]
-        prepared_hf = (
-            Path(config["experiment"]["output_dir"]).resolve()
-            / "smoothquant-hf"
-        )
-        act_scales = prepared_hf.parent / "smoothquant-act-scales.pt"
+        layout = OutputLayout.from_config(config)
+        prepared_hf = layout.method_staging(self.name)
+        act_scales = layout.calibration / "smoothquant-act-scales.pt"
         command = [
             sys.executable,
             config["binaries"]["export_smoothquant_hf"],
@@ -197,10 +193,7 @@ class SpinQuantMethod(QuantizationMethod):
         quantization = config["quantization"]
         options = quantization["method_config"]
         calibration = options["calibration"]
-        prepared_hf = (
-            Path(config["experiment"]["output_dir"]).resolve()
-            / "spinquant-hf"
-        )
+        prepared_hf = OutputLayout.from_config(config).method_staging(self.name)
         format_name = quantization["default_type"]
         bits = "8" if format_name == "Q8_0_64" else "4"
         command = [

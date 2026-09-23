@@ -50,12 +50,13 @@ docker run --rm --gpus all \
 预检成功时，命令退出码为 `0`，并输出模型、方法、格式、目标 GGUF 和执行阶段。
 去掉 `--dry-run` 后执行量化。成功运行会在 `output` 目录生成：
 
-- `<model>-<format>.gguf`；
-- `manifest.json`；
-- `resolved_config.json`；
-- `experiment_report.md`；
-- `perplexity_baseline.log` 和 `perplexity_quantized.log`；
-- 其他阶段日志和 `.rx-cache.json` 缓存 sidecar。
+- `gguf/`：中间与最终 GGUF；
+- `calibration/`：imatrix 和 activation scale cache；
+- `staging/`：量化方法的中间 HuggingFace 模型；
+- `logs/`：各阶段日志；
+- `reports/`：manifest、resolved config 和实验报告。
+
+`.rx-cache.json` 缓存 sidecar 与对应产物放在同一目录。
 
 配置包含 `eval` 时，终端和实验报告会同时给出基线 PPL、量化后 PPL、绝对变化和
 相对变化。

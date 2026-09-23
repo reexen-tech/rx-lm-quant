@@ -35,12 +35,13 @@ block-64 GGUF + 可选 PPL 基线对比
 | `quant_pipeline.methods` | resolved config → method plan | RTN、GPTQ、AWQ、SmoothQuant、SpinQuant adapter |
 | `quant_pipeline.pipeline` | config → summary | 阶段编排、执行、日志和报告 |
 | `quant_pipeline.cache` | stage + artifact → cache decision | 输入签名、sidecar 校验和复用 |
+| `quant_pipeline.artifacts` | output 根目录 → 制品布局 | 统一管理 GGUF、校准、staging、日志和报告目录 |
 | `quant_pipeline.cli` | resolved config → argv | 生成 native 工具命令 |
 | `quant_pipeline.paths` | 安装布局 → 工具路径 | 解析 runtime 和开发构建中的二进制 |
 | `llama.cpp` native 工具 | 命令行 | 转换、imatrix、量化和 PPL |
 
-用户和测试通过相同的 v1 schema 进入 pipeline。`resolved_config.json` 是审计制品，
-不属于稳定用户接口。
+用户和测试通过相同的 v1 schema 进入 pipeline。`reports/resolved_config.json` 是
+审计制品，不属于稳定用户接口。
 
 ## 数据流
 
@@ -100,12 +101,14 @@ imatrix 缓存签名包含 SageAttention 运行时设置，切换 Sage 路径后
 
 运行结束后生成以下审计制品：
 
-- `resolved_config.json`：完整解析配置；
-- `manifest.json`：输入、二进制和输出哈希；
-- `experiment_report.md`：配置摘要、阶段、基线与量化后 PPL 对比；
-- `perplexity_baseline.log`：中间浮点 GGUF 的评测输出；
-- `perplexity_quantized.log`：最终量化 GGUF 的评测输出；
-- 阶段日志：工具命令和输出。
+- `gguf/`：中间与最终 GGUF；
+- `calibration/`：imatrix 和 activation scale cache；
+- `staging/`：方法预处理的中间模型；
+- `logs/`：阶段命令和工具输出；
+- `reports/`：resolved config、manifest 和实验报告。
+
+`quant_pipeline.artifacts.OutputLayout` 是输出目录合同的统一 interface。schema、方法
+adapter、cache 和 pipeline 均通过该 module 获取路径，不在调用处拼接子目录名称。
 
 ## 构建与发布结构
 

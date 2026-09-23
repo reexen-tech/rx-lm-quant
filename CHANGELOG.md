@@ -19,6 +19,7 @@
 - RTN imatrix 和算法校准统一通过 `quant.calibration` 配置。
 - CLI 默认显示用户级计划和结果；`--verbose` 显示底层命令。
 - CUDA runtime 默认启用 SageAttention A8W8。
+- 运行产物按 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/` 分类保存。
 
 ### 修复
 

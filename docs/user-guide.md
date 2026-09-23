@@ -121,7 +121,7 @@ docker run --rm --gpus all \
 
 每个阶段将标准输出和错误输出写入配置的 `output` 目录。启用评测时，pipeline 先
 评测中间浮点 GGUF，再评测最终量化 GGUF，并输出 PPL 的绝对变化和相对变化。命令
-退出码为 `0`，且目标 GGUF 和 `manifest.json` 均存在时，量化成功。
+退出码为 `0`，且目标 GGUF 和 `reports/manifest.json` 均存在时，量化成功。
 
 ## 缓存与重新评测
 
@@ -150,18 +150,21 @@ docker run --rm --gpus all \
 
 配置中的 `/workspace/runs/...` 对应宿主机的 `/path/to/workspace/runs/...`。
 
-| 文件 | 内容 |
+| 路径 | 内容 |
 | --- | --- |
-| `<model>-<format>.gguf` | 最终 block-64 GGUF |
-| `resolved_config.json` | pipeline 使用的完整解析配置 |
-| `manifest.json` | 输入、工具、产物哈希和阶段信息 |
-| `experiment_report.md` | 配置摘要、阶段、基线 PPL、量化后 PPL 及变化量 |
-| `perplexity_baseline.log` | 中间浮点 GGUF 的 PPL 工具输出 |
-| `perplexity_quantized.log` | 最终量化 GGUF 的 PPL 工具输出 |
-| `<stage>.log` | 阶段命令、时间和工具输出 |
-| `*.rx-cache.json` | 可复用产物的缓存签名 |
+| `gguf/<model>-<type>.gguf` | 中间浮点 GGUF 和最终 block-64 GGUF |
+| `calibration/imatrix.gguf` | RTN 可选 imatrix |
+| `calibration/smoothquant-act-scales.pt` | SmoothQuant activation scale cache |
+| `staging/<method>-hf/` | 方法预处理生成的 HuggingFace 中间模型 |
+| `logs/<stage>.log` | 阶段命令、时间和工具输出 |
+| `reports/resolved_config.json` | pipeline 使用的完整解析配置 |
+| `reports/manifest.json` | 输入、工具、产物哈希和阶段信息 |
+| `reports/experiment_report.md` | 配置摘要、阶段和 PPL 对比 |
+| `<artifact>.rx-cache.json` | 与对应可复用产物相邻的缓存签名 |
 
-`resolved_config.json` 用于审计。后续任务继续使用原始用户配置。
+`reports/resolved_config.json` 用于审计。后续任务继续使用原始用户配置。旧版本已经
+生成在 output 根目录的平铺产物不会自动迁移；新版本会在上述子目录中重新生成或
+复用产物。
 
 启用 `eval` 后，两次评测使用相同的数据集、上下文长度和数据块数。终端显示基线
 PPL、量化后 PPL、绝对变化和相对变化；正数表示量化后的 PPL 上升。

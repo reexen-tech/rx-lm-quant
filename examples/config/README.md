@@ -120,9 +120,9 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 
 评测参数必须满足 llama-perplexity 的取值要求。启用 `eval` 后，pipeline 使用相同
 参数分别评测中间浮点 GGUF 和最终量化 GGUF，并计算 PPL 的绝对变化及相对变化。
-两次工具输出分别写入 `perplexity_baseline.log` 和
-`perplexity_quantized.log`。修改 `eval` 只重新执行两次评测，不会使已经匹配的转换
-或量化 GGUF 缓存失效。
+两次工具输出分别写入 `logs/perplexity_baseline.log` 和
+`logs/perplexity_quantized.log`。修改 `eval` 只重新执行两次评测，不会使已经匹配
+的转换或量化 GGUF 缓存失效。
 
 ## 高级配置
 
@@ -182,9 +182,9 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 用户 JSON 是任务配置的权威来源，pipeline 不会修改该文件，也不提供单独的保存
 命令。配置仅在每次 CLI 启动时加载一次；修改 JSON 后需要重新运行命令。
 
-运行时会把完整解析结果写入 `resolved_config.json` 供审计。该文件包含实现字段，
-后续任务继续读取原始用户 JSON。修改校准数据或量化设置后重新运行时，pipeline 会
-根据缓存签名重建受影响的阶段。
+运行时会把完整解析结果写入 `reports/resolved_config.json` 供审计。该文件包含实现
+字段，后续任务继续读取原始用户 JSON。修改校准数据或量化设置后重新运行时，
+pipeline 会根据缓存签名重建受影响的阶段。
 
 ## 错误行为
 
@@ -229,7 +229,8 @@ runtime 镜像中的原始示例位于 `/opt/rx-lm-quant/examples/config/`。实
 
 预检成功时命令退出码为 `0`，输出包含模型、方法、格式、目标 GGUF 和阶段列表。
 去掉 `--dry-run` 后执行量化；结果写入配置的 `output`，并至少生成目标 GGUF 和
-`manifest.json`。示例路径是公开占位值，正式精度评估需要使用代表性校准数据。
+`reports/manifest.json`。示例路径是公开占位值，正式精度评估需要使用代表性校准
+数据。
 
 | 文件 | 用途 |
 | --- | --- |
