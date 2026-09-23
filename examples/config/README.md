@@ -74,9 +74,10 @@ JSON 中的路径由运行 CLI 的环境解释。在 Docker 中，它们必须�
 | `spinquant` | 执行 SpinQuant R1，再使用 GPTQ 生成 packed 权重。 | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | 要求本地 JSONL；R2/R4 固定关闭。 |
 
 六种硬件格式是 `Q4_0_64`、`Q4_1_64`、`Q5_0_64`、`Q5_1_64`、
-`Q8_0_64` 和 `Q8_1_64`。GPTQ、AWQ、SmoothQuant 和 SpinQuant 只接受
-HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 Hessian 策略
-属于硬件或实现合同，不接受用户覆盖。
+`Q8_0_64` 和 `Q8_1_64`。`W4A8` / `W8A8` 描述部署时如何计算，不能写入 `quant`
+或 `quant.format`。GPTQ、AWQ、SmoothQuant 和 SpinQuant 只接受 HuggingFace
+模型目录。算法的 BF16 scale、device、resume、dtype 和 Hessian 策略属于硬件或
+实现合同，不接受用户覆盖。
 
 非 RTN 方法使用的校准 JSONL 每行至少包含一个非空 `text` 字段：
 
@@ -145,6 +146,10 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 两次工具输出分别写入 `logs/perplexity_baseline.log` 和
 `logs/perplexity_quantized.log`。修改 `eval` 只重新执行两次评测，不会使已经匹配
 的转换或量化 GGUF 缓存失效。
+
+省略 `context` 和 `chunks` 时是 512×8，用来确认 GGUF 能评测。比较不同方法或写入
+对外材料时，数据集、上下文和块数必须相同。协议不同的 PPL 不能并列。本仓库不把
+尚未按同一协议复现的数字当作可引用结果。
 
 ## 高级配置
 

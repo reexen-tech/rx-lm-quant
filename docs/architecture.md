@@ -77,6 +77,27 @@ RTN、AWQ 和 SmoothQuant 的评测基线是进入最终量化器前的浮点 GG
 SpinQuant 直接生成 packed GGUF；启用评测时，pipeline 会从原始 HuggingFace 模型
 额外生成并缓存一个浮点 GGUF 作为基线。
 
+## 量化覆盖
+
+默认转换不传 `--mmproj`，写出的是文本模型 GGUF。视觉编码器不进入这条 CLI。
+Qwen3.5 转换附加 `--no-mtp`，文件不含 MTP / NextN draft。
+
+`llama-quantize` 带 `--pure`：能量化的二维权重使用同一种 block-64 类型，不混用
+K-quant。下列张量保持输入精度：
+
+- 名称以 `_norm.weight` 结尾的张量，以及一维张量；
+- `ffn_gate_inp.weight`；
+- 未设置 `advanced.output_tensor_type` 时的 `output.weight`。
+
+`token_embd.weight` 默认可被量化；需要单独指定时使用
+`advanced.token_embedding_type`。Qwen 的 `ssm_conv1d.weight` 按通道量化为
+`Q8_0_64`。张量形状不能整除 block 时，工具回退到兼容类型并告警。
+
+`staging/` 中的 HuggingFace 目录和 GPTQ 导出元数据只服务本次转换。交付文件是
+`gguf/` 里的最终 block-64 GGUF。已经 packed 的文件不要再量化一次。
+
+`llama.cpp/llm_quant/` 的脚本说明不是本 CLI 的方法列表。v1 不提供 QoQ。
+
 ## 配置来源
 
 配置按以下顺序产生：
@@ -141,6 +162,9 @@ wheel 与 native 工具，并安装到 runtime 镜像。
 - 高级方法依赖本地校准数据，runtime 不下载数据集。
 - GPU 镜像兼容性同时受驱动和计算能力约束。
 - SpinQuant R2/R4 需要额外运行时实现。
+- 量化会改变数值。默认 PPL 使用 `context=512`、`chunks=8`，只说明这次运行能出数；
+  协议不同的 PPL 不能并列。
+- 模型权重和语料的许可由使用方负责。本工具不承诺某一芯片或 SDK 能加载产物。
 - `llama.cpp` 同步可能改变工具参数和模块接口，发布验证需要覆盖完整命令链。
 
 ## 关联决策

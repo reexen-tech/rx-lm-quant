@@ -24,6 +24,7 @@
 - CLI 运行时显示阶段进度；`--verbose` 显示底层命令。
 - CUDA runtime 默认启用 SageAttention A8W8。
 - 运行产物按 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/` 分类保存。
+- 文档写明量化覆盖、哪些目录是中间文件，以及默认 512×8 PPL 不能跨协议并列。
 
 ### 修复
 

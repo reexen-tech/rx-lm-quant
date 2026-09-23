@@ -155,6 +155,11 @@ PPL、量化后 PPL、绝对变化和相对变化；正数表示量化后的 PPL
 RTN、AWQ 和 SmoothQuant 使用进入最终量化器前的浮点 GGUF 作为基线。GPTQ 和
 SpinQuant 启用评测时会从原始 HuggingFace 模型额外生成一个可复用的浮点 GGUF。
 
+要交付或加载的是 `gguf/` 里的最终 block-64 文件。`staging/` 是预处理中间目录，
+GPTQ 导出元数据也不是模型。已经 packed 的 GGUF 不要再量化一次。省略
+`eval.context` / `eval.chunks` 时为 512×8，只用于确认这次运行能出数。比较不同
+方法时，数据集、上下文和块数必须相同。
+
 ## 常见问题
 
 ### 配置包含未知字段
@@ -182,9 +187,28 @@ GPTQ、AWQ、SmoothQuant 和 SpinQuant 要求 `quant.calibration` 指向本地 `
 在 `advanced.intermediate_gguf_type` 中选择 `f16` 或 `f32`。该设置会使转换和后续
 量化缓存失效，最终输出格式仍为支持的 block-64 类型。
 
+### 显存不足
+
+减小 `advanced.calibration_samples` 和 `advanced.calibration_sequence_length`，
+或改为直接 block-64 量化。少量校准数据只适合确认流程，不能当作正式精度结论。
+
+### 中间目录被当成模型
+
+`staging/` 是 AWQ、SmoothQuant 或 GPTQ 的预处理结果。评测和交付使用 `gguf/`
+中的最终文件。对已经 packed 的 GGUF 再量化会破坏结果。
+
+### 不同运行的 PPL 对不上
+
+核对评测文本、`eval.context` 和 `eval.chunks` 是否相同。512×8 与更长的上下文
+不能并列。基线必须是同一次配置产生的浮点 GGUF，不能用 `staging/` 里的目录代替。
+
 ## 限制
 
-- 输出格式为 REEX block-64 类型。
-- SpinQuant 使用 R1；R2/R4 需要配套的推理运行时实现。
+- 输出格式为 REEX block-64 类型。norm、一维张量和 `ffn_gate_inp` 保持输入精度；
+  `output.weight` 默认不量化。覆盖范围见[系统架构](architecture.md)。
+- 本 CLI 量化文本模型。视觉塔不在这份 JSON 流程里。Qwen3.5 产物不含 MTP / NextN。
+- SpinQuant 使用 R1；R2/R4 需要配套的推理运行时实现。v1 不提供 QoQ。
+- 量化会改变数值，不保证与原始浮点输出一致，也不保证达到某一 PPL 或任务分数。
+- 模型权重、校准和评测数据的权利由使用方负责。不要传入无权使用的数据。
 - 用户接口由配置参考中列出的字段组成，底层 llama.cpp 参数由 pipeline 管理。
-- 最低驱动兼容性需要在对应最低驱动机器上验收。
+- 本工具不承诺某一芯片或 SDK 能加载产物。最低驱动兼容性需要在对应机器上验收。
