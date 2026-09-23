@@ -5,7 +5,7 @@ User-facing config (v1) is minimal::
     {"model": "/path/to/hf_model_dir", "quant": "Q4_0_64"}
 
 Resolved pipeline config expands defaults, injects binary paths, and is
-written to ``resolved_config.json`` for audit.
+written to ``reports/resolved_config.json`` for audit.
 """
 
 from __future__ import annotations
@@ -16,6 +16,8 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional
+
+from .artifacts import OutputLayout
 
 
 RESOLVED_CONFIG_SCHEMA_VERSION = "1"
@@ -132,9 +134,15 @@ def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any
 def load_config(path: str | Path) -> Dict[str, Any]:
     path = Path(path)
     if not path.is_file():
-        raise FileNotFoundError(f"Config file not found: {path}")
+        raise FileNotFoundError(f"找不到配置文件：{path}")
     with path.open("r", encoding="utf-8") as fh:
-        return json.load(fh)
+        try:
+            return json.load(fh)
+        except json.JSONDecodeError as exc:
+            raise ConfigError(
+                f"JSON 配置格式错误：第 {exc.lineno} 行、第 {exc.colno} 列附近"
+                "不是有效的 JSON"
+            ) from exc
 
 
 def _model_stem(path: Path) -> str:
@@ -146,7 +154,7 @@ def _model_stem(path: Path) -> str:
 def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Convert the strict user-facing v1 recipe to an internal config."""
     if not isinstance(raw, dict):
-        raise ConfigError("config root must be an object")
+        raise ConfigError("配置文件根节点必须是 JSON 对象")
     allowed_root = {
         "model",
         "quant",
@@ -159,22 +167,22 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     if unknown_root:
         if "calib" in unknown_root:
             raise ConfigError(
-                "top-level 'calib' was removed; use 'quant.calibration'"
+                "顶层字段 'calib' 已移除，请改用 'quant.calibration'"
             )
-        raise ConfigError(f"unknown top-level fields: {sorted(unknown_root)}")
+        raise ConfigError(f"存在未知的顶层字段：{sorted(unknown_root)}")
 
     if "model" not in raw:
-        raise ConfigError("'model' is required (HF model directory or GGUF file path)")
+        raise ConfigError("缺少必填字段 'model'（HF 模型目录或 GGUF 文件路径）")
     if "quant" not in raw:
-        raise ConfigError("'quant' is required (e.g. Q4_0_64)")
+        raise ConfigError("缺少必填字段 'quant'（例如 Q4_0_64）")
 
     model_in = raw["model"]
     if not isinstance(model_in, str):
-        raise ConfigError("'model' must be a string path")
+        raise ConfigError("'model' 必须是字符串路径")
 
     advanced = raw.get("advanced") or {}
     if not isinstance(advanced, dict):
-        raise ConfigError("'advanced' must be an object")
+        raise ConfigError("'advanced' 必须是 JSON 对象")
     allowed_advanced = {
         "intermediate_gguf_type",
         "calibration_samples",
@@ -186,7 +194,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     }
     unknown_advanced = set(advanced) - allowed_advanced
     if unknown_advanced:
-        raise ConfigError(f"unknown advanced fields: {sorted(unknown_advanced)}")
+        raise ConfigError(f"'advanced' 中存在未知字段：{sorted(unknown_advanced)}")
 
     quant_spec = raw["quant"]
     if isinstance(quant_spec, str):
@@ -198,23 +206,23 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         allowed_quant = {"method", "format", "calibration"}
         unknown_quant = set(quant_spec) - allowed_quant
         if unknown_quant:
-            raise ConfigError(f"unknown quant fields: {sorted(unknown_quant)}")
+            raise ConfigError(f"'quant' 中存在未知字段：{sorted(unknown_quant)}")
         quant_method = str(quant_spec.get("method", "rtn")).lower()
         quant = quant_spec.get("format")
         if not isinstance(quant, str):
-            raise ConfigError("'quant.format' must be a string")
+            raise ConfigError("'quant.format' 必须是字符串")
         calibration_dataset = quant_spec.get("calibration")
         if calibration_dataset is not None and not isinstance(
             calibration_dataset, str
         ):
-            raise ConfigError("'quant.calibration' must be a string path")
+            raise ConfigError("'quant.calibration' 必须是字符串路径")
         method_config = _normalize_method_config(
             quant_method,
             calibration_dataset,
             advanced,
         )
     else:
-        raise ConfigError("'quant' must be a string or object")
+        raise ConfigError("'quant' 必须是字符串或 JSON 对象")
 
     for field in (
         "calibration_samples",
@@ -225,19 +233,19 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         if value is not None and (
             not isinstance(value, int) or isinstance(value, bool) or value <= 0
         ):
-            raise ConfigError(f"advanced.{field} must be a positive integer")
+            raise ConfigError(f"advanced.{field} 必须是正整数")
     if quant_method == "rtn" and (
         "calibration_samples" in advanced
         or "calibration_sequence_length" in advanced
     ):
         raise ConfigError(
-            "advanced calibration sample settings apply only to non-RTN methods"
+            "advanced 中的校准采样设置仅适用于非 RTN 方法"
         )
     if quant_method != "rtn" and "imatrix_chunks" in advanced:
-        raise ConfigError("advanced.imatrix_chunks applies only to RTN")
+        raise ConfigError("advanced.imatrix_chunks 仅适用于 RTN")
     if quant_method != "smoothquant" and "smoothquant_alpha" in advanced:
         raise ConfigError(
-            "advanced.smoothquant_alpha applies only to SmoothQuant"
+            "advanced.smoothquant_alpha 仅适用于 SmoothQuant"
         )
 
     model_path = Path(model_in)
@@ -253,7 +261,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     run_name = quant if quant_method == "rtn" else f"{quant_method}-{quant}"
     output_dir = raw.get("output") or f"./runs/{stem}-{run_name}"
     if not isinstance(output_dir, str):
-        raise ConfigError("'output' must be a string path")
+        raise ConfigError("'output' 必须是字符串路径")
     output_quantized = f"{stem}-{quant}.gguf"
 
     eval_raw = raw.get("eval")
@@ -265,15 +273,15 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         allowed_eval = {"dataset", "context", "chunks"}
         unknown_eval = set(eval_raw) - allowed_eval
         if unknown_eval:
-            raise ConfigError(f"unknown eval fields: {sorted(unknown_eval)}")
+            raise ConfigError(f"'eval' 中存在未知字段：{sorted(unknown_eval)}")
         eval_cfg = eval_raw
     else:
-        raise ConfigError("'eval' must be a dataset path string or object")
+        raise ConfigError("'eval' 必须是数据集路径字符串或 JSON 对象")
     eval_dataset = eval_cfg.get("dataset")
 
     mixed = raw.get("mixed_precision") or []
     if not isinstance(mixed, list):
-        raise ConfigError("'mixed_precision' must be a list")
+        raise ConfigError("'mixed_precision' 必须是数组")
 
     intermediate_type = advanced.get("intermediate_gguf_type", "bf16")
     if isinstance(intermediate_type, str):
@@ -330,13 +338,13 @@ def _normalize_method_config(
 ) -> Dict[str, Any]:
     if method not in SUPPORTED_QUANT_METHODS:
         raise ConfigError(
-            f"quant.method={method!r} is unsupported; "
-            f"choose from {sorted(SUPPORTED_QUANT_METHODS)}"
+            f"不支持 quant.method={method!r}；"
+            f"可选值为 {sorted(SUPPORTED_QUANT_METHODS)}"
         )
     if method == "rtn":
         return {}
     if not calibration_dataset:
-        raise ConfigError(f"quant.calibration is required for {method}")
+        raise ConfigError(f"使用 {method} 时必须设置 quant.calibration")
 
     common = {
         "device": "cuda" if method != "smoothquant" else "auto",
@@ -406,26 +414,30 @@ def _check_quant_type(value: Optional[str], field: str) -> None:
     if value is None:
         return
     if not isinstance(value, str):
-        raise ConfigError(f"{field} must be a string, got {type(value).__name__}")
+        raise ConfigError(f"{field} 必须是字符串，实际类型为 {type(value).__name__}")
     if value.upper() not in SUPPORTED_QUANT_TYPES:
         raise ConfigError(
-            f"{field}={value!r} is not a supported hardware block-64 type. "
-            f"Supported types: {sorted(SUPPORTED_QUANT_TYPES)}"
+            f"{field}={value!r} 不是硬件支持的 block-64 类型。"
+            f"支持的类型：{sorted(SUPPORTED_QUANT_TYPES)}"
         )
 
 
 def _check_tensor_overrides(overrides: Any) -> None:
     if not isinstance(overrides, list):
-        raise ConfigError("mixed_precision / tensor_type_overrides must be a list")
+        raise ConfigError("mixed_precision / tensor_type_overrides 必须是数组")
     for i, item in enumerate(overrides):
         if not isinstance(item, dict):
-            raise ConfigError(f"mixed_precision[{i}] must be an object")
+            raise ConfigError(f"mixed_precision[{i}] 必须是 JSON 对象")
         if "pattern" not in item or "type" not in item:
-            raise ConfigError(f"mixed_precision[{i}] must have 'pattern' and 'type' keys")
+            raise ConfigError(
+                f"mixed_precision[{i}] 必须包含 'pattern' 和 'type' 字段"
+            )
         try:
             re.compile(item["pattern"])
         except re.error as exc:
-            raise ConfigError(f"mixed_precision[{i}].pattern invalid regex: {exc}") from exc
+            raise ConfigError(
+                f"mixed_precision[{i}].pattern 不是有效的正则表达式：{exc}"
+            ) from exc
         _check_quant_type(item["type"], f"mixed_precision[{i}].type")
 
 
@@ -433,38 +445,38 @@ def _check_path(value: Optional[str], field: str, must_exist: bool) -> None:
     if value is None:
         return
     if not isinstance(value, str):
-        raise ConfigError(f"{field} must be a string path")
+        raise ConfigError(f"{field} 必须是字符串路径")
     if must_exist and not Path(value).exists():
-        raise ConfigError(f"{field}: path does not exist: {value}")
+        raise ConfigError(f"{field} 路径不存在：{value}")
 
 
 def validate_config(cfg: Dict[str, Any]) -> None:
     gguf_in = cfg["model"].get("gguf_path")
     hf_path = cfg["model"].get("hf_path")
     if not gguf_in and not hf_path:
-        raise ConfigError("'model' must be a HuggingFace directory or GGUF file path")
+        raise ConfigError("'model' 必须是 HuggingFace 模型目录或 GGUF 文件路径")
     if gguf_in:
         _check_path(gguf_in, "model", must_exist=True)
     if hf_path:
         p = Path(hf_path)
         if not p.is_dir():
-            raise ConfigError(f"model: HuggingFace path is not a directory: {hf_path}")
+            raise ConfigError(f"model 指定的 HuggingFace 路径不是目录：{hf_path}")
         if not (p / "config.json").is_file():
             raise ConfigError(
-                f"model: directory missing config.json (not a HF model dir?): {hf_path}"
+                f"model 目录缺少 config.json，可能不是 HuggingFace 模型目录：{hf_path}"
             )
 
     outtype = cfg["conversion"].get("outtype")
     if not isinstance(outtype, str) or outtype not in VALID_INTERMEDIATE_GGUF_TYPES:
         raise ConfigError(
-            "advanced.intermediate_gguf_type must be one of: "
+            "advanced.intermediate_gguf_type 必须是以下值之一："
             + ", ".join(sorted(VALID_INTERMEDIATE_GGUF_TYPES))
         )
 
     q = cfg["quantization"]
     method = q.get("method", "rtn")
     if method not in SUPPORTED_QUANT_METHODS:
-        raise ConfigError(f"unsupported quantization method: {method}")
+        raise ConfigError(f"不支持的量化方法：{method}")
     _check_quant_type(q["default_type"], "quant")
     _check_quant_type(q.get("output_tensor_type"), "quant.output_tensor_type")
     _check_quant_type(q.get("token_embedding_type"), "quant.token_embedding_type")
@@ -472,14 +484,14 @@ def validate_config(cfg: Dict[str, Any]) -> None:
 
     if method != "rtn":
         if not hf_path:
-            raise ConfigError(f"{method} requires a HuggingFace model directory")
+            raise ConfigError(f"{method} 要求 model 指向 HuggingFace 模型目录")
         method_config = q["method_config"]
         if "resume" in method_config and not isinstance(
             method_config.get("resume"), bool
         ):
-            raise ConfigError(f"{method} resume must be a boolean")
+            raise ConfigError(f"{method} 的 resume 必须是布尔值")
         if not isinstance(method_config.get("device"), str):
-            raise ConfigError(f"{method} device must be a string")
+            raise ConfigError(f"{method} 的 device 必须是字符串")
         calibration = method_config["calibration"]
         _check_path(
             calibration.get("dataset"),
@@ -488,55 +500,55 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         )
         calibration_path = Path(calibration["dataset"])
         if not calibration_path.is_file():
-            raise ConfigError("quant.calibration must be a local file")
+            raise ConfigError("quant.calibration 必须是本地文件")
         if calibration_path.suffix.lower() != ".jsonl":
-            raise ConfigError("quant.calibration must be a local .jsonl file")
+            raise ConfigError("quant.calibration 必须是本地 .jsonl 文件")
         for field in ("samples", "sequence_length"):
             value = calibration.get(field)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                raise ConfigError(f"quant.calibration.{field} must be a positive integer")
+                raise ConfigError(f"quant.calibration.{field} 必须是正整数")
 
     if method in {"gptq", "spinquant"}:
         if cfg["calibration"]["enabled"]:
             raise ConfigError(
-                f"{method} cannot be combined with imatrix calibration"
+                f"{method} 不能与 imatrix 校准同时使用"
             )
         if q["default_type"] not in GPTQ_QUANT_TYPES:
             raise ConfigError(
-                f"{method} format must be one of: {sorted(GPTQ_QUANT_TYPES)}"
+                f"{method} 的 format 必须是以下值之一：{sorted(GPTQ_QUANT_TYPES)}"
             )
         if q["tensor_type_overrides"] or q.get("output_tensor_type") or q.get(
             "token_embedding_type"
         ):
             raise ConfigError(
-                f"{method} does not support RTN tensor type overrides"
+                f"{method} 不支持 RTN 的张量类型覆盖设置"
             )
         method_config = q["method_config"]
         if method_config.get("scale_dtype") != "bf16":
-            raise ConfigError(f"{method} scale dtype must match hardware BF16")
+            raise ConfigError(f"{method} 的 scale dtype 必须使用硬件要求的 BF16")
         if method_config.get("expert_hessian_weighting") not in {
             "none",
             "route_squared",
         }:
             raise ConfigError(
-                f"{method} expert_hessian_weighting must be none or route_squared"
+                f"{method} 的 expert_hessian_weighting 必须是 none 或 route_squared"
             )
         if method == "spinquant":
             seed = method_config.get("seed")
             if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
-                raise ConfigError("SpinQuant seed must be a non-negative integer")
+                raise ConfigError("SpinQuant 的 seed 必须是非负整数")
     elif method == "awq":
         if q["default_type"] not in AWQ_QUANT_TYPES:
-            raise ConfigError(f"AWQ format must be one of: {sorted(AWQ_QUANT_TYPES)}")
+            raise ConfigError(f"AWQ 的 format 必须是以下值之一：{sorted(AWQ_QUANT_TYPES)}")
         method_config = q["method_config"]
         if method_config.get("dtype") not in {"auto", "float16", "bfloat16"}:
-            raise ConfigError("AWQ dtype must be auto, float16, or bfloat16")
+            raise ConfigError("AWQ 的 dtype 必须是 auto、float16 或 bfloat16")
         for field in ("calibration_batch_size", "scale_max_sequences"):
             value = method_config.get(field)
             if value is not None and (
                 not isinstance(value, int) or isinstance(value, bool) or value <= 0
             ):
-                raise ConfigError(f"AWQ {field} must be a positive integer")
+                raise ConfigError(f"AWQ 的 {field} 必须是正整数")
     elif method == "smoothquant":
         method_config = q["method_config"]
         if method_config.get("dtype") not in {
@@ -546,7 +558,7 @@ def validate_config(cfg: Dict[str, Any]) -> None:
             "float32",
         }:
             raise ConfigError(
-                "SmoothQuant dtype must be float16, bfloat16, or float32"
+                "SmoothQuant 的 dtype 必须是 float16、bfloat16 或 float32"
             )
         alpha = method_config.get("alpha")
         if alpha is not None and (
@@ -554,20 +566,20 @@ def validate_config(cfg: Dict[str, Any]) -> None:
             or isinstance(alpha, bool)
             or not 0.0 <= float(alpha) <= 1.0
         ):
-            raise ConfigError("SmoothQuant alpha must be between 0 and 1")
+            raise ConfigError("SmoothQuant 的 alpha 必须在 0 到 1 之间")
         if method_config.get("calibration_mode") not in {
             "fixed",
             "smoke",
             "formal",
         }:
             raise ConfigError(
-                "SmoothQuant calibration_mode must be fixed, smoke, or formal"
+                "SmoothQuant 的 calibration_mode 必须是 fixed、smoke 或 formal"
             )
 
     cal = cfg["calibration"]
     if cal["enabled"]:
         if not cal.get("reuse_imatrix") and not cal.get("dataset_file"):
-            raise ConfigError("quant.calibration is required when imatrix runs")
+            raise ConfigError("运行 imatrix 时必须设置 quant.calibration")
         if cal.get("dataset_file"):
             _check_path(
                 cal["dataset_file"], "quant.calibration", must_exist=True
@@ -580,7 +592,7 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         ppl_cfg = ev.get("perplexity", {})
         ppl_ds = ppl_cfg.get("dataset_file")
         if not ppl_ds:
-            raise ConfigError("eval.dataset required when evaluation runs")
+            raise ConfigError("运行评测时必须设置 eval.dataset")
         _check_path(ppl_ds, "eval.dataset", must_exist=True)
 
 def imatrix_path(cfg: Dict[str, Any]) -> Optional[Path]:
@@ -589,17 +601,22 @@ def imatrix_path(cfg: Dict[str, Any]) -> Optional[Path]:
         return None
     if cal.get("reuse_imatrix"):
         return Path(cal["reuse_imatrix"]).resolve()
-    out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-    return out_dir / cal["imatrix_output"]
+    return OutputLayout.from_config(cfg).calibration / cal["imatrix_output"]
 
 
 def quantized_path(cfg: Dict[str, Any]) -> Path:
-    out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-    return out_dir / cfg["quantization"]["output_quantized"]
+    return (
+        OutputLayout.from_config(cfg).gguf
+        / cfg["quantization"]["output_quantized"]
+    )
 
 
 def hf_intermediate_gguf_path(cfg: Dict[str, Any]) -> Path:
-    """GGUF produced from HF conversion inside output_dir."""
-    out_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-    stem = Path(cfg["model"]["hf_path"]).name if cfg["model"].get("hf_path") else "model"
-    return out_dir / f"{stem}-{cfg['conversion']['outtype']}.gguf"
+    """GGUF produced from HF conversion inside the run's GGUF directory."""
+    stem = (
+        Path(cfg["model"]["hf_path"]).name
+        if cfg["model"].get("hf_path")
+        else "model"
+    )
+    filename = f"{stem}-{cfg['conversion']['outtype']}.gguf"
+    return OutputLayout.from_config(cfg).gguf / filename

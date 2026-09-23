@@ -1,7 +1,7 @@
 # quant_pipeline
 
 JSON 驱动的大模型量化流水线。用户通过 v1 配置描述模型、目标格式及可选校准和
-评测数据；转换、imatrix、量化、缓存和报告由 pipeline 自动管理。
+评测数据；转换、imatrix、量化、基线对比、缓存和报告由 pipeline 自动管理。
 
 ## 用法
 
@@ -16,11 +16,14 @@ rx-lm-quant examples/config/llm_quant.json
 rx-lm-quant --force examples/config/llm_quant.json
 ```
 
-预检成功时命令退出码为 `0`，并输出目标 GGUF 和阶段列表。执行成功时配置的输出
-目录包含目标 GGUF 与 `manifest.json`。源码开发也可使用
+预检成功时命令退出码为 `0`，并输出目标 GGUF 和阶段列表。启用评测时，pipeline
+分别评测中间浮点 GGUF 和最终量化 GGUF，输出 PPL 的绝对变化与相对变化。执行成功
+时配置的输出目录通过 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/`
+归整产物。源码开发也可使用
 `python3 -m quant_pipeline <config.json>` 调用相同入口。
 
 量化方法支持 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 固定流程。
 GPTQ/SpinQuant 的 BF16 scale、resume 和 device 等硬件/实现参数不属于用户配置。
 
-二进制查找顺序：`$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` → `llama.cpp/build_cuda|build_cpu`。
+二进制查找顺序：`$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` →
+`llama.cpp/build_cuda`。

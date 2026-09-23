@@ -21,7 +21,7 @@ rx-lm-quant CLI
     +--> cache / manifest / report
     |
     v
-block-64 GGUF + 可选 PPL
+block-64 GGUF + 可选 PPL 基线对比
 ```
 
 用户接口只表达模型、量化意图和可选数据。二进制路径、硬件数值合同、阶段排序、
@@ -35,19 +35,20 @@ block-64 GGUF + 可选 PPL
 | `quant_pipeline.methods` | resolved config → method plan | RTN、GPTQ、AWQ、SmoothQuant、SpinQuant adapter |
 | `quant_pipeline.pipeline` | config → summary | 阶段编排、执行、日志和报告 |
 | `quant_pipeline.cache` | stage + artifact → cache decision | 输入签名、sidecar 校验和复用 |
+| `quant_pipeline.artifacts` | output 根目录 → 制品布局 | 统一管理 GGUF、校准、staging、日志和报告目录 |
 | `quant_pipeline.cli` | resolved config → argv | 生成 native 工具命令 |
 | `quant_pipeline.paths` | 安装布局 → 工具路径 | 解析 runtime 和开发构建中的二进制 |
 | `llama.cpp` native 工具 | 命令行 | 转换、imatrix、量化和 PPL |
 
-用户和测试通过相同的 v1 schema 进入 pipeline。`resolved_config.json` 是审计制品，
-不属于稳定用户接口。
+用户和测试通过相同的 v1 schema 进入 pipeline。`reports/resolved_config.json` 是
+审计制品，不属于稳定用户接口。
 
 ## 数据流
 
 ### 默认 block-64 量化
 
 ```text
-HF 模型 --convert_hf_to_gguf--> BF16 GGUF
+HF 模型 --convert_hf_to_gguf--> BF16 GGUF --llama-perplexity--> 基线 PPL
                                    |
 可选文本 --llama-imatrix----------+
                                    |
@@ -55,9 +56,9 @@ HF 模型 --convert_hf_to_gguf--> BF16 GGUF
                          llama-quantize --pure
                                    |
                                    v
-                           block-64 GGUF
-                                   |
-可选评测文本 --llama-perplexity----+--> PPL
+                           block-64 GGUF --llama-perplexity--> 量化后 PPL
+                                                                  |
+基线 PPL ---------------------------------------------------------+--> PPL 变化
 ```
 
 输入已经是浮点 GGUF 时跳过 HF 转换。
@@ -72,6 +73,9 @@ HF 模型 --convert_hf_to_gguf--> BF16 GGUF
 | `spinquant` | SpinQuant R1、GPTQ sidecar、validator | packed converter |
 
 每条 recipe 只有一个最终量化器。已经 packed 的 GPTQ 权重不会再次进入 RTN。
+RTN、AWQ 和 SmoothQuant 的评测基线是进入最终量化器前的浮点 GGUF。GPTQ 和
+SpinQuant 直接生成 packed GGUF；启用评测时，pipeline 会从原始 HuggingFace 模型
+额外生成并缓存一个浮点 GGUF 作为基线。
 
 ## 配置来源
 
@@ -90,20 +94,26 @@ HF 模型 --convert_hf_to_gguf--> BF16 GGUF
 
 转换、预处理、imatrix 和量化阶段可以复用。每个可复用产物对应一个
 `.rx-cache.json`，记录产品身份、输入、配置、工具和产物信息。量化签名不包含评测
-配置，因此同一 GGUF 可以在不同数据集上重复评测。
+配置，因此同一组中间与量化 GGUF 可以在不同数据集上重复评测。两次 PPL 评测不做
+产物缓存，每次使用同一评测配置运行，便于直接比较。
+imatrix 缓存签名包含 SageAttention 运行时设置，切换 Sage 路径后不会复用不匹配的
+校准产物。
 
 运行结束后生成以下审计制品：
 
-- `resolved_config.json`：完整解析配置；
-- `manifest.json`：输入、二进制和输出哈希；
-- `experiment_report.md`：配置摘要、阶段和指标；
-- 阶段日志：工具命令和输出。
+- `gguf/`：中间与最终 GGUF；
+- `calibration/`：imatrix 和 activation scale cache；
+- `staging/`：方法预处理的中间模型；
+- `logs/`：阶段命令和工具输出；
+- `reports/`：resolved config、manifest 和实验报告。
+
+`quant_pipeline.artifacts.OutputLayout` 是输出目录合同的统一 interface。schema、方法
+adapter、cache 和 pipeline 均通过该 module 获取路径，不在调用处拼接子目录名称。
 
 ## 构建与发布结构
 
-`Dockerfile.environment` 和 `Dockerfile.environment.cpu` 构建稳定依赖环境。
-`Dockerfile` 和 `Dockerfile.cpu` 在稳定环境上构建项目 wheel 与 native 工具，并
-安装到 runtime 镜像。
+`Dockerfile.environment` 构建稳定依赖环境。`Dockerfile` 在稳定环境上构建项目
+wheel 与 native 工具，并安装到 runtime 镜像。
 
 依赖和平台的机器可读权威源是：
 
@@ -120,7 +130,7 @@ HF 模型 --convert_hf_to_gguf--> BF16 GGUF
 | 配置 | 严格字段、默认值、非法组合和路径错误 |
 | 计划 | 五种方法生成确定性命令 |
 | 缓存 | 模型、校准、版本和产物变化使签名失效 |
-| 编排 | 评测变化复用量化产物，方法的中间制品可复用 |
+| 编排 | 中间与量化 GGUF 使用相同参数评测；评测变化复用量化产物 |
 | 依赖 | 精确 lock、wheel tag 和 SHA-256 |
 | 发布 | CLI、Python 导入、native 链接、Torch 和可选 GPU 执行 |
 

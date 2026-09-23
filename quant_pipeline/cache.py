@@ -10,10 +10,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from .artifacts import OutputLayout
+
 
 CACHE_SCHEMA_VERSION = 1
 _HASHED_ARTIFACT_STAGES = {"preprocess", "imatrix", "quantize"}
 _SUPPORTED_STAGES = {"preprocess", "hf_convert", "imatrix", "quantize"}
+_SAGE_RUNTIME_ENV_VARS = (
+    "LLAMA_REEX_SAGE_A8W8",
+    "LLAMA_REEX_SAGE_GROUP",
+    "LLAMA_REEX_SAGE_F16_KV",
+    "LLAMA_REEX_SAGE_FUSED_PREFILL",
+    "LLAMA_REEX_SAGE_TC",
+    "LLAMA_REEX_SAGE_V_PER_CHANNEL",
+    "LLAMA_REEX_SAGE_V_SCALE_POLICY",
+)
+
+
+def sage_runtime_settings() -> Dict[str, Optional[str]]:
+    return {name: os.environ.get(name) for name in _SAGE_RUNTIME_ENV_VARS}
 
 
 @dataclass(frozen=True)
@@ -293,6 +308,7 @@ class PipelineCache:
                 "parse_special",
             )
         }
+        settings["sage_runtime"] = sage_runtime_settings()
         return {
             "inputs": {
                 "model": self._artifact_dependency(cfg["model"]["gguf_path"]),
@@ -317,8 +333,7 @@ class PipelineCache:
         quantization = cfg["quantization"]
         if quantization.get("method", "rtn") in {"gptq", "spinquant"}:
             method = quantization["method"]
-            output_dir = Path(cfg["experiment"]["output_dir"]).resolve()
-            marker = output_dir / f"{method}-hf" / (
+            marker = OutputLayout.from_config(cfg).method_staging(method) / (
                 "gptq_export_meta.json"
                 if method == "gptq"
                 else "spinquant_export_meta.json"

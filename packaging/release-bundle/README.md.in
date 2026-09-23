@@ -1,24 +1,26 @@
 # rx-lm-quant @DATE_TAG@
 
+源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
+
 本发布包提供可直接运行的 Linux x86_64 runtime 镜像，不需要 rx-lm-quant 源码
-仓库。包内镜像变体为：`@TARGETS@`。
+仓库。包内镜像变体为：`@TARGETS@`。首次运行按以下三个步骤完成。
 
-## 选择镜像
+## 步骤 1：选择并加载镜像
 
-宿主机需要 Docker 和 `zstd`。GPU 镜像还要求 NVIDIA Container Toolkit、兼容的
-NVIDIA 驱动和 GPU 计算能力。
+宿主机需要 Docker、`zstd`、NVIDIA Container Toolkit、兼容的 NVIDIA 驱动和
+GPU 计算能力。
 
 | 变体 | CUDA | Python | 最低驱动 |
 | --- | --- | --- | --- |
 | `cu118` | 11.8 | 3.10 | 520.61.05 |
 | `cu126` | 12.6 | 3.10 | 560.35.05 |
 | `cu130` | 13.0 | 3.12 | 580.126.20 |
-| `cpu` | - | 3.10 | - |
 
 实际可用变体以发布包中的归档文件为准。GPU 用户可以通过 `nvidia-smi` 查看宿主机
 驱动版本；容器使用镜像内的 CUDA 用户态环境，本地 `nvcc` 版本不决定镜像选择。
+runtime 镜像默认以 group 64 启用 SageAttention A8W8，该行为不需要在 JSON 中配置。
 
-## 校验和加载
+### 校验并加载
 
 在发布包目录校验全部文件：
 
@@ -37,7 +39,7 @@ docker run --rm --gpus all \
 
 CLI 输出帮助且退出码为 `0` 时，镜像可以启动。
 
-## 准备输入和配置
+## 步骤 2：准备输入和配置
 
 量化任务需要模型目录或浮点 GGUF，以及一个可写工作目录。GPTQ、AWQ、SmoothQuant
 和 SpinQuant 还需要本地 JSONL 校准集；直接 block-64 量化可以选择文本数据生成
@@ -66,27 +68,9 @@ cp -a examples ~/rx-lm-quant-user-test/
 `/datasets` 和 `/workspace`。宿主机目录结构与示例不一致时，再参考复制出的
 `~/rx-lm-quant-user-test/examples/config/README.md` 修改路径和参数。
 
-## 预检
+## 步骤 3：执行量化
 
-先使用 dry-run 检查配置、路径和执行阶段：
-
-```bash
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v ~/rx-lm-quant-user-test:/workspace \
-  rx-lm-quant:@DATE_TAG@-cu126 \
-  rx-lm-quant --dry-run /workspace/examples/config/llm_quant.json
-```
-
-预检成功时会显示模型、方法、格式、目标 GGUF 和阶段列表，不会执行实际量化。增加
-`--verbose` 可以查看底层命令。
-
-## 执行量化
-
-确认预检结果后，使用相同挂载执行任务：
+准备完成后，挂载模型、数据和 workspace 执行任务：
 
 ```bash
 docker run --rm --gpus all \
@@ -99,17 +83,45 @@ docker run --rm --gpus all \
   rx-lm-quant /workspace/examples/config/llm_quant.json
 ```
 
-执行成功时，终端输出最终 GGUF、可选 PPL、输出目录和总耗时。输出目录包含 GGUF、
-`manifest.json`、`resolved_config.json`、`experiment_report.md`、阶段日志和缓存
-sidecar。
+执行成功时，终端输出中间与最终 GGUF、基线 PPL、量化后 PPL、PPL 变化、输出目录
+和总耗时。输出目录使用 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/`
+归整模型、校准产物、中间模型、日志及报告。缓存 sidecar 与对应产物相邻。未配置
+`eval` 时不执行 PPL 评测。
 
-再次运行相同配置时，匹配的转换、校准和量化产物会自动复用，PPL 会重新执行。
-修改评测集不会使量化 GGUF 失效；使用 `--force` 可以重建全部阶段。
+再次运行相同配置时，匹配的转换、校准和量化产物会自动复用，基线和量化后 PPL
+会重新执行。修改评测集不会使中间或量化 GGUF 失效；使用 `--force` 可以重建全部
+阶段。
 
-## CPU 镜像
+## 交互式调试
 
-CPU 归档只在发布包包含 `cpu` 变体时可用。加载方式与 GPU 镜像相同。运行时使用
-`rx-lm-quant:@DATE_TAG@-cpu` 并移除 `--gpus all`。CPU 镜像适用于直接 block-64
-量化，并需要足够的系统内存。
+标准流程建议使用前述一次性命令。需要检查挂载路径、配置内容或底层工具时，可以
+使用相同挂载进入容器：
+
+```bash
+docker run --rm -it --gpus all \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -v /path/to/models:/models:ro \
+  -v /path/to/datasets:/datasets:ro \
+  -v ~/rx-lm-quant-user-test:/workspace \
+  rx-lm-quant:@DATE_TAG@-cu126
+```
+
+镜像默认进入 `/workspace` 下的 Bash。可以在容器内检查路径和配置内容：
+
+```bash
+pwd
+ls -la /models /datasets /workspace/examples/config
+cat /workspace/examples/config/llm_quant.json
+```
+
+确认无误后，在容器内执行：
+
+```bash
+rx-lm-quant /workspace/examples/config/llm_quant.json
+```
+
+输入模型和数据以只读方式挂载，配置、GGUF、报告及日志应保存在 `/workspace` 中；
+退出后容器会被删除，`~/rx-lm-quant-user-test` 中的文件仍会保留。
 
 镜像中的 Python 包版本为 `@VERSION@`。

@@ -9,9 +9,7 @@
 | --- | --- |
 | `variants.json` | Python、CUDA、架构、驱动和精确依赖的权威源 |
 | `Dockerfile.environment` | GPU build-env/runtime-env 环境镜像 |
-| `Dockerfile.environment.cpu` | CPU build-env/runtime-env 环境镜像 |
 | `Dockerfile` | GPU 产品构建和 runtime 安装 |
-| `Dockerfile.cpu` | CPU 产品构建和 runtime 安装 |
 | `docker-bake.hcl` | 由依赖工具生成的 Buildx target |
 | `requirements/*.lock` | 由依赖工具生成的精确依赖 lock |
 
@@ -27,13 +25,15 @@ python3 scripts/dependencies.py check
 docker buildx bake -f docker/docker-bake.hcl --print
 ```
 
-成功时，依赖检查退出码为 `0`，Bake 输出包含 `cpu`、`cu118`、`cu126` 和
-`cu130` target。
+成功时，依赖检查退出码为 `0`，Bake 输出包含 `cu118`、`cu126` 和 `cu130`
+target。
 
 ## Target
 
-默认 GPU target 为 `cu118`、`cu126` 和 `cu130`。`cpu` 需要显式选择。`all`
-group 同时选择 CPU 和三个 GPU target。
+默认 target 为 `cu118`、`cu126` 和 `cu130`。
 
 每个变体由稳定环境镜像和产品 runtime 镜像组成。源码变化只重建产品层；
 `environment_version` 变化时重建稳定环境层。
+
+产品 runtime 镜像默认设置 `LLAMA_REEX_SAGE_A8W8=1` 和
+`LLAMA_REEX_SAGE_GROUP=64`，启用已编译的文本 SageAttention A8W8 路径。

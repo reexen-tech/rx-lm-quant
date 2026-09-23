@@ -10,7 +10,7 @@
 - 提供 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 的统一量化入口。
 - 支持六种 REEX block-64 输出格式。
 - 提供按版本、输入、配置和工具身份校验的阶段缓存。
-- 提供直接 block-64 量化使用的 CPU 镜像，以及 CUDA 11.8、12.6 和 13.0 镜像。
+- 提供 CUDA 11.8、12.6 和 13.0 runtime 镜像。
 
 ### 行为
 
@@ -18,6 +18,13 @@
 - GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用固定的硬件合同参数。
 - RTN imatrix 和算法校准统一通过 `quant.calibration` 配置。
 - CLI 默认显示用户级计划和结果；`--verbose` 显示底层命令。
+- CUDA runtime 默认启用 SageAttention A8W8。
+- 运行产物按 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/` 分类保存。
+
+### 修复
+
+- SmoothQuant 首次运行不再尝试恢复尚未生成的 activation scale cache；已有 cache
+  时继续自动恢复，`--force` 时重新校准。
 
 ### 兼容性
 

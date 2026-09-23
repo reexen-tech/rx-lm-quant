@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import contextlib
+import io
+import json
 import os
 import sys
 import tempfile
@@ -15,6 +18,7 @@ sys.path.insert(0, str(_here.parent))
 import quant_pipeline.paths as paths_mod
 import quant_pipeline.pipeline as pipeline_mod
 from quant_pipeline import LLMQuantPipeline
+from quant_pipeline.artifacts import OutputLayout
 from quant_pipeline.cache import PipelineCache
 from quant_pipeline.schema import (
     ConfigError,
@@ -29,6 +33,7 @@ from quant_pipeline.cli import (
 )
 from quant_pipeline.schema import (
     hf_intermediate_gguf_path,
+    imatrix_path,
     quantized_path,
 )
 
@@ -207,6 +212,41 @@ def test_user_v1_output_name():
     )
 
 
+def test_output_layout_groups_artifacts():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        evaluation = root / "eval.txt"
+        calibration = root / "calibration.txt"
+        model.write_bytes(b"model")
+        evaluation.write_text("eval", encoding="utf-8")
+        calibration.write_text("calibration", encoding="utf-8")
+        raw = _base_config(model, evaluation)
+        raw["output"] = str(root / "run")
+        raw["quant"] = {
+            "method": "rtn",
+            "format": "Q4_0_64",
+            "calibration": str(calibration),
+        }
+        pipeline = LLMQuantPipeline(raw)
+        layout = OutputLayout.from_config(pipeline.config)
+
+        expect(quantized_path(pipeline.config).parent == layout.gguf, "GGUF dir")
+        expect(
+            imatrix_path(pipeline.config).parent == layout.calibration,
+            "calibration dir",
+        )
+        layout.ensure()
+        for directory in (
+            layout.gguf,
+            layout.calibration,
+            layout.staging,
+            layout.logs,
+            layout.reports,
+        ):
+            expect(directory.is_dir(), f"missing output directory: {directory.name}")
+
+
 def test_unknown_top_level_field_rejected():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
@@ -309,12 +349,19 @@ def test_hf_plan_uses_conversion_output():
             Path.cwd()
             / "runs"
             / f"{Path(model_dir).name}-Q4_0_64"
+            / "gguf"
             / f"{Path(model_dir).name}-bf16.gguf"
         )
         convert = plan["hf_convert"]
         expect(convert[convert.index("--outtype") + 1] == "bf16", "HF output type")
         expect("--reex-outtype-all" in convert, "all HF tensors must use BF16")
         expect(plan["quantize"][-4] == expected, "HF quantize input")
+        expect(
+            plan["perplexity_baseline"][
+                plan["perplexity_baseline"].index("-m") + 1
+            ] == expected,
+            "HF baseline evaluates the intermediate GGUF",
+        )
         expect("None" not in plan["quantize"], "HF plan must not contain None")
 
 
@@ -331,6 +378,7 @@ def test_hf_intermediate_type_is_configurable():
                 Path.cwd()
                 / "runs"
                 / f"{Path(model_dir).name}-Q4_0_64"
+                / "gguf"
                 / f"{Path(model_dir).name}-{outtype}.gguf"
             )
             expect(convert[convert.index("--outtype") + 1] == outtype, "HF output type")
@@ -368,7 +416,12 @@ def test_gptq_method_plan_uses_direct_packed_conversion():
         expect("--reex-outtype-all" in plan["quantize"], "packed converter")
         expect("--no-mtp" in plan["quantize"], "Qwen3.5 excludes MTP")
         expect("--pure" not in plan["quantize"], "no RTN quantizer")
-        expect("--sidecar" in plan["validate"], "GPTQ validation")
+        expect("hf_convert" in plan, "GPTQ creates a float baseline GGUF")
+        expect(
+            "perplexity_baseline" in plan and "perplexity_quantized" in plan,
+            "GPTQ evaluates baseline and quantized GGUFs",
+        )
+        expect("--sidecar" in plan["gptq_validate"], "GPTQ validation")
         forced = LLMQuantPipeline(
             _gptq_config(model, calibration, evaluation, root / "forced"),
             force=True,
@@ -432,14 +485,33 @@ def test_awq_and_smoothquant_method_plans_feed_rtn():
         expect("--no_zero_point" in awq["awq"], "symmetric AWQ search")
         expect("hf_convert" in awq and "quantize" in awq, "AWQ feeds RTN")
 
-        smooth = LLMQuantPipeline(
-            _preprocess_config(
-                "smoothquant", model, calibration, evaluation, root / "smooth"
-            )
-        ).plan()
+        smooth_output = root / "smooth"
+        smooth_config = _preprocess_config(
+            "smoothquant", model, calibration, evaluation, smooth_output
+        )
+        smooth = LLMQuantPipeline(smooth_config).plan()
         expect("smoothquant" in smooth, "SmoothQuant stage")
-        expect("--resume_act_scales" in smooth["smoothquant"], "SQ resume")
+        smooth_command = smooth["smoothquant"]
+        smooth_staging = Path(
+            smooth_command[smooth_command.index("--output_dir") + 1]
+        )
+        expect(
+            smooth_staging.parent == OutputLayout(smooth_output.resolve()).staging,
+            "SmoothQuant staging dir",
+        )
+        expect(
+            "--resume_act_scales" not in smooth_command,
+            "first SmoothQuant run must not resume a missing cache",
+        )
         expect("hf_convert" in smooth and "quantize" in smooth, "SQ feeds RTN")
+
+        layout = OutputLayout(smooth_output.resolve())
+        layout.calibration.mkdir(parents=True)
+        (layout.calibration / "smoothquant-act-scales.pt").write_bytes(b"partial")
+        resumed = LLMQuantPipeline(smooth_config).plan()["smoothquant"]
+        expect("--resume_act_scales" in resumed, "existing SQ cache resumes")
+        forced = LLMQuantPipeline(smooth_config, force=True).plan()["smoothquant"]
+        expect("--resume_act_scales" not in forced, "force disables SQ resume")
 
 
 def test_spinquant_method_plan_uses_safe_packed_preset():
@@ -460,7 +532,7 @@ def test_spinquant_method_plan_uses_safe_packed_preset():
         expect("--no-apply_r4" in command, "R4 disabled")
         expect(command[command.index("--seed") + 1] == "0", "SpinQuant seed")
         expect("--reex-outtype-all" in plan["quantize"], "packed converter")
-        expect("--sidecar" in plan["validate"], "packed validation")
+        expect("--sidecar" in plan["gptq_validate"], "packed validation")
 
 
 def test_quantized_intermediate_type_rejected():
@@ -556,6 +628,7 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
         eval_a.write_text("first", encoding="utf-8")
         eval_b.write_text("second", encoding="utf-8")
         counts = {"quantize": 0, "perplexity": 0}
+        summaries = []
 
         def fake_run(cmd, *, stdout, stderr, env, check):
             if "--pure" in cmd:
@@ -563,7 +636,11 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
                 Path(cmd[-3]).write_bytes(b"quantized")
             elif "-f" in cmd:
                 counts["perplexity"] += 1
-                stdout.write("Final estimate: PPL = 1.0 +/- 0.1\n")
+                evaluated_model = Path(cmd[cmd.index("-m") + 1])
+                if evaluated_model == model:
+                    stdout.write("Final estimate: PPL = 8.0 +/- 0.1\n")
+                else:
+                    stdout.write("Final estimate: PPL = 9.0 +/- 0.2\n")
 
             class Result:
                 returncode = 0
@@ -576,12 +653,59 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
             for dataset in (eval_a, eval_b):
                 config = _base_config(model, dataset)
                 config["output"] = str(root / "run")
-                LLMQuantPipeline(config).run()
+                summaries.append(LLMQuantPipeline(config).run())
         finally:
             pipeline_mod.subprocess.run = original_run
 
         expect(counts["quantize"] == 1, "quantization runs once")
-        expect(counts["perplexity"] == 2, "evaluation runs for each dataset")
+        expect(
+            counts["perplexity"] == 4,
+            "baseline and quantized evaluations run for each dataset",
+        )
+        comparison = summaries[-1]["evaluation"]["comparison"]
+        expect(comparison["ppl_delta"] == 1.0, "absolute PPL delta")
+        expect(
+            comparison["ppl_relative_change_percent"] == 12.5,
+            "relative PPL change",
+        )
+        output = root / "run"
+        layout = OutputLayout(output.resolve())
+        expect(
+            (layout.logs / "perplexity_baseline.log").is_file(),
+            "baseline PPL log",
+        )
+        expect(
+            (layout.logs / "perplexity_quantized.log").is_file(),
+            "quantized PPL log",
+        )
+        report = (layout.reports / "experiment_report.md").read_text(
+            encoding="utf-8"
+        )
+        for expected in (
+            "# rx-lm-quant 实验报告：",
+            "## 配置摘要",
+            "- SageAttention A8W8：",
+            "## PPL 对比",
+            "| 基线 |",
+            "| 量化后 |",
+            "PPL 变化：`+1.0`",
+            "PPL 相对变化：`+12.5%`",
+            "## 输入指纹",
+            "## 输出指纹",
+            "## 执行阶段",
+            "*已跳过*（未启用校准）",
+            "日志：`logs/perplexity_baseline.log`",
+        ):
+            expect(expected in report, f"report missing Chinese text: {expected}")
+        for old_text in (
+            "experiment report",
+            "Configuration summary",
+            "Perplexity comparison",
+            "Inputs (fingerprinted)",
+            "Outputs (fingerprinted)",
+            "## Stages",
+        ):
+            expect(old_text not in report, f"report still contains: {old_text}")
 
 
 def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
@@ -636,9 +760,23 @@ def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
             pipeline_mod.subprocess.run = original_run
 
         expect(counts["gptq"] == 1, "GPTQ preprocessing runs once")
-        expect(counts["convert"] == 1, "packed conversion runs once")
+        expect(
+            counts["convert"] == 2,
+            "baseline and packed conversions run once",
+        )
         expect(counts["validate"] == 1, "GPTQ validation runs once")
-        expect(counts["perplexity"] == 2, "each evaluation runs")
+        expect(
+            counts["perplexity"] == 4,
+            "both evaluations run for each dataset",
+        )
+        manifest_path = (
+            OutputLayout((root / "run").resolve()).reports / "manifest.json"
+        )
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        expect(
+            "intermediate_gguf" in manifest["outputs"],
+            "GPTQ baseline GGUF is recorded",
+        )
 
 
 def test_preprocessing_methods_reuse_staging_across_evaluations():
@@ -711,7 +849,7 @@ def test_preprocessing_methods_reuse_staging_across_evaluations():
             expect(counts[method]["preprocess"] == 1, f"{method} preprocess")
             expect(counts[method]["convert"] == 1, f"{method} conversion")
             expect(counts[method]["quantize"] == 1, f"{method} quantization")
-            expect(counts[method]["ppl"] == 2, f"{method} evaluations")
+            expect(counts[method]["ppl"] == 4, f"{method} evaluations")
 
 
 def test_quant_cache_rejects_version_force_and_modified_artifact():
@@ -766,11 +904,13 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         }
         config_a = resolve_config(raw_a)
         cache_a = PipelineCache(config_a, version="1.0.0")
-        imatrix = Path(config_a["experiment"]["output_dir"]) / "imatrix.gguf"
+        imatrix = imatrix_path(config_a)
+        assert imatrix is not None
         imatrix.parent.mkdir(parents=True)
         imatrix.write_bytes(b"imatrix-a")
         cache_a.record("imatrix", imatrix)
         quantized = quantized_path(config_a)
+        quantized.parent.mkdir(parents=True)
         quantized.write_bytes(b"quantized-a")
         cache_a.record("quantize", quantized)
 
@@ -790,6 +930,49 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         expect(not cache_b.lookup("quantize", quantized).hit, "imatrix change")
 
 
+def test_sage_runtime_change_invalidates_imatrix():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        evaluation = root / "eval.txt"
+        calibration = root / "calibration.txt"
+        model.write_bytes(b"model")
+        evaluation.write_text("eval", encoding="utf-8")
+        calibration.write_text("calibration", encoding="utf-8")
+        raw = _base_config(model, evaluation)
+        raw["output"] = str(root / "run")
+        raw["quant"] = {
+            "method": "rtn",
+            "format": "Q4_0_64",
+            "calibration": str(calibration),
+        }
+
+        original = os.environ.get("LLAMA_REEX_SAGE_A8W8")
+        try:
+            os.environ["LLAMA_REEX_SAGE_A8W8"] = "1"
+            config_on = resolve_config(raw)
+            cache_on = PipelineCache(config_on, version="1.0.0")
+            imatrix = imatrix_path(config_on)
+            assert imatrix is not None
+            imatrix.parent.mkdir(parents=True)
+            imatrix.write_bytes(b"imatrix")
+            cache_on.record("imatrix", imatrix)
+            expect(cache_on.lookup("imatrix", imatrix).hit, "matching Sage runtime")
+
+            os.environ["LLAMA_REEX_SAGE_A8W8"] = "0"
+            config_off = resolve_config(raw)
+            cache_off = PipelineCache(config_off, version="1.0.0")
+            expect(
+                not cache_off.lookup("imatrix", imatrix).hit,
+                "Sage runtime change invalidates imatrix",
+            )
+        finally:
+            if original is None:
+                os.environ.pop("LLAMA_REEX_SAGE_A8W8", None)
+            else:
+                os.environ["LLAMA_REEX_SAGE_A8W8"] = original
+
+
 def test_removed_hw_export_is_rejected():
     model = _tmp_file()
     ppl = _tmp_file(".txt")
@@ -800,6 +983,30 @@ def test_removed_hw_export_is_rejected():
     except ConfigError:
         return
     raise AssertionError("removed hw_export field accepted")
+
+
+def test_cli_help_is_chinese():
+    help_text = pipeline_mod._build_cli_parser().format_help()
+    for expected in ("用法：", "位置参数", "选项", "JSON 配置文件路径"):
+        expect(expected in help_text, f"CLI help missing Chinese text: {expected}")
+    expect("Path to JSON config" not in help_text, "CLI help still contains English")
+    expect(
+        "show this help message" not in help_text,
+        "default argparse help is still English",
+    )
+
+
+def test_cli_argument_error_is_chinese():
+    stderr = io.StringIO()
+    with contextlib.redirect_stderr(stderr):
+        try:
+            pipeline_mod._build_cli_parser().parse_args([])
+        except SystemExit as exc:
+            expect(exc.code == 2, "missing config exit code")
+        else:
+            raise AssertionError("missing config was accepted")
+    message = stderr.getvalue()
+    expect("错误：缺少必填参数" in message, "CLI argument error is not Chinese")
 
 
 def main():

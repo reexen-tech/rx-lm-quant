@@ -66,6 +66,25 @@ class DependencyConfigurationTest(unittest.TestCase):
         self.assertNotIn('"cpu"', default_group)
         self.assertIn('"cpu"', all_group)
 
+    def test_sage_runtime_default_is_gpu_only(self) -> None:
+        gpu_dockerfile = (ROOT / "docker/Dockerfile").read_text(encoding="utf-8")
+        cpu_dockerfile = (ROOT / "docker/Dockerfile.cpu").read_text(
+            encoding="utf-8"
+        )
+        package_script = (ROOT / "scripts/package_native.sh").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("LLAMA_REEX_SAGE_A8W8=1", gpu_dockerfile)
+        self.assertIn("LLAMA_REEX_SAGE_GROUP=64", gpu_dockerfile)
+        self.assertNotIn("LLAMA_REEX_SAGE_A8W8=1", cpu_dockerfile)
+        self.assertNotIn("LLAMA_REEX_SAGE_GROUP=64", cpu_dockerfile)
+        cuda_branch, non_cuda_branch = package_script.rsplit(
+            'if [[ "${ENABLE_CUDA}" == "1" ]]', 1
+        )[1].split("else", 1)
+        self.assertIn("-DREEX_SAGE_A8W8=ON", cuda_branch)
+        self.assertIn("-DREEX_SAGE_A8W8=OFF", non_cuda_branch)
+
     def test_generated_artifacts_are_current(self) -> None:
         dependencies.check_generated_artifacts(self.matrix)
 

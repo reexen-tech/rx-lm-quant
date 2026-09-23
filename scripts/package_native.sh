@@ -96,7 +96,6 @@ if [[ "${SKIP_LLAMA_BUILD:-0}" != "1" ]]; then
         -DGGML_REEX_LUT_DIV_HIGH_PRECISION=ON
         -DGGML_REEX_BF16_PIPELINE=ON
         -DGGML_REEX_GDN_STEP_BF16=ON
-        -DREEX_SAGE_A8W8=ON
 
         # Keep unqualified and experimental numerical paths disabled.
         -DGGML_REEX_LUT_NATIVE_SIN_COS=OFF
@@ -125,12 +124,18 @@ if [[ "${SKIP_LLAMA_BUILD:-0}" != "1" ]]; then
         -DREEX_HW_CONVERT=ON
     )
     if [[ "${ENABLE_CUDA}" == "1" ]]; then
-        cmake_args+=(-DGGML_CUDA=ON)
+        cmake_args+=(
+            -DGGML_CUDA=ON
+            -DREEX_SAGE_A8W8=ON
+        )
         if [[ -n "${RX_LM_QUANT_CUDA_ARCHITECTURES:-}" ]]; then
             cmake_args+=("-DCMAKE_CUDA_ARCHITECTURES=${RX_LM_QUANT_CUDA_ARCHITECTURES}")
         fi
     else
-        cmake_args+=(-DGGML_CUDA=OFF)
+        cmake_args+=(
+            -DGGML_CUDA=OFF
+            -DREEX_SAGE_A8W8=OFF
+        )
     fi
     cmake -S "${LLAMA}" -B "${BUILD_DIR}" "${cmake_args[@]}"
     build_jobs="${JOBS:-$(nproc)}"
