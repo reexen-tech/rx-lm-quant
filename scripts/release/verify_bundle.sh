@@ -93,11 +93,19 @@ assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPEC
 assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
 if os.environ["EXPECTED_VARIANT"] == "cpu":
     assert metadata["platform_variant"] == "cpu"
+    assert "sage_a8w8_runtime" not in metadata
+    assert "sage_a8w8_group" not in metadata
+    assert "LLAMA_REEX_SAGE_A8W8" not in os.environ
+    assert "LLAMA_REEX_SAGE_GROUP" not in os.environ
     assert torch.version.cuda is None
     assert not torch.cuda.is_available()
 else:
     assert metadata["cuda_variant"] == os.environ["EXPECTED_VARIANT"]
     assert metadata["cuda_version"] == os.environ["EXPECTED_PLATFORM_VERSION"]
+    assert metadata["sage_a8w8_runtime"] == "1"
+    assert metadata["sage_a8w8_group"] == "64"
+    assert os.environ["LLAMA_REEX_SAGE_A8W8"] == "1"
+    assert os.environ["LLAMA_REEX_SAGE_GROUP"] == "64"
     assert torch.version.cuda == os.environ["EXPECTED_PLATFORM_VERSION"]
 if os.environ["VERIFY_GPU"] == "1" and os.environ["EXPECTED_VARIANT"] != "cpu":
     assert torch.cuda.is_available()

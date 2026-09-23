@@ -82,6 +82,8 @@ GPTQ 等校准方法使用对象形式：
 
 配置使用容器内路径。pipeline 负责 BF16 scale、device、resume、默认转换精度和
 工具路径等底层参数。
+CUDA runtime 默认以 group 64 启用 SageAttention A8W8，该行为属于产品运行时合同，
+不需要用户在 JSON 中配置。
 
 ## 运行任务
 

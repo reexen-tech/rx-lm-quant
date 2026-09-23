@@ -97,6 +97,8 @@ assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPEC
 assert torch.version.cuda is None
 assert not torch.cuda.is_available()
 assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
+assert "LLAMA_REEX_SAGE_A8W8" not in os.environ
+assert "LLAMA_REEX_SAGE_GROUP" not in os.environ
 subprocess.run(["rx-lm-quant", "--help"], check=True, stdout=subprocess.DEVNULL)
 for tool in (
     "convert_hf_to_gguf.py",

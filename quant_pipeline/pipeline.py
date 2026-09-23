@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .cache import CacheDecision, PipelineCache
+from .cache import CacheDecision, PipelineCache, sage_runtime_settings
 from .cli import (
     build_imatrix_cmd,
     build_perplexity_cmd,
@@ -428,6 +428,9 @@ class LLMQuantPipeline:
                 "hostname": os.uname().nodename,
                 "python": sys.version.split()[0],
                 "cwd": os.getcwd(),
+            },
+            "runtime": {
+                "sage_attention": sage_runtime_settings(),
             },
             "inputs": {
                 "hf_model": _safe_hash(cfg["model"].get("hf_path")),
@@ -832,6 +835,13 @@ class LLMQuantPipeline:
             f"- imatrix："
             f"{'已使用' if cfg['quantization'].get('use_imatrix') else '未使用'}"
         )
+        sage_settings = self.manifest["runtime"]["sage_attention"]
+        sage_enabled = sage_settings.get(
+            "LLAMA_REEX_SAGE_A8W8"
+        ) in {"1", "on", "true"}
+        sage_group = sage_settings.get("LLAMA_REEX_SAGE_GROUP") or "64"
+        sage_status = f"已启用（group={sage_group}）" if sage_enabled else "未启用"
+        lines.append(f"- SageAttention A8W8：{sage_status}")
 
         evaluation = self._evaluation_summary()
         if evaluation is not None:

@@ -34,3 +34,6 @@ target。
 
 每个变体由稳定环境镜像和产品 runtime 镜像组成。源码变化只重建产品层；
 `environment_version` 变化时重建稳定环境层。
+
+产品 runtime 镜像默认设置 `LLAMA_REEX_SAGE_A8W8=1` 和
+`LLAMA_REEX_SAGE_GROUP=64`，启用已编译的文本 SageAttention A8W8 路径。

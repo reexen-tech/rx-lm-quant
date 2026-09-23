@@ -623,6 +623,7 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
         for expected in (
             "# rx-lm-quant 实验报告：",
             "## 配置摘要",
+            "- SageAttention A8W8：",
             "## PPL 对比",
             "| 基线 |",
             "| 量化后 |",
@@ -862,6 +863,48 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         imatrix.write_bytes(b"imatrix-b")
         cache_b.record("imatrix", imatrix)
         expect(not cache_b.lookup("quantize", quantized).hit, "imatrix change")
+
+
+def test_sage_runtime_change_invalidates_imatrix():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        evaluation = root / "eval.txt"
+        calibration = root / "calibration.txt"
+        model.write_bytes(b"model")
+        evaluation.write_text("eval", encoding="utf-8")
+        calibration.write_text("calibration", encoding="utf-8")
+        raw = _base_config(model, evaluation)
+        raw["output"] = str(root / "run")
+        raw["quant"] = {
+            "method": "rtn",
+            "format": "Q4_0_64",
+            "calibration": str(calibration),
+        }
+
+        original = os.environ.get("LLAMA_REEX_SAGE_A8W8")
+        try:
+            os.environ["LLAMA_REEX_SAGE_A8W8"] = "1"
+            config_on = resolve_config(raw)
+            cache_on = PipelineCache(config_on, version="1.0.0")
+            imatrix = Path(config_on["experiment"]["output_dir"]) / "imatrix.gguf"
+            imatrix.parent.mkdir(parents=True)
+            imatrix.write_bytes(b"imatrix")
+            cache_on.record("imatrix", imatrix)
+            expect(cache_on.lookup("imatrix", imatrix).hit, "matching Sage runtime")
+
+            os.environ["LLAMA_REEX_SAGE_A8W8"] = "0"
+            config_off = resolve_config(raw)
+            cache_off = PipelineCache(config_off, version="1.0.0")
+            expect(
+                not cache_off.lookup("imatrix", imatrix).hit,
+                "Sage runtime change invalidates imatrix",
+            )
+        finally:
+            if original is None:
+                os.environ.pop("LLAMA_REEX_SAGE_A8W8", None)
+            else:
+                os.environ["LLAMA_REEX_SAGE_A8W8"] = original
 
 
 def test_removed_hw_export_is_rejected():

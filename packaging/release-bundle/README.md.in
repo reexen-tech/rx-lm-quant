@@ -16,6 +16,7 @@ GPU 计算能力。
 
 实际可用变体以发布包中的归档文件为准。GPU 用户可以通过 `nvidia-smi` 查看宿主机
 驱动版本；容器使用镜像内的 CUDA 用户态环境，本地 `nvcc` 版本不决定镜像选择。
+runtime 镜像默认以 group 64 启用 SageAttention A8W8，该行为不需要在 JSON 中配置。
 
 ## 校验和加载
 

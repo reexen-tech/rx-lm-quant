@@ -18,6 +18,7 @@
 - GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用固定的硬件合同参数。
 - RTN imatrix 和算法校准统一通过 `quant.calibration` 配置。
 - CLI 默认显示用户级计划和结果；`--verbose` 显示底层命令。
+- CUDA runtime 默认启用 SageAttention A8W8。
 
 ### 兼容性
 

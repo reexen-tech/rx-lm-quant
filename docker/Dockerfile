@@ -67,6 +67,8 @@ ENV CUDA_VARIANT=${CUDA_VARIANT} \
     RX_LM_QUANT_CUDA_VERSION=${RX_LM_QUANT_CUDA_VERSION} \
     RX_LM_QUANT_HOME=/opt/rx-lm-quant \
     RX_LM_QUANT_VERSION=${RX_LM_QUANT_VERSION} \
+    LLAMA_REEX_SAGE_A8W8=1 \
+    LLAMA_REEX_SAGE_GROUP=64 \
     PYTHONUNBUFFERED=1 \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=compute,utility
@@ -120,6 +122,8 @@ assert quant_pipeline.__version__ == os.environ["EXPECTED_VERSION"]
 assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPECTED_TORCH"]
 assert torch.version.cuda == os.environ["EXPECTED_CUDA"]
 assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
+assert os.environ["LLAMA_REEX_SAGE_A8W8"] == "1"
+assert os.environ["LLAMA_REEX_SAGE_GROUP"] == "64"
 subprocess.run(["rx-lm-quant", "--help"], check=True, stdout=subprocess.DEVNULL)
 for tool in (
     "convert_hf_to_gguf.py",
@@ -146,6 +150,8 @@ RUN printf '%s\n' \
         "torch_version=${TORCH_VERSION}" \
         "python_version=${PYTHON_VERSION}" \
         "minimum_driver_version=${MIN_DRIVER_VERSION}" \
+        "sage_a8w8_runtime=${LLAMA_REEX_SAGE_A8W8}" \
+        "sage_a8w8_group=${LLAMA_REEX_SAGE_GROUP}" \
         "source_revision=${SOURCE_REVISION}" \
         > /opt/rx-lm-quant/metadata/image.env \
     && python3 -m pip freeze --all > /opt/rx-lm-quant/metadata/pip-freeze.txt \
@@ -165,6 +171,8 @@ LABEL org.opencontainers.image.title="rx-lm-quant" \
       com.reexen.rx-lm-quant.cuda.variant="${CUDA_VARIANT}" \
       com.reexen.rx-lm-quant.cuda.version="${RX_LM_QUANT_CUDA_VERSION}" \
       com.reexen.rx-lm-quant.driver.minimum="${MIN_DRIVER_VERSION}" \
+      com.reexen.rx-lm-quant.sage-a8w8.runtime="enabled" \
+      com.reexen.rx-lm-quant.sage-a8w8.group="64" \
       com.reexen.rx-lm-quant.torch.version="${TORCH_VERSION}" \
       com.reexen.rx-lm-quant.python.version="${PYTHON_VERSION}"
 

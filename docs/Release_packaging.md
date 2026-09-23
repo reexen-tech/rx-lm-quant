@@ -71,7 +71,7 @@ SHA-256，并在产品构建阶段离线安装 Python 依赖。
 | `GGML_REEX_LUT_DIV_HIGH_PRECISION` | `ON` | DSP SFU 高精度除法 |
 | `GGML_REEX_BF16_PIPELINE` | `ON` | 层间 BF16 activation pipeline |
 | `GGML_REEX_GDN_STEP_BF16` | `ON` | GDN BF16 state 和 GEMM |
-| `REEX_SAGE_A8W8` | `ON` | 编译文本 SageAttention；运行时默认关闭 |
+| `REEX_SAGE_A8W8` | CUDA 构建 `ON` | 编译文本 SageAttention；GPU runtime 默认启用 |
 | `REEX_HW_CONVERT` | `ON` | 构建离线硬件权重转换工具 |
 
 发布构建显式关闭单算子 native LUT fallback、REEX GEMM、BF16 FMA、Linear
