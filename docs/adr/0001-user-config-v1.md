@@ -25,12 +25,11 @@
 - `mixed_precision`；
 - 受控的 `advanced` 字段。
 
-配置版本不作为用户字段。pipeline 在 `reports/resolved_config.json` 中记录解析配置
-格式，在 `reports/manifest.json` 中独立记录 manifest 格式。未知用户字段和非法组合
-在工具启动前返回错误。
+配置版本不作为用户字段。pipeline 在每次 execution 的 reports 目录中记录 resolved
+config 和 manifest 格式。未知用户字段和非法组合在工具启动前返回错误。
 
 硬件 BF16 scale、device、resume、二进制路径、`--pure`、缓存和报告属于
-pipeline 实现管理。`reports/resolved_config.json` 仅用于审计，不作为用户输入。
+pipeline 实现管理。execution 中的 resolved config 仅用于审计，不作为用户输入。
 
 ## 理由
 
@@ -57,7 +56,7 @@ pipeline 实现管理。`reports/resolved_config.json` 仅用于审计，不作�
 
 ## 影响与限制
 
-- 用户输入只接受“决策”一节列出的字段，`reports/resolved_config.json` 只用于审计。
+- 用户输入只接受“决策”一节列出的字段，execution 中的 resolved config 只用于审计。
 - 高级算法参数使用项目默认值；经过验证且具有稳定语义的参数才能加入 v1。
 - 多阶段组合通过命名方法提供，用户配置不接受任意阶段数组。
 - 接口变化需要同步更新配置说明、示例、测试和 Changelog。

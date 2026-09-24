@@ -27,13 +27,14 @@ SUPPORTED_QUANT_TYPES = {
     "Q4_0_64", "Q5_0_64", "Q8_0_64", "Q8_1_64",
     "Q4_1_64", "Q5_1_64",
 }
-SUPPORTED_QUANT_METHODS = {
-    "rtn",
-    "gptq",
-    "awq",
-    "smoothquant",
-    "spinquant",
+QUANTIZATION_RECIPE_IDS = {
+    "rtn": "block64",
+    "gptq": "gptq",
+    "awq": "awq-block64",
+    "smoothquant": "smoothquant-block64",
+    "spinquant": "spinquant-gptq",
 }
+SUPPORTED_QUANT_METHODS = set(QUANTIZATION_RECIPE_IDS)
 GPTQ_QUANT_TYPES = {"Q4_0_64", "Q4_1_64", "Q8_0_64"}
 AWQ_QUANT_TYPES = {"Q4_0_64", "Q4_1_64"}
 
@@ -60,6 +61,7 @@ def _pipeline_defaults() -> Dict[str, Any]:
         },
         "binaries": {},
         "model": {
+            "name": None,
             "hf_path": None,
             "gguf_path": None,
         },
@@ -85,6 +87,7 @@ def _pipeline_defaults() -> Dict[str, Any]:
         },
         "quantization": {
             "method": "rtn",
+            "recipe": "block64",
             "method_config": {},
             "default_type": "Q4_0_64",
             "output_quantized": "model.quantized.gguf",
@@ -258,8 +261,10 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         hf_path = str(model_path)
 
     stem = _model_stem(model_path)
-    run_name = quant if quant_method == "rtn" else f"{quant_method}-{quant}"
-    output_dir = raw.get("output") or f"./runs/{stem}-{run_name}"
+    quant = quant.upper()
+    recipe = QUANTIZATION_RECIPE_IDS[quant_method]
+    run_name = f"{quant}-{recipe}"
+    output_dir = raw.get("output") or f"./runs/{stem}/{quant}/{recipe}"
     if not isinstance(output_dir, str):
         raise ConfigError("'output' 必须是字符串路径")
     output_quantized = f"{stem}-{quant}.gguf"
@@ -297,6 +302,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
             "output_dir": output_dir,
         },
         "model": {
+            "name": stem,
             "hf_path": hf_path,
             "gguf_path": gguf_path,
         },
@@ -312,8 +318,9 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         },
         "quantization": {
             "method": quant_method,
+            "recipe": recipe,
             "method_config": method_config,
-            "default_type": quant.upper(),
+            "default_type": quant,
             "output_quantized": output_quantized,
             "use_imatrix": quant_method == "rtn" and bool(calibration_dataset),
             "tensor_type_overrides": mixed,
@@ -613,10 +620,6 @@ def quantized_path(cfg: Dict[str, Any]) -> Path:
 
 def hf_intermediate_gguf_path(cfg: Dict[str, Any]) -> Path:
     """GGUF produced from HF conversion inside the run's GGUF directory."""
-    stem = (
-        Path(cfg["model"]["hf_path"]).name
-        if cfg["model"].get("hf_path")
-        else "model"
-    )
+    stem = cfg["model"].get("name") or "model"
     filename = f"{stem}-{cfg['conversion']['outtype']}.gguf"
     return OutputLayout.from_config(cfg).gguf / filename

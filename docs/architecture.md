@@ -35,13 +35,13 @@ block-64 GGUF + 可选 PPL 基线对比
 | `quant_pipeline.methods` | resolved config → method plan | RTN、GPTQ、AWQ、SmoothQuant、SpinQuant adapter |
 | `quant_pipeline.pipeline` | config → summary | 阶段编排、执行、日志和报告 |
 | `quant_pipeline.cache` | stage + artifact → cache decision | 输入签名、sidecar 校验和复用 |
-| `quant_pipeline.artifacts` | output 根目录 → 制品布局 | 统一管理 GGUF、校准、staging、日志和报告目录 |
+| `quant_pipeline.artifacts` | task 根目录 → 制品布局 | 统一管理可复用产物和 execution 记录 |
 | `quant_pipeline.cli` | resolved config → argv | 生成 native 工具命令 |
 | `quant_pipeline.paths` | 安装布局 → 工具路径 | 解析 runtime 和开发构建中的二进制 |
 | `llama.cpp` native 工具 | 命令行 | 转换、imatrix、量化和 PPL |
 
-用户和测试通过相同的 v1 schema 进入 pipeline。`reports/resolved_config.json` 是
-审计制品，不属于稳定用户接口。
+用户和测试通过相同的 v1 schema 进入 pipeline。每次 execution 的
+`reports/resolved_config.json` 是审计制品，不属于稳定用户接口。
 
 ## 数据流
 
@@ -72,7 +72,9 @@ HF 模型 --convert_hf_to_gguf--> BF16 GGUF --llama-perplexity--> 基线 PPL
 | `smoothquant` | SmoothQuant HF staging、GGUF converter | RTN |
 | `spinquant` | SpinQuant R1、GPTQ sidecar、validator | packed converter |
 
-每条 recipe 只有一个最终量化器。已经 packed 的 GPTQ 权重不会再次进入 RTN。
+每条 recipe 是经过验证的有序阶段组合。GPTQ 内部使用舍入量化并在部分 tensor 上允许
+RTN fallback；packed sidecar converter 负责把结果写入 GGUF，不表示 GPTQ 与 RTN
+在算法上互斥。
 RTN、AWQ 和 SmoothQuant 的评测基线是进入最终量化器前的浮点 GGUF。GPTQ 和
 SpinQuant 直接生成 packed GGUF；启用评测时，pipeline 会从原始 HuggingFace 模型
 额外生成并缓存一个浮点 GGUF 作为基线。
@@ -85,7 +87,7 @@ SpinQuant 直接生成 packed GGUF；启用评测时，pipeline 会从原始 Hug
 2. `schema.py` 注入公开字段的缺省值。
 3. pipeline 实现注入硬件合同和方法默认值。
 4. `paths.py` 根据安装布局解析工具和动态库。
-5. resolved config 写入输出目录供审计。
+5. resolved config 写入本次 execution 的 reports 目录供审计。
 
 未知用户字段和非法组合在任何工具启动前失败。配置字段和默认值由
 [配置说明](../examples/config/README.md)维护。
@@ -104,11 +106,12 @@ imatrix 缓存签名包含 SageAttention 运行时设置，切换 Sage 路径后
 - `gguf/`：中间与最终 GGUF；
 - `calibration/`：imatrix 和 activation scale cache；
 - `staging/`：方法预处理的中间模型；
-- `logs/`：阶段命令和工具输出；
-- `reports/`：resolved config、manifest 和实验报告。
+- `executions/<execution-id>/logs/`：单次执行的命令和工具输出；
+- `executions/<execution-id>/reports/`：单次执行的 resolved config、manifest 和报告。
 
-`quant_pipeline.artifacts.OutputLayout` 是输出目录合同的统一 interface。schema、方法
-adapter、cache 和 pipeline 均通过该 module 获取路径，不在调用处拼接子目录名称。
+`quant_pipeline.artifacts.OutputLayout` 是任务目录合同的统一 interface。schema、
+方法 adapter、cache 和 pipeline 均通过该 module 获取路径。可复用产物属于 task，
+日志和报告属于 execution。
 
 ## 构建与发布结构
 

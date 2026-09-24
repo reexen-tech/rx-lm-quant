@@ -18,8 +18,8 @@ rx-lm-quant --force examples/config/llm_quant.json
 
 预检成功时命令退出码为 `0`，并输出目标 GGUF 和阶段列表。启用评测时，pipeline
 分别评测中间浮点 GGUF 和最终量化 GGUF，输出 PPL 的绝对变化与相对变化。执行成功
-时配置的输出目录通过 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/`
-归整产物。源码开发也可使用
+时任务目录通过 `gguf/`、`calibration/`、`staging/` 和 `executions/` 归整可复用产物
+与单次执行记录。源码开发也可使用
 `python3 -m quant_pipeline <config.json>` 调用相同入口。
 
 量化方法支持 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 固定流程。

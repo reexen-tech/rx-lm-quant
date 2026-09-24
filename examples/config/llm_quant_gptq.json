@@ -5,6 +5,5 @@
     "format": "Q4_0_64",
     "calibration": "/datasets/calibration.jsonl"
   },
-  "eval": "/datasets/test.txt",
-  "output": "/workspace/runs/Qwen3.5-9B-gptq-q4-0-64"
+  "eval": "/datasets/test.txt"
 }
