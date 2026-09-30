@@ -140,6 +140,9 @@ if (CUDAToolkit_FOUND)
             reex/reex_sage_fused_prefill.cu
             reex/reex_sage_cpy.cu
             reex/reex_sage_full_mm.cu
+            # DCIM page loop. Separate from the A8W8 kernels above.
+            # LLAMA_REEX_SAGE_PAGE=1 selects it; otherwise those kernels are unchanged.
+            reex/reex_sage_page_flash.cu
         )
     elseif (REEX_SAGE_VISION)
         list(APPEND GGML_SOURCES_CUDA reex/reex_sage_fused_prefill.cu)
