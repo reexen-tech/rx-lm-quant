@@ -2892,6 +2892,12 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, hparams.f_max_alibi_bias,
                                   hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
+#ifdef REEX_SAGE_A8W8
+        // int32 slot 6: layer index + 1 for the DCIM page-loop path only.
+        // Slot 4 is n_kv_max. Slot 5 is the vision Sage marker. The A8W8 kernels
+        // do not read slot 6. 0 means this node was not tagged.
+        cur->op_params[6] = static_cast<int32_t>(il + 1);
+#endif
         res->add_fused_node({LLM_FUSED_OP_FLASH_ATTN, cur, il});
 
         ggml_flash_attn_ext_add_sinks(cur, sinks);
