@@ -20,8 +20,8 @@ offload、缓存、resume、imatrix 底层参数和报告开关由 pipeline 管�
 
 该示例只执行直接 block-64 量化。校准和 PPL 评测通过后续可选字段启用。`quant`
 使用字符串时执行直接量化。省略 `output` 时，字符串形式写入
-`./runs/<model>-<format>/`，对象形式写入
-`./runs/<model>-<method>-<format>/`。
+`./runs/<model>/<format>/block64/`。对象形式根据 `method` 写入对应的命名量化流程
+目录。
 
 ## 顶层字段
 
@@ -30,7 +30,7 @@ offload、缓存、resume、imatrix 底层参数和报告开关由 pipeline 管�
 | --- | --- | --- | --- |
 | `model` | 字符串 | 返回错误 | 待量化模型在当前运行环境中的路径。可以是 HuggingFace 模型目录或浮点 GGUF。 |
 | `quant` | 字符串或对象 | 返回错误 | 选择最终 block-64 格式，并可指定量化方法和校准数据。 |
-| `output` | 字符串 | 按模型、方法和格式生成 `./runs/.../` | 本次任务的可写输出根目录。pipeline 在其下创建制品分类目录。 |
+| `output` | 字符串 | 生成 `./runs/<model>/<format>/<recipe>/` | 本次任务的可写根目录。显式设置时直接使用该路径，不再追加层级。 |
 | `eval` | 字符串或对象 | 不执行 PPL 评测 | 配置 PPL 数据集和评测规模。 |
 | `mixed_precision` | 对象数组 | 不覆盖 tensor 类型 | 按 tensor 名称正则覆盖最终 GGUF 的权重格式。 |
 | `advanced` | 对象 | 使用产品默认值 | 调整转换精度、校准规模或特殊 tensor 类型。 |
@@ -76,13 +76,13 @@ JSON 中的路径由运行 CLI 的环境解释。在 Docker 中，它们必须�
 ```
 
 
-| 方法            | 作用                                           | 支持格式                          | 校准与执行行为                                           |
-| ------------- | -------------------------------------------- | ----------------------------- | ------------------------------------------------- |
-| `rtn`         | 不做算法预处理，直接把浮点权重转换为 block-64。                 | 六种硬件 block-64 格式              | `calibration` 可省略；提供普通文本时先生成 imatrix。             |
-| `gptq`        | 使用校准数据生成 GPTQ packed 权重。                     | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | 要求本地 JSONL；生成 packed GGUF 后自动验证 sidecar 与 tensor。 |
-| `awq`         | 搜索并应用 activation-aware scale/clip，再进行最终 RTN。 | `Q4_0_64`、`Q4_1_64`           | 要求本地 JSONL；先生成 AWQ HuggingFace 中间模型。              |
-| `smoothquant` | 根据 activation scale 平滑权重和激活范围，再进行最终 RTN。     | 六种硬件 block-64 格式              | 要求本地 JSONL；activation scale 可在中断后恢复。              |
-| `spinquant`   | 执行 SpinQuant R1，再使用 GPTQ 生成 packed 权重。       | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | 要求本地 JSONL；R2/R4 固定关闭。                            |
+| 方法 | 默认 recipe 目录 | 作用 | 支持格式 | 校准与执行行为 |
+| --- | --- | --- | --- | --- |
+| `rtn` | `block64` | 不做算法预处理，直接把浮点权重转换为 block-64。 | 六种硬件 block-64 格式 | `calibration` 可省略；提供普通文本时先生成 imatrix。 |
+| `gptq` | `gptq` | 使用校准数据生成 GPTQ packed 权重。 | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | 要求本地 JSONL；生成 packed GGUF 后自动验证 sidecar 与 tensor。 |
+| `awq` | `awq-block64` | 搜索并应用 activation-aware scale/clip，再进行直接量化。 | `Q4_0_64`、`Q4_1_64` | 要求本地 JSONL；先生成 AWQ HuggingFace 中间模型。 |
+| `smoothquant` | `smoothquant-block64` | 根据 activation scale 平滑权重和激活范围，再进行直接量化。 | 六种硬件 block-64 格式 | 要求本地 JSONL；activation scale 可在中断后恢复。 |
+| `spinquant` | `spinquant-gptq` | 执行 SpinQuant R1，再使用 GPTQ 生成 packed 权重。 | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | 要求本地 JSONL；R2/R4 固定关闭。 |
 
 
 六种硬件格式是 `Q4_0_64`、`Q4_1_64`、`Q5_0_64`、`Q5_1_64`、
@@ -146,7 +146,7 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 
 评测参数必须满足 llama-perplexity 的取值要求。启用 `eval` 后，pipeline 使用相同
 参数分别评测中间浮点 GGUF 和最终量化 GGUF，并计算 PPL 的绝对变化及相对变化。
-两次工具输出分别写入 `logs/perplexity_baseline.log` 和
+两次工具输出分别写入本次 execution 的 `logs/perplexity_baseline.log` 和
 `logs/perplexity_quantized.log`。修改 `eval` 只重新执行两次评测，不会使已经匹配
 的转换或量化 GGUF 缓存失效。
 
@@ -233,15 +233,15 @@ SpinQuant 会在配置校验阶段拒绝它。`output_tensor_type` 和
 用户 JSON 是任务配置的权威来源，pipeline 不会修改该文件，也不提供单独的保存
 命令。配置仅在每次 CLI 启动时加载一次；修改 JSON 后需要重新运行命令。
 
-运行时会把完整解析结果写入 `reports/resolved_config.json` 供审计。该文件包含实现
-字段，不作为后续任务的输入。后续任务继续读取原始用户 JSON。
+运行时会把完整解析结果写入本次 execution 的 `reports/resolved_config.json` 供审计。
+该文件包含实现字段，不作为后续任务的输入。后续任务继续读取原始用户 JSON。
 
 转换、校准和量化产物旁会写入 `.rx-cache.json`。模型、量化设置、校准文件、产品
 版本或工具身份变化时，pipeline 根据缓存签名重建受影响的阶段。修改 `eval` 只重跑
 评测。使用 `--force` 时不复用阶段缓存，并重新执行全部阶段。
 
-更换正式校准数据后，修改原始 JSON 中的 `quant.calibration` 并重新运行。采用平铺
-output 结构的历史产物不会自动迁移到分类子目录。
+更换正式校准数据后，修改原始 JSON 中的 `quant.calibration` 并重新运行。旧目录
+结构中的历史产物不会自动迁移到 recipe task 和 execution 目录。
 
 ## 错误行为
 
@@ -263,13 +263,13 @@ CLI 默认输出简短错误且不显示 Python traceback。先使用 `--dry-run
 runtime 镜像中的原始副本位于 `/opt/rx-lm-quant/examples/config/`。
 
 
-| 文件                                                         | 用途                  |
-| ---------------------------------------------------------- | ------------------- |
-| `[llm_quant.json](llm_quant.json)`                         | RTN                 |
-| `[llm_quant_gptq.json](llm_quant_gptq.json)`               | GPTQ                |
-| `[llm_quant_awq.json](llm_quant_awq.json)`                 | AWQ 冒烟配置            |
-| `[llm_quant_smoothquant.json](llm_quant_smoothquant.json)` | SmoothQuant         |
-| `[llm_quant_spinquant.json](llm_quant_spinquant.json)`     | SpinQuant R1 + GPTQ |
+| 文件 | 用途 |
+| --- | --- |
+| [`llm_quant.json`](llm_quant.json) | RTN |
+| [`llm_quant_gptq.json`](llm_quant_gptq.json) | GPTQ |
+| [`llm_quant_awq.json`](llm_quant_awq.json) | AWQ 冒烟配置 |
+| [`llm_quant_smoothquant.json`](llm_quant_smoothquant.json) | SmoothQuant |
+| [`llm_quant_spinquant.json`](llm_quant_spinquant.json) | SpinQuant R1 + GPTQ |
 
 
 完整运行步骤、输出位置和成功判定见[用户指南](../../docs/user-guide.md)。示例目录的

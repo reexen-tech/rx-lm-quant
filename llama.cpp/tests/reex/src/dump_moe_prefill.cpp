@@ -21,6 +21,7 @@
  *   output/run_metadata.json
  *   output/case_XX/input_token_ids.bin (+ .json)
  *   output/case_XX/raw/<tensor>.bin (+ .json)        <- consumed by post-process
+ *   output/case_XX/mmid_raw/<op>-<L>.*               <- live expert reorder
  *
  * Usage:
  *   dump_moe_prefill [-m model.gguf] [-o out_dir] [--cases N] [--layers a,b,c]
@@ -260,6 +261,16 @@ int main(int argc, char ** argv) {
 
     const int * layers_ptr = layer_filter.empty() ? nullptr : layer_filter.data();
     const int   n_layers_f = (int) layer_filter.size();
+    std::string layer_filter_env;
+    for (size_t i = 0; i < layer_filter.size(); ++i) {
+        if (i) layer_filter_env += ',';
+        layer_filter_env += std::to_string(layer_filter[i]);
+    }
+    if (layer_filter_env.empty()) {
+        unsetenv("REEX_DUMP_MMID_LAYERS");
+    } else {
+        setenv("REEX_DUMP_MMID_LAYERS", layer_filter_env.c_str(), 1);
+    }
 
     for (int c = 0; c < n_cases; c++) {
         // Build token ids: tokenize seed, then cycle to exactly n_tokens.
@@ -283,7 +294,8 @@ int main(int argc, char ** argv) {
         char case_dir[1024];
         snprintf(case_dir, sizeof(case_dir), "%s/case_%02d", out_root.c_str(), c);
         std::string raw_dir = std::string(case_dir) + "/raw";
-        if (!make_dir(case_dir) || !make_dir(raw_dir)) {
+        std::string mmid_dir = std::string(case_dir) + "/mmid_raw";
+        if (!make_dir(case_dir) || !make_dir(raw_dir) || !make_dir(mmid_dir)) {
             fprintf(stderr, "ERROR: cannot create case dir %s\n", case_dir);
             llama_free(ctx); llama_model_free(model); return 1;
         }
@@ -292,12 +304,15 @@ int main(int argc, char ** argv) {
         llama_memory_clear(llama_get_memory(ctx), true);
 
         common_debug_moe_dump_set(raw_dir.c_str(), layers_ptr, n_layers_f);
+        setenv("REEX_DUMP_MMID_DIR", mmid_dir.c_str(), 1);
 
-        fprintf(stderr, "[case %02d] prefill %d tokens -> %s\n", c, n_tokens, raw_dir.c_str());
+        fprintf(stderr, "[case %02d] prefill %d tokens -> %s, %s\n",
+                c, n_tokens, raw_dir.c_str(), mmid_dir.c_str());
         llama_batch batch = llama_batch_get_one(tokens.data(), n_tokens);
         int rc = llama_decode(ctx, batch);
 
         common_debug_moe_dump_clear();
+        unsetenv("REEX_DUMP_MMID_DIR");
 
         if (rc != 0) {
             fprintf(stderr, "ERROR: llama_decode failed for case %d: %d\n", c, rc);
@@ -307,6 +322,7 @@ int main(int argc, char ** argv) {
         write_token_ids(case_dir, tokens);
         fprintf(stderr, "[case %02d] done\n", c);
     }
+    unsetenv("REEX_DUMP_MMID_LAYERS");
 
     // Run-level metadata.
     {
@@ -316,7 +332,7 @@ int main(int argc, char ** argv) {
         if (FILE * j = fopen(meta.c_str(), "w")) {
             fprintf(j, "{\n");
             fprintf(j, "  \"model_path\": \"%s\",\n", json_escape(model_path).c_str());
-            fprintf(j, "  \"docker_container\": \"%s\",\n", container ? json_escape(container).c_str() : "quant-gru-cuda128");
+            fprintf(j, "  \"docker_container\": \"%s\",\n", container ? json_escape(container).c_str() : "unknown");
             fprintf(j, "  \"git_commit\": \"%s\",\n", commit ? json_escape(commit).c_str() : "unknown");
             fprintf(j, "  \"n_layer\": %lld,\n", (long long) n_layer);
             fprintf(j, "  \"n_embd\": %lld,\n", (long long) n_embd);

@@ -7,6 +7,9 @@
 
 ### 新增
 
+- 提供 MoE 专家重排采数、六字段参考产物、严格校验及模拟器交付包，支持 CUDA
+  backend capture 和 graph callback 重建，兼容 Q64 与 BF16 采数路径。
+
 - 提供 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 的统一量化入口。
 - 支持六种 REEX block-64 输出格式。
 - 提供按版本、输入、配置和工具身份校验的阶段缓存。
@@ -14,14 +17,22 @@
 
 ### 行为
 
+- MoE 采数入口统一完成后处理、校验和交付打包；单 case/单层保持平铺交付格式，
+  多 case/多层按 `case_XX/layer_LL/` 组织同格式子包，默认保留原始采数文件。
+
 - 用户配置收敛为严格的 v1 接口。
 - GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用固定的硬件合同参数。
 - RTN imatrix 和算法校准统一通过 `quant.calibration` 配置。
 - CLI 默认显示用户级计划和结果；`--verbose` 显示底层命令。
 - CUDA runtime 默认启用 SageAttention A8W8。
-- 运行产物按 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/` 分类保存。
+- 默认任务目录按模型、最终格式和命名量化流程分层；单次日志和报告保存在独立
+  execution 目录中。
 
 ### 修复
+
+- MoE 全量采数支持多 case/多层打包；top4/4096-token 入口保持默认采集所有层。
+- MoE 最终校验读取 manifest 声明的正式输出，核对兼容副本、稳定排序以及
+  gate weight/hidden state 的逐位 gather 结果，拒绝不合法的 dispatch dtype。
 
 - SmoothQuant 首次运行不再尝试恢复尚未生成的 activation scale cache；已有 cache
   时继续自动恢复，`--force` 时重新校准。

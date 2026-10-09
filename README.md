@@ -29,8 +29,7 @@ NVIDIA Container Toolkit、兼容驱动、模型目录、评测数据和可写�
 {
   "model": "/models/Qwen3.5-9B",
   "quant": "Q4_0_64",
-  "eval": "/datasets/test.txt",
-  "output": "/workspace/runs/Qwen3.5-9B-Q4_0_64"
+  "eval": "/datasets/test.txt"
 }
 ```
 
@@ -48,13 +47,14 @@ docker run --rm --gpus all \
 ```
 
 预检成功时，命令退出码为 `0`，并输出模型、方法、格式、目标 GGUF 和执行阶段。
-去掉 `--dry-run` 后执行量化。成功运行会在 `output` 目录生成：
+去掉 `--dry-run` 后执行量化。省略 `output` 时，任务目录为
+`runs/<model>/<format>/<recipe>/`，其中包含：
 
 - `gguf/`：中间与最终 GGUF；
 - `calibration/`：imatrix 和 activation scale cache；
 - `staging/`：量化方法的中间 HuggingFace 模型；
-- `logs/`：各阶段日志；
-- `reports/`：manifest、resolved config 和实验报告。
+- `executions/<execution-id>/logs/`：单次执行的阶段日志；
+- `executions/<execution-id>/reports/`：单次执行的 manifest、resolved config 和实验报告。
 
 `.rx-cache.json` 缓存 sidecar 与对应产物放在同一目录。
 

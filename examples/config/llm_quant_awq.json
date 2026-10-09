@@ -9,6 +9,5 @@
     "calibration_samples": 16,
     "calibration_sequence_length": 128
   },
-  "eval": "/datasets/test.txt",
-  "output": "/workspace/runs/Qwen3.5-9B-awq-q4-0-64"
+  "eval": "/datasets/test.txt"
 }

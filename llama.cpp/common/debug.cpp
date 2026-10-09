@@ -54,7 +54,10 @@ bool moe_parse_name(const char * name, std::string & base, int & layer) {
 bool moe_is_target_base(const std::string & base) {
     return base == "ffn_moe_topk"         ||
            base == "ffn_moe_weights"      ||
+           base == "ffn_moe_weights_softmax" ||
            base == "ffn_moe_weights_norm" ||
+           base == "ffn_moe_weights_scaled" ||
+           base == "ffn_moe_hidden_states" ||
            base == "ffn_moe_down"         ||
            base == "ffn_moe_weighted"     ||
            base == "ffn_moe_out";

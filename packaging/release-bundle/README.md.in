@@ -82,9 +82,10 @@ docker run --rm --gpus all \
 ```
 
 执行成功时，终端输出中间与最终 GGUF、基线 PPL、量化后 PPL、PPL 变化、输出目录
-和总耗时。输出目录使用 `gguf/`、`calibration/`、`staging/`、`logs/` 和 `reports/`
-归整模型、校准产物、中间模型、日志及报告。缓存 sidecar 与对应产物相邻。未配置
-`eval` 时不执行 PPL 评测。
+和总耗时。省略 `output` 时，任务目录按模型、最终格式和命名量化流程分层。可复用
+产物位于 `gguf/`、`calibration/` 和 `staging/`，每次运行的日志和报告位于独立的
+`executions/<execution-id>/`。缓存 sidecar 与对应产物相邻。未配置 `eval` 时不执行
+PPL 评测。
 
 再次运行相同配置时，匹配的转换、校准和量化产物会自动复用，基线和量化后 PPL
 会重新执行。修改评测集不会使中间或量化 GGUF 失效；使用 `--force` 可以重建全部

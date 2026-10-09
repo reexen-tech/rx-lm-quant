@@ -2198,6 +2198,222 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
     return true;
 }
 
+// === REEX BEGIN: MoE expert-reorder golden-reference capture ===
+static int reex_moe_dump_layer(const char * name) {
+    const char * dash = name ? strrchr(name, '-') : nullptr;
+    if (!dash || dash[1] == '\0') {
+        return -1;
+    }
+    char * end = nullptr;
+    const long layer = strtol(dash + 1, &end, 10);
+    return end && *end == '\0' ? (int) layer : -1;
+}
+
+static bool reex_moe_dump_layer_enabled(int layer) {
+    const char * filter = getenv("REEX_DUMP_MMID_LAYERS");
+    if (!filter || !filter[0]) {
+        return true;
+    }
+    const char * p = filter;
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == '\t') {
+            ++p;
+        }
+        char * end = nullptr;
+        const long requested = strtol(p, &end, 10);
+        if (end == p) {
+            ++p;
+            continue;
+        }
+        if (requested == layer) {
+            return true;
+        }
+        p = end;
+    }
+    return false;
+}
+
+static bool reex_moe_dump_is_target(const char * name, bool * capture_hidden) {
+    const int layer = reex_moe_dump_layer(name);
+    if (layer < 0 || !reex_moe_dump_layer_enabled(layer)) {
+        return false;
+    }
+    const size_t base_len = (size_t) (strrchr(name, '-') - name);
+    const auto base_is = [name, base_len](const char * expected) {
+        return strlen(expected) == base_len && strncmp(name, expected, base_len) == 0;
+    };
+    *capture_hidden = base_is("ffn_moe_gate_up") || base_is("ffn_moe_up") || base_is("ffn_moe_gate");
+    return *capture_hidden || base_is("ffn_moe_down");
+}
+
+static bool reex_moe_dump_target(
+        const ggml_tensor * weight, const ggml_tensor * dst,
+        std::string & capture_name, int * layer, bool * capture_hidden) {
+    struct target_spec {
+        const char * weight_marker;
+        const char * capture_base;
+        bool capture_hidden;
+    };
+    static constexpr target_spec specs[] = {
+        { ".ffn_gate_up_exps.", "ffn_moe_gate_up", true  },
+        { ".ffn_up_exps.",      "ffn_moe_up",      true  },
+        { ".ffn_gate_exps.",    "ffn_moe_gate",    true  },
+        { ".ffn_down_exps.",    "ffn_moe_down",    false },
+    };
+
+    int weight_layer = -1;
+    if (weight->name[0] && sscanf(weight->name, "blk.%d.", &weight_layer) == 1) {
+        for (const target_spec & spec : specs) {
+            if (strstr(weight->name, spec.weight_marker)) {
+                if (!reex_moe_dump_layer_enabled(weight_layer)) {
+                    return false;
+                }
+                capture_name = std::string(spec.capture_base) + "-" + std::to_string(weight_layer);
+                *layer = weight_layer;
+                *capture_hidden = spec.capture_hidden;
+                return true;
+            }
+        }
+    }
+
+    // Compatibility with older schedulers that preserve callback names on dst.
+    if (!reex_moe_dump_is_target(dst->name, capture_hidden)) {
+        return false;
+    }
+    *layer = reex_moe_dump_layer(dst->name);
+    capture_name = dst->name;
+    return true;
+}
+
+static bool reex_moe_dump_write(const std::string & path, const void * data, size_t size) {
+    const std::string tmp = path + ".tmp";
+    FILE * file = fopen(tmp.c_str(), "wb");
+    if (!file) {
+        GGML_LOG_ERROR("[moe-reorder] failed to open %s\n", tmp.c_str());
+        return false;
+    }
+    const bool wrote = size == 0 || fwrite(data, 1, size, file) == size;
+    const bool closed = fclose(file) == 0;
+    if (!wrote || !closed || rename(tmp.c_str(), path.c_str()) != 0) {
+        remove(tmp.c_str());
+        GGML_LOG_ERROR("[moe-reorder] failed to write %s\n", path.c_str());
+        return false;
+    }
+    return true;
+}
+
+static void reex_moe_dump_sorted_fallback(
+        const ggml_tensor * src0,
+        const ggml_tensor * src1,
+        const ggml_tensor * ids,
+        const ggml_tensor * dst,
+        const std::vector<char> & ids_host,
+        const std::vector<int32_t> & ids_from_sorted,
+        const std::vector<int32_t> & tokens_per_expert,
+        const void * src1_sorted,
+        ggml_type type_src1_sorted,
+        cudaStream_t stream) {
+    const char * dir = getenv("REEX_DUMP_MMID_DIR");
+    if (!dir || !dir[0]) {
+        return;
+    }
+    std::string capture_name;
+    int layer = -1;
+    bool capture_hidden = false;
+    if (!reex_moe_dump_target(src0, dst, capture_name, &layer, &capture_hidden)) {
+        return;
+    }
+
+    const int64_t n_experts = (int64_t) tokens_per_expert.size();
+    const int64_t n_tokens = ids->ne[1];
+    const int64_t topk = ids->ne[0];
+    const int64_t n_rows = n_tokens * topk;
+    GGML_ASSERT((int64_t) ids_from_sorted.size() == n_rows);
+
+    std::vector<int32_t> router((size_t) n_rows);
+    for (int64_t token = 0; token < n_tokens; ++token) {
+        for (int64_t slot = 0; slot < topk; ++slot) {
+            memcpy(&router[(size_t) (token * topk + slot)],
+                   ids_host.data() + token * ids->nb[1] + slot * ids->nb[0], sizeof(int32_t));
+        }
+    }
+
+    // ids_from_sorted maps flattened token*K+slot -> expert-major row. Invert
+    // it to obtain the dispatch contract consumed by the simulator.
+    std::vector<int32_t> dispatch((size_t) n_rows);
+    for (int64_t source = 0; source < n_rows; ++source) {
+        const int32_t row = ids_from_sorted[(size_t) source];
+        GGML_ASSERT(row >= 0 && row < n_rows);
+        dispatch[(size_t) row] = (int32_t) source;
+    }
+
+    std::vector<int32_t> counts(tokens_per_expert.begin(), tokens_per_expert.end());
+    std::vector<int32_t> offsets((size_t) n_experts + 1, 0);
+    for (int64_t expert = 0; expert < n_experts; ++expert) {
+        offsets[(size_t) expert + 1] = offsets[(size_t) expert] + counts[(size_t) expert];
+    }
+    GGML_ASSERT(offsets.back() == n_rows);
+
+    std::vector<char> hidden;
+    std::vector<char> sorted_hidden;
+    const bool can_capture_hidden = capture_hidden && src1->ne[1] == 1 &&
+        src1->type == type_src1_sorted && ggml_blck_size(src1->type) == 1;
+    const size_t hidden_row_bytes = (size_t) src1->ne[0] * ggml_type_size(src1->type);
+    if (can_capture_hidden) {
+        hidden.resize((size_t) n_tokens * hidden_row_bytes);
+        sorted_hidden.resize((size_t) n_rows * hidden_row_bytes);
+        CUDA_CHECK(cudaMemcpy2DAsync(hidden.data(), hidden_row_bytes,
+            src1->data, src1->nb[2], hidden_row_bytes, n_tokens,
+            cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaMemcpyAsync(sorted_hidden.data(), src1_sorted,
+            sorted_hidden.size(), cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+
+    const std::string prefix = std::string(dir) + "/" + capture_name;
+    // Metadata is the publication marker. Remove any marker from an older run
+    // before replacing payloads, then write it atomically only after success.
+    remove((prefix + ".mmid.json").c_str());
+    bool ok = true;
+    ok = reex_moe_dump_write(prefix + ".router.bin", router.data(), router.size() * sizeof(int32_t)) && ok;
+    ok = reex_moe_dump_write(prefix + ".dispatch_indices.bin", dispatch.data(), dispatch.size() * sizeof(int32_t)) && ok;
+    ok = reex_moe_dump_write(prefix + ".expert_counts.bin", counts.data(), counts.size() * sizeof(int32_t)) && ok;
+    ok = reex_moe_dump_write(prefix + ".expert_offsets.bin", offsets.data(), offsets.size() * sizeof(int32_t)) && ok;
+    if (can_capture_hidden) {
+        ok = reex_moe_dump_write(prefix + ".hidden_states.bin", hidden.data(), hidden.size()) && ok;
+        ok = reex_moe_dump_write(prefix + ".sorted_hidden_states.bin", sorted_hidden.data(), sorted_hidden.size()) && ok;
+    }
+    if (!ok) {
+        return;
+    }
+
+    char metadata[2048];
+    const int metadata_size = snprintf(metadata, sizeof(metadata),
+        "{\n"
+        "  \"format_version\": 2,\n"
+        "  \"name\": \"%s\",\n"
+        "  \"layer\": %d,\n"
+        "  \"n_experts\": %lld,\n"
+        "  \"n_tokens\": %lld,\n"
+        "  \"n_expert_used\": %lld,\n"
+        "  \"hidden_size\": %lld,\n"
+        "  \"hidden_type\": \"%s\",\n"
+        "  \"ordering\": \"stable_expert_major\"\n"
+        "}\n",
+        capture_name.c_str(), layer, (long long) n_experts, (long long) n_tokens, (long long) topk,
+        can_capture_hidden ? (long long) src1->ne[0] : 0LL,
+        can_capture_hidden ? ggml_type_name(src1->type) : "none");
+    if (metadata_size <= 0 || metadata_size >= (int) sizeof(metadata) ||
+            !reex_moe_dump_write(prefix + ".mmid.json", metadata, (size_t) metadata_size)) {
+        GGML_LOG_ERROR("[moe-reorder] failed to publish metadata for %s\n", capture_name.c_str());
+        return;
+    }
+    GGML_LOG_INFO("[moe-reorder] captured %s: T=%lld K=%lld E=%lld H=%lld\n",
+        capture_name.c_str(), (long long) n_tokens, (long long) topk, (long long) n_experts,
+        can_capture_hidden ? (long long) src1->ne[0] : 0LL);
+}
+// === REEX END: MoE expert-reorder golden-reference capture ===
+
 static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
@@ -2357,6 +2573,10 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         ne_get_rows, 1, 1, sizeof(int32_t), ne_get_rows*sizeof(int32_t), ne_get_rows*sizeof(int32_t),
         ne10*ts_src1_sorted, ne_get_rows*ne10*ts_src1_sorted, ne_get_rows*ne10*ts_src1_sorted, stream);
     CUDA_CHECK(cudaGetLastError());
+
+    reex_moe_dump_sorted_fallback(
+        src0, src1, ids, dst, ids_host, ids_from_sorted_host, tokens_per_expert,
+        src1_sorted.ptr, type_src1_sorted, stream);
 
     char * src1_data_cur = (char *) src1_sorted.ptr;
     char *  dst_data_cur = (char *)  dst_sorted.ptr;
