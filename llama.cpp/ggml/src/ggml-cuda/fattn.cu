@@ -7,8 +7,6 @@
 // === REEX BEGIN: include optional Sage text and vision dispatch helpers ===
 #ifdef REEX_SAGE_A8W8
 #include "reex/reex_sage_fused_decode.cuh"
-// DCIM page loop. Declared here so the A8W8 kernels stay in their own files.
-bool reex_sage_try_page_flash(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 #endif
 #if defined(REEX_SAGE_A8W8) || defined(REEX_SAGE_VISION)
 #include "reex/reex_sage_fused_prefill.cuh"
@@ -812,11 +810,6 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     reex_sage_vision_trace_fallback(dst);
 #endif
 #ifdef REEX_SAGE_A8W8
-    // Page loop first, and only when LLAMA_REEX_SAGE_PAGE=1. A false return
-    // leaves the A8W8 decode/prefill path below unchanged.
-    if (reex_sage_try_page_flash(ctx, dst)) {
-        return;
-    }
     if (reex_sage_try_fused_decode_per_channel_v(ctx, dst)) {
         return;
     }
