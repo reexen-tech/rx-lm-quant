@@ -1,8 +1,8 @@
 # REEX 相对官方 llama.cpp 的变更清单
 
-当前官方基线：`ggml-org/llama.cpp@e13469a323147aed0c93f5b4efde10fcc379e977`（与 manifest 一致）。
+当前官方基线：`ggml-org/llama.cpp@5e1d74043eb84f5f82471a1c5d4c8171a4c0fcba`（与 manifest 一致）。
 
-本轮同步、验证及文档更新已完成。迁移及 GDN KL 本次例外放行见 [本期日志](official-merge-log/20260916-e13469a.md)；以下接缝描述当前源码。
+本轮同步、验证及文档更新已完成，无质量例外。迁移与指标见 [本期日志](official-merge-log/20261009-5e1d740.md)；以下接缝描述当前源码。
 
 只记录**当前树**相对官方多了什么、改了什么。某次合入过程见 [official-merge-log/](official-merge-log/README.md)；以后怎么再合见 [sync.md](sync.md)。Q64 文件级清单和内核细节见 [REEX_Q64_CHANGES.md](REEX_Q64_CHANGES.md)，这里只讲模块职责和接缝。
 
@@ -739,7 +739,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
 11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
 
-更新日期：2026-09-16。
+更新日期：2026-10-09。
 
 ## 2026-09-16 上游同步的接口迁移
 
@@ -751,3 +751,14 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 - 官方量化按行分块读取；REEX SSM conv 的小张量先转置，再复用分块量化并写入交换后的 GGUF 维度。普通张量保留官方内存上限机制。
 - indexed-hybrid 构造继续透传 REEX cparams 与自定义 split；视觉两次 offset RoPE 后统一 BF16 舍入，保留官方 debug 与 REEX 导出两种格式。
 - 小模型同步门禁的 KL 仅在同步后计算：BF16 对同步前 BF16 logits，Q8_0_64 对同步前 Q8_0_64 logits，不使用基线自身 KL。
+
+## 2026-10-09 上游同步的接口迁移
+
+已同步官方 `5e1d74043eb84f5f82471a1c5d4c8171a4c0fcba`；[manifest](official-merge-log/official-baseline.json) 记录该基线。完整迁移与验证见 [本期日志](official-merge-log/20261009-5e1d740.md)。
+
+- 官方 batch API 迁到 `llama_batch_ext` / `common_batch`；REEX prefill-decode PPL/KL helper 与 vision-perplexity 文本路径使用 `llama_process(..., batch.get())`。
+- 官方 GDN CUDA 每个 warp 处理 4 个 state column；REEX BF16/LUT/fixed/Q8 state 逻辑按 `lanes_per_col` 子组归约，禁止跨 column 混合量化 scale。
+- 官方 MMVQ shared-expert fusion、FWHT helper 与 MMVF `warp_size` 接口已接入；Legacy Q64 no-PDL、strict vision Q64 和各 REEX 薄分发保留。
+- Norm/RoPE 采用官方超大 channel/sample grid 循环，REEX div/rsqrt 在 reduction 后执行；unary 统一采用官方 BF16 与 arbitrary-stride 分发。
+- MoE cache slots、training-aware K/V、NextN crop、HRM_TEXT/CLEF 预算和 OpenJev 注册已迁移；Qwen3.5 继续使用 REEX 较高图节点预算。
+- `llama-perplexity` 保留官方 stdout KL 统计，并额外向 stderr 写唯一 `Mean KLD` 摘要，维持冻结同步驱动的机器可读门禁。

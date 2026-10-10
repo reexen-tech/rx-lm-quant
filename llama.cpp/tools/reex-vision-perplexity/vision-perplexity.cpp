@@ -519,27 +519,19 @@ static void eval_text_tokens_collect_logits(
         return;
     }
 
-    llama_batch batch = llama_batch_init(
-        static_cast<int32_t>(std::min<size_t>(static_cast<size_t>(n_batch), n_tokens)), 0, 1);
+    common_batch batch(lctx);
     size_t offset = 0;
     while (offset < n_tokens) {
-        common_batch_clear(batch);
+        batch.clear();
         const size_t batch_size = std::min<size_t>(static_cast<size_t>(n_batch), n_tokens - offset);
         for (size_t j = 0; j < batch_size; ++j) {
-            common_batch_add(
-                batch,
-                tokens[offset + j],
-                n_past + static_cast<llama_pos>(offset + j),
-                {0},
-                true);
+            batch.add(tokens[offset + j], n_past + static_cast<llama_pos>(offset + j), 0, true);
         }
-        if (llama_decode(lctx, batch) != 0) {
-            llama_batch_free(batch);
+        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) {
             throw std::runtime_error("sample " + sample_id + " failed while collecting text-position logits");
         }
         const float * batch_logits = llama_get_logits(lctx);
         if (!batch_logits) {
-            llama_batch_free(batch);
             throw std::runtime_error("sample " + sample_id + " text decode returned no logits");
         }
         result.logits.insert(
@@ -557,7 +549,6 @@ static void eval_text_tokens_collect_logits(
         }
         offset += batch_size;
     }
-    llama_batch_free(batch);
     n_past += static_cast<llama_pos>(n_tokens);
 }
 

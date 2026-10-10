@@ -48,10 +48,8 @@ __device__ inline float gdn_fixed_scale_roundtrip(float scale) {
 #endif
 }
 
-template <int S_v, int qmax, int rows_per_lane>
-__device__ inline void gdn_fixed_quant_vector(float (&values)[rows_per_lane], int lane) {
-    constexpr int warp_size = ggml_cuda_get_physical_warp_size() < S_v ?
-        ggml_cuda_get_physical_warp_size() : S_v;
+template <int S_v, int qmax, int rows_per_lane, int lanes_per_col>
+__device__ inline void gdn_fixed_quant_vector(float (&values)[rows_per_lane], int lane_in_col) {
     constexpr int num_blocks = (S_v + 63) / 64;
 
 #pragma unroll
@@ -59,21 +57,21 @@ __device__ inline void gdn_fixed_quant_vector(float (&values)[rows_per_lane], in
         float amax = 0.0f;
 #pragma unroll
         for (int r = 0; r < rows_per_lane; ++r) {
-            const int i = r * warp_size + lane;
+            const int i = r * lanes_per_col + lane_in_col;
             if (i < S_v && i / 64 == block) {
                 amax = fmaxf(amax, fabsf(values[r]));
             }
         }
 #pragma unroll
-        for (int offset = warp_size / 2; offset > 0; offset >>= 1) {
-            amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, offset, warp_size));
+        for (int offset = lanes_per_col / 2; offset > 0; offset >>= 1) {
+            amax = fmaxf(amax, __shfl_xor_sync(__activemask(), amax, offset, lanes_per_col));
         }
 
         const float scale = amax == 0.0f ? 0.0f :
             gdn_fixed_scale_roundtrip(amax / (float) qmax);
 #pragma unroll
         for (int r = 0; r < rows_per_lane; ++r) {
-            const int i = r * warp_size + lane;
+            const int i = r * lanes_per_col + lane_in_col;
             if (i < S_v && i / 64 == block) {
                 const int quant = scale == 0.0f ? 0 :
                     max(-qmax, min(qmax, __float2int_rn(values[r] / scale)));
@@ -99,12 +97,11 @@ __device__ inline float gdn_q64_scale_roundtrip(float x) {
 #endif
 }
 
-template <int S_v, int rows_per_lane>
-__device__ inline void gdn_state_quant_roundtrip(float (&state_col)[rows_per_lane], int lane) {
+template <int S_v, int rows_per_lane, int lanes_per_col>
+__device__ inline void gdn_state_quant_roundtrip(float (&state_col)[rows_per_lane], int lane_in_col) {
     if constexpr (S_v % 64 != 0) {
         return;
     } else {
-    constexpr int warp_size = 32;
 
 #pragma unroll
     for (int block = 0; block < S_v / 64; ++block) {
@@ -113,7 +110,7 @@ __device__ inline void gdn_state_quant_roundtrip(float (&state_col)[rows_per_lan
 
 #pragma unroll
         for (int r = 0; r < rows_per_lane; ++r) {
-            const int i = r * warp_size + lane;
+            const int i = r * lanes_per_col + lane_in_col;
             if (i / 64 == block) {
                 const float abs_v = fabsf(state_col[r]);
                 if (abs_v > candidate_abs || (abs_v == candidate_abs && i < candidate_idx)) {
@@ -124,9 +121,9 @@ __device__ inline void gdn_state_quant_roundtrip(float (&state_col)[rows_per_lan
         }
 
 #pragma unroll
-        for (int offset = warp_size / 2; offset > 0; offset >>= 1) {
-            const float other_abs = __shfl_xor_sync(0xffffffff, candidate_abs, offset, warp_size);
-            const int   other_idx = __shfl_xor_sync(0xffffffff, candidate_idx, offset, warp_size);
+        for (int offset = lanes_per_col / 2; offset > 0; offset >>= 1) {
+            const float other_abs = __shfl_xor_sync(__activemask(), candidate_abs, offset, lanes_per_col);
+            const int   other_idx = __shfl_xor_sync(__activemask(), candidate_idx, offset, lanes_per_col);
             if (other_abs > candidate_abs || (other_abs == candidate_abs && other_idx < candidate_idx)) {
                 candidate_abs = other_abs;
                 candidate_idx = other_idx;
@@ -139,7 +136,7 @@ __device__ inline void gdn_state_quant_roundtrip(float (&state_col)[rows_per_lan
 
 #pragma unroll
         for (int r = 0; r < rows_per_lane; ++r) {
-            const int i = r * warp_size + lane;
+            const int i = r * lanes_per_col + lane_in_col;
             if (i / 64 == block) {
                 const int q = max(-127, min(127, (int) roundf(state_col[r] * inv_d)));
                 state_col[r] = q * d_dequant;
@@ -151,7 +148,9 @@ __device__ inline void gdn_state_quant_roundtrip(float (&state_col)[rows_per_lan
 #endif
 // === REEX END ===
 
-template <int S_v, bool KDA, bool keep_rs_t>
+constexpr int gdn_cols_per_warp = 4;
+
+template <int S_v, bool KDA, bool keep_rs_t, int cols_per_warp = gdn_cols_per_warp>
 __global__ void __launch_bounds__((ggml_cuda_get_physical_warp_size() < S_v ? ggml_cuda_get_physical_warp_size() : S_v) * 4, 2)
 gated_delta_net_cuda(const float * q,
                                      const float * k,
@@ -181,9 +180,19 @@ gated_delta_net_cuda(const float * q,
                                      bool          fixed_sim) {
     const uint32_t h_idx    = blockIdx.x;
     const uint32_t sequence = blockIdx.y;
-    // each warp owns one column, using warp-level primitives to reduce across rows
-    const int      lane     = threadIdx.x;
-    const int      col      = blockIdx.z * blockDim.y + threadIdx.y;
+
+    constexpr int warp_size = ggml_cuda_get_physical_warp_size() < S_v ? ggml_cuda_get_physical_warp_size() : S_v;
+    static_assert(S_v % warp_size == 0, "S_v must be a multiple of warp_size");
+    // the warp is split into cols_per_warp segments of lanes_per_col lanes; each segment owns
+    // one state column and reduces within itself
+    constexpr int lanes_per_col = warp_size / cols_per_warp;
+    constexpr int rows_per_lane = S_v / lanes_per_col;
+    static_assert(S_v % lanes_per_col == 0, "S_v must be a multiple of lanes_per_col");
+
+    const int lane        = threadIdx.x;
+    const int col_in_warp = lane / lanes_per_col;              // column slot within the warp
+    const int lane_in_col = lane - col_in_warp * lanes_per_col;  // lane within the column's reduction segment
+    const int col = (blockIdx.z * blockDim.y + threadIdx.y) * cols_per_warp + col_in_warp;
 
     const uint32_t iq1 = fastmodulo(h_idx, neqk1_magic);
     const uint32_t iq3 = fastdiv(sequence, rq3_magic);
@@ -198,9 +207,6 @@ gated_delta_net_cuda(const float * q,
     curr_state += state_in_offset + col * S_v;
     attn_data += (sequence * n_tokens * H + h_idx) * S_v;
 
-    constexpr int warp_size = ggml_cuda_get_physical_warp_size() < S_v ? ggml_cuda_get_physical_warp_size() : S_v;
-    static_assert(S_v % warp_size == 0, "S_v must be a multiple of warp_size");
-    constexpr int rows_per_lane = (S_v + warp_size - 1) / warp_size;
     float         s_shard[rows_per_lane];
     // state is stored transposed: M[col][i] = S[i][col], row col is contiguous
 // === REEX BEGIN: use the REEX reciprocal-sqrt LUT for GDN output scaling ===
@@ -215,7 +221,7 @@ gated_delta_net_cuda(const float * q,
     ggml_cuda_pdl_sync();
 #pragma unroll
     for (int r = 0; r < rows_per_lane; r++) {
-        const int i = r * warp_size + lane;
+        const int i = r * lanes_per_col + lane_in_col;
 // === REEX BEGIN: round the recurrent-state input at the GDN BF16 boundary ===
         s_shard[r]  = k_gdn_step_bf16 ? gdn_bf16_roundtrip(curr_state[i]) : curr_state[i];
 // === REEX END ===
@@ -223,7 +229,7 @@ gated_delta_net_cuda(const float * q,
 // === REEX BEGIN: quantize the recurrent state as an INT8 GDN MAC operand ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
     if (fixed_sim) {
-        gdn_fixed_quant_vector<S_v, 127>(s_shard, lane);
+        gdn_fixed_quant_vector<S_v, 127, rows_per_lane, lanes_per_col>(s_shard, lane_in_col);
     }
 #endif
 // === REEX END ===
@@ -245,7 +251,7 @@ gated_delta_net_cuda(const float * q,
         float q_reg[rows_per_lane];
 #pragma unroll
         for (int r = 0; r < rows_per_lane; r++) {
-            const int i = r * warp_size + lane;
+            const int i = r * lanes_per_col + lane_in_col;
             k_reg[r] = k_gdn_step_bf16 ? gdn_bf16_roundtrip(k_t[i]) : k_t[i];
             q_reg[r] = k_gdn_step_bf16 ? gdn_bf16_roundtrip(q_t[i]) : q_t[i];
         }
@@ -253,8 +259,8 @@ gated_delta_net_cuda(const float * q,
 // === REEX BEGIN: quantize K/Q as the INT8 side of state dot products ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
         if (fixed_sim) {
-            gdn_fixed_quant_vector<S_v, 127>(k_reg, lane);
-            gdn_fixed_quant_vector<S_v, 127>(q_reg, lane);
+            gdn_fixed_quant_vector<S_v, 127, rows_per_lane, lanes_per_col>(k_reg, lane_in_col);
+            gdn_fixed_quant_vector<S_v, 127, rows_per_lane, lanes_per_col>(q_reg, lane_in_col);
         }
 #endif
         const float beta_fixed = beta_val;
@@ -284,7 +290,7 @@ gated_delta_net_cuda(const float * q,
             for (int r = 0; r < rows_per_lane; r++) {
                 kv_shard += s_shard[r] * k_reg[r];
             }
-            float kv_col = warp_reduce_sum<warp_size>(kv_shard);
+            float kv_col = warp_reduce_sum<lanes_per_col>(kv_shard);
 // === REEX BEGIN: round the KV reduction output at the GDN BF16 boundary ===
             if (k_gdn_step_bf16) {
                 kv_col = gdn_bf16_roundtrip(kv_col);
@@ -326,11 +332,11 @@ gated_delta_net_cuda(const float * q,
             }
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
             if (fixed_sim) {
-                gdn_fixed_quant_vector<S_v, 127>(s_shard, lane);
+                gdn_fixed_quant_vector<S_v, 127, rows_per_lane, lanes_per_col>(s_shard, lane_in_col);
             }
 #endif
 #ifdef GGML_REEX_GDN_STATE_Q8_0_64
-            gdn_state_quant_roundtrip<S_v>(s_shard, lane);
+            gdn_state_quant_roundtrip<S_v, rows_per_lane, lanes_per_col>(s_shard, lane_in_col);
 #endif
 // === REEX END ===
 
@@ -340,9 +346,9 @@ gated_delta_net_cuda(const float * q,
                 attn_partial += s_shard[r] * q_reg[r];
             }
 
-            float attn_col = warp_reduce_sum<warp_size>(attn_partial);
+            float attn_col = warp_reduce_sum<lanes_per_col>(attn_partial);
 
-            if (lane == 0) {
+            if (lane_in_col == 0) {
 // === REEX BEGIN: round the attention sum, scale, and output at GDN BF16 boundaries ===
                 if (k_gdn_step_bf16) {
                     attn_col = gdn_bf16_roundtrip(attn_col);
@@ -358,7 +364,7 @@ gated_delta_net_cuda(const float * q,
             float kv_shard = 0.0f;
 #pragma unroll
             for (int r = 0; r < rows_per_lane; r++) {
-                const int i = r * warp_size + lane;
+                const int i = r * lanes_per_col + lane_in_col;
 // === REEX BEGIN: round each raw gate and select REEX or native exponential ===
                 const float g_input = k_gdn_step_bf16 ? gdn_bf16_roundtrip(g_t[i]) : g_t[i];
 #ifdef GGML_REEX_LUT
@@ -371,16 +377,12 @@ gated_delta_net_cuda(const float * q,
                 }
 // === REEX END ===
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
-                if (fixed_sim) {
-                    kv_shard += g_i * s_shard[r] * k_reg[r];
-                } else
+                GGML_UNUSED(fixed_sim);
 #endif
-                {
-                    kv_shard += g_i * s_shard[r] * k_reg[r];
-                }
+                kv_shard += g_i * s_shard[r] * k_reg[r];
             }
 
-            float kv_col = warp_reduce_sum<warp_size>(kv_shard);
+            float kv_col = warp_reduce_sum<lanes_per_col>(kv_shard);
 // === REEX BEGIN: round the KV reduction output at the GDN BF16 boundary ===
             if (k_gdn_step_bf16) {
                 kv_col = gdn_bf16_roundtrip(kv_col);
@@ -411,7 +413,7 @@ gated_delta_net_cuda(const float * q,
 // === REEX BEGIN: round per-row gates/state updates and optionally fake-quantize state ===
 #pragma unroll
             for (int r = 0; r < rows_per_lane; r++) {
-                const int i = r * warp_size + lane;
+                const int i = r * lanes_per_col + lane_in_col;
                 const float g_input = k_gdn_step_bf16 ? gdn_bf16_roundtrip(g_t[i]) : g_t[i];
 #ifdef GGML_REEX_LUT
                 float g_i = ggml_cuda_exp_lut_mixed_fp16_reex(g_input);
@@ -429,11 +431,11 @@ gated_delta_net_cuda(const float * q,
             }
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
             if (fixed_sim) {
-                gdn_fixed_quant_vector<S_v, 127>(s_shard, lane);
+                gdn_fixed_quant_vector<S_v, 127, rows_per_lane, lanes_per_col>(s_shard, lane_in_col);
             }
 #endif
 #ifdef GGML_REEX_GDN_STATE_Q8_0_64
-            gdn_state_quant_roundtrip<S_v>(s_shard, lane);
+            gdn_state_quant_roundtrip<S_v, rows_per_lane, lanes_per_col>(s_shard, lane_in_col);
 #endif
 // === REEX END ===
 
@@ -443,9 +445,9 @@ gated_delta_net_cuda(const float * q,
                 attn_partial += s_shard[r] * q_reg[r];
             }
 
-            float attn_col = warp_reduce_sum<warp_size>(attn_partial);
+            float attn_col = warp_reduce_sum<lanes_per_col>(attn_partial);
 
-            if (lane == 0) {
+            if (lane_in_col == 0) {
 // === REEX BEGIN: round the attention sum, scale, and output at GDN BF16 boundaries ===
                 if (k_gdn_step_bf16) {
                     attn_col = gdn_bf16_roundtrip(attn_col);
@@ -468,7 +470,7 @@ gated_delta_net_cuda(const float * q,
                 float * curr_state = state + target_slot * state_slot_stride;
 #pragma unroll
                 for (int r = 0; r < rows_per_lane; r++) {
-                    const int i = r * warp_size + lane;
+                    const int i = r * lanes_per_col + lane_in_col;
                     curr_state[col * S_v + i] = s_shard[r];
                 }
             }
@@ -478,7 +480,7 @@ gated_delta_net_cuda(const float * q,
     if constexpr (!keep_rs_t) {
 #pragma unroll
         for (int r = 0; r < rows_per_lane; r++) {
-            const int i          = r * warp_size + lane;
+            const int i          = r * lanes_per_col + lane_in_col;
             state[col * S_v + i] = s_shard[r];
         }
     }
@@ -497,8 +499,16 @@ static void launch_gated_delta_net(
         float scale, int64_t state_slot_stride, int K, bool fixed_sim, cudaStream_t stream) {
     //TODO: Add chunked kernel for even faster pre-fill
     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
-    const int num_warps = 4;
-    dim3      grid_dims(H, n_seqs, (S_v + num_warps - 1) / num_warps);
+    // four columns per warp (see the kernel); shrink the CTA when the wider CTA would leave
+    // SMs without a CTA, so small head counts keep the device filled
+    const int nsm = ggml_cuda_info().devices[ggml_cuda_get_device()].nsm;
+    const int cols_per_warp = gdn_cols_per_warp;
+    int num_warps = 4;
+    while (num_warps > 1 && H*n_seqs*(S_v / (cols_per_warp * num_warps)) < nsm) {
+        num_warps /= 2;
+    }
+    // one CTA covers cols_per_warp*num_warps columns (see the kernel)
+    dim3      grid_dims(H, n_seqs, (S_v + cols_per_warp * num_warps - 1) / (cols_per_warp * num_warps));
     dim3      block_dims(warp_size <= S_v ? warp_size : S_v, num_warps, 1);
 
     const uint3 neqk1_magic = init_fastdiv_values(neqk1);
