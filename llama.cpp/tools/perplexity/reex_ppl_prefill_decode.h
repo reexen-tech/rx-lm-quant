@@ -24,7 +24,7 @@ bool reex_ppl_override_parallel(common_params & params);
 
 bool reex_ppl_eval_chunk(
         llama_context * ctx,
-        llama_batch & batch,
+        common_batch & batch,
         llama_token * chunk,
         int n_ctx,
         int n_batch,

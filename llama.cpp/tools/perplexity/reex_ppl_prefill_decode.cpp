@@ -66,7 +66,7 @@ bool reex_ppl_override_parallel(common_params & params) {
 
 bool reex_ppl_eval_chunk(
         llama_context * ctx,
-        llama_batch & batch,
+        common_batch & batch,
         llama_token * chunk,
         int n_ctx,
         int n_batch,
@@ -86,11 +86,11 @@ bool reex_ppl_eval_chunk(
 
     for (int pos = 0; pos < first; pos += n_batch) {
         const int bs = std::min(n_batch, first - pos);
-        common_batch_clear(batch);
+        batch.clear();
         for (int k = 0; k < bs; ++k) {
-            common_batch_add(batch, chunk[pos + k], pos + k, { 0 }, false);
+            batch.add(chunk[pos + k], pos + k, 0, false);
         }
-        if (llama_decode(ctx, batch)) {
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
             chunk[0] = token0;
             return false;
         }
@@ -100,9 +100,9 @@ bool reex_ppl_eval_chunk(
 
     for (int i = 0; i < n_scored; ++i) {
         const int pos = first + i;
-        common_batch_clear(batch);
-        common_batch_add(batch, chunk[pos], pos, { 0 }, true);
-        if (llama_decode(ctx, batch)) {
+        batch.clear();
+        batch.add(chunk[pos], pos, 0, true);
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
             return false;
         }
         const float * row = llama_get_logits(ctx);
