@@ -527,6 +527,7 @@ class LLMQuantPipeline:
 
         log_file = self._active_execution().logs / f"{name}.log"
         env = os.environ.copy()
+        env.update({key: value for key, value in sage_runtime_settings().items() if value is not None})
         ld = self.config["binaries"].get("ld_library_path")
         if ld:
             prev = env.get("LD_LIBRARY_PATH", "")

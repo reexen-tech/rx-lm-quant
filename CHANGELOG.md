@@ -17,6 +17,8 @@
 
 ### 行为
 
+- 应用 manifest 提供 GPU Sage 默认值，并将应用源码、native 内容与公共 runtime 身份纳入缓存校验。
+
 - MoE 采数入口统一完成后处理、校验和交付打包；单 case/单层保持平铺交付格式，
   多 case/多层按 `case_XX/layer_LL/` 组织同格式子包，默认保留原始采数文件。
 

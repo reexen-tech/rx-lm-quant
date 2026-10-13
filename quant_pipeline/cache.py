@@ -27,8 +27,15 @@ _SAGE_RUNTIME_ENV_VARS = (
 )
 
 
+def installed_manifest() -> Dict[str, Any]:
+    root = Path(os.environ.get("RX_LM_QUANT_HOME", "/opt/rx-lm-quant"))
+    path = root / "manifest.json"
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
 def sage_runtime_settings() -> Dict[str, Optional[str]]:
-    return {name: os.environ.get(name) for name in _SAGE_RUNTIME_ENV_VARS}
+    defaults = installed_manifest().get("runtime_defaults", {})
+    return {name: os.environ.get(name, defaults.get(name)) for name in _SAGE_RUNTIME_ENV_VARS}
 
 
 @dataclass(frozen=True)
@@ -136,13 +143,18 @@ class PipelineCache:
         self.config = config
         self.force = force
         metadata = _read_image_metadata()
+        bundle = installed_manifest()
         self.product_identity = {
             "version": version,
-            "source_revision": metadata.get(
+            "application_source_sha256": bundle.get("wheel_source_sha256"),
+            "native_sha256": bundle.get("native", {}).get("sha256"),
+            "runtime_image_id": bundle.get("runtime", {}).get("image_id"),
+            "environment_config_sha256": bundle.get("runtime", {}).get("config_sha256"),
+            "source_revision": bundle.get("source_revision") or metadata.get(
                 "source_revision",
                 os.environ.get("RX_LM_QUANT_SOURCE_REVISION", "source"),
             ),
-            "variant": metadata.get(
+            "variant": bundle.get("variant") or metadata.get(
                 "cuda_variant",
                 metadata.get(
                     "platform_variant",
