@@ -30,6 +30,8 @@
 
 ### 修复
 
+- GPTQ GGUF 校验同时支持 Qwen3.5 纯文本和多模态前缀，保留精确量化字节一致性检查。
+
 - MoE 全量采数支持多 case/多层打包；top4/4096-token 入口保持默认采集所有层。
 - MoE 最终校验读取 manifest 声明的正式输出，核对兼容副本、稳定排序以及
   gate weight/hidden state 的逐位 gather 结果，拒绝不合法的 dispatch dtype。

@@ -48,7 +48,6 @@ _QWEN35_NAMES = {
 
 
 def hf_to_gguf_name(name: str) -> str:
-    is_qwen35 = name.startswith("model.language_model.")
     name = name.replace("model.language_model.", "model.", 1)
     if not name.endswith(".weight"):
         name = f"{name}.weight"
@@ -56,7 +55,9 @@ def hf_to_gguf_name(name: str) -> str:
         r"model\.layers\.(\d+)\.(.+)\.weight",
         name,
     )
-    names = _QWEN35_NAMES if is_qwen35 else _QWEN2_NAMES
+    # Text-only Qwen3.5 uses model.layers just like Qwen2/3.
+    # The combined table preserves shared names and recognizes linear attention.
+    names = _QWEN35_NAMES
     if match is None or match.group(2) not in names:
         raise ValueError(f"unsupported GPTQ tensor name: {name}")
     return f"blk.{match.group(1)}.{names[match.group(2)]}.weight"
