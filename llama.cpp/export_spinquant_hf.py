@@ -297,6 +297,8 @@ def export_spinquant_hf(
     # Fingerprint includes SpinQuant so resume cannot mix rotated/unrotated.
     source_signature = {
         **source_signature,
+        # v2 separates tied embeddings before norm fusion and R1.
+        "spinquant_preprocessing_version": 2,
         "spinquant_seed": seed,
         "spinquant_r1_path": r1_path,
         "spinquant_r2_path": r2_path,

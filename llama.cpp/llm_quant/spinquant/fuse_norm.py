@@ -132,10 +132,28 @@ def _layer_mlp_inputs(layer: nn.Module) -> tuple[list[nn.Linear], list[nn.Parame
     return linears, params
 
 
+def _untie_output_embeddings(adapter: QwenGPTQAdapter) -> None:
+    """Keep head-only fusion/rotation from changing the input embedding too."""
+    head = getattr(adapter.model, "lm_head", None)
+    getter = getattr(adapter.model, "get_input_embeddings", None)
+    embedding = getter() if callable(getter) else getattr(adapter.text_model, "embed_tokens", None)
+    if not isinstance(head, nn.Linear) or embedding is None:
+        return
+    if head.weight.data_ptr() != embedding.weight.data_ptr():
+        return
+    head.weight = nn.Parameter(head.weight.detach().clone(), requires_grad=head.weight.requires_grad)
+    # save_pretrained/from_pretrained must preserve the now distinct tensors.
+    root_config = getattr(adapter.model, "config", None)
+    for config in (root_config, adapter.text_config, getattr(root_config, "text_config", None)):
+        if config is not None:
+            config.tie_word_embeddings = False
+
+
 @torch.no_grad()
 def fuse_residual_norms(adapter: QwenGPTQAdapter) -> FuseNormStats:
     """Fuse residual RMSNorm into all residual-stream consumers in-place."""
 
+    _untie_output_embeddings(adapter)
     text = adapter.text_model
     layers = adapter.layers
     fused_linears = 0

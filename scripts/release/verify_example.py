@@ -21,6 +21,7 @@ parser.add_argument('--samples', type=int, default=8)
 parser.add_argument('--sequence-length', type=int, default=128)
 parser.add_argument('--context', type=int, default=128)
 parser.add_argument('--chunks', type=int, default=1)
+parser.add_argument('--max-ppl-ratio', type=float, default=10.0, help='拒绝超过基线此倍数的灾难性 PPL 退化；非正式精度门槛')
 args = parser.parse_intermixed_args()
 version = (ROOT / 'VERSION').read_text().strip()
 env_version = json.loads((ROOT / 'docker/variants.json').read_text())['environment_version']
@@ -59,6 +60,9 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
                        if stage['name'] in ('perplexity_baseline', 'perplexity_quantized')}
         if len(evaluations) != 2 or not all(math.isfinite(value) and value > 0 for value in evaluations.values()):
             raise RuntimeError(f'Invalid PPL results: {evaluations}')
+        ratio = evaluations['perplexity_quantized'] / evaluations['perplexity_baseline']
+        if ratio > args.max_ppl_ratio:
+            raise RuntimeError(f'PPL sanity check failed: ratio={ratio:.2f}, limit={args.max_ppl_ratio}')
         artifact = document['outputs']['quantized_gguf']
         host_artifact = output / Path(artifact['path']).relative_to('/output')
         if host_artifact.stat().st_size != artifact['size_bytes']:
