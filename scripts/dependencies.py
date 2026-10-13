@@ -149,8 +149,10 @@ def runtime_packages(matrix: Mapping[str, Any], variant_name: str) -> dict[str, 
         variant = matrix["variants"][variant_name]
     else:
         raise DependencyError(f"unknown variant: {variant_name}")
-    packages = dict(matrix["common_packages"])
+    packages = dict(matrix["cpu_common_packages"] if variant_name == "cpu" else matrix["common_packages"])
     packages.update(variant["torch"]["packages"])
+    if variant_name != "cpu":
+        packages.update(variant["onnxruntime"]["packages"])
     return packages
 
 
@@ -227,8 +229,9 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
         'variable "IMAGE_REPOSITORY" { default = "rx-lm-quant" }',
         'variable "SOURCE_REVISION" { default = "unknown" }',
         f'variable "ENV_VERSION" {{ default = "{matrix["environment_version"]}" }}',
-        'variable "BUILD_ENV_REPOSITORY" { default = "rx-lm-quant-build-env" }',
-        'variable "RUNTIME_ENV_REPOSITORY" { default = "rx-lm-quant-runtime-env" }',
+        f'variable "CPU_ENV_VERSION" {{ default = "{matrix["cpu_environment_version"]}" }}',
+        'variable "BUILD_ENV_REPOSITORY" { default = "rx-quant-env-build" }',
+        'variable "RUNTIME_ENV_REPOSITORY" { default = "rx-quant-env-runtime" }',
         "",
         'group "default" { targets = [' + ", ".join(f'"{name}"' for name in matrix["variants"]) + "] }",
         'group "all" { targets = ['
@@ -321,8 +324,8 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
             '  platforms = ["linux/amd64"]',
             "  pull = false",
             '  inherits = ["variant-cpu"]',
-            '  tags = ["${BUILD_ENV_REPOSITORY}:${ENV_VERSION}-cpu"]',
-            "  args = { ENV_VERSION = ENV_VERSION }",
+            '  tags = ["rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"]',
+            "  args = { ENV_VERSION = CPU_ENV_VERSION }",
             "}",
             'target "environment-runtime-cpu" {',
             '  context = "."',
@@ -331,8 +334,8 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
             '  platforms = ["linux/amd64"]',
             "  pull = false",
             '  inherits = ["variant-cpu"]',
-            '  tags = ["${RUNTIME_ENV_REPOSITORY}:${ENV_VERSION}-cpu"]',
-            "  args = { ENV_VERSION = ENV_VERSION }",
+            '  tags = ["rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"]',
+            "  args = { ENV_VERSION = CPU_ENV_VERSION }",
             "}",
             "",
         ]
@@ -342,7 +345,7 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
             'target "release" {',
             '  context = "."',
             '  dockerfile = "docker/Dockerfile"',
-            '  target = "runtime"',
+            '  target = "artifacts"',
             '  platforms = ["linux/amd64"]',
             "  pull = false",
             "  args = {",
@@ -360,7 +363,7 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
             [
                 f'target "{name}" {{',
                 f'  inherits = ["release", "variant-{name}"]',
-                f'  tags = ["${{IMAGE_REPOSITORY}}:${{IMAGE_TAG}}-{name}"]',
+                f'  output = ["type=local,dest=.release/artifacts/${{VERSION}}/${{ENV_VERSION}}/{name}"]',
                 "  args = {",
                 f'    BUILD_ENV_IMAGE = "${{BUILD_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"',
                 f'    RUNTIME_ENV_IMAGE = "${{RUNTIME_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"',
@@ -380,9 +383,9 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
             '  inherits = ["variant-cpu"]',
             '  tags = ["${IMAGE_REPOSITORY}:${IMAGE_TAG}-cpu"]',
             "  args = {",
-            '    BUILD_ENV_IMAGE = "${BUILD_ENV_REPOSITORY}:${ENV_VERSION}-cpu"',
-            '    RUNTIME_ENV_IMAGE = "${RUNTIME_ENV_REPOSITORY}:${ENV_VERSION}-cpu"',
-            "    ENV_VERSION = ENV_VERSION",
+            '    BUILD_ENV_IMAGE = "rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"',
+            '    RUNTIME_ENV_IMAGE = "rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"',
+            "    ENV_VERSION = CPU_ENV_VERSION",
             "    RX_LM_QUANT_VERSION = VERSION",
             "    RX_LM_QUANT_DATE_TAG = IMAGE_TAG",
             "    SOURCE_REVISION = SOURCE_REVISION",
@@ -391,7 +394,11 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
             "",
         ]
     )
-    return "\n".join(lines)
+    # Public environment builds use a neutral context prepared by common.py.
+    text = "\n".join(lines) + "\n"
+    text = re.sub(r'(?ms)^target "environment-(?:build|runtime)(?:-cu[0-9]+)?" \{.*?^\}\n?', '', text)
+    text = re.sub(r'^    "environment-(?:build|runtime)-cu[0-9]+",\n', '', text, flags=re.MULTILINE)
+    return text.rstrip() + "\n"
 
 
 def generated_artifacts(matrix: Mapping[str, Any]) -> dict[Path, str]:
@@ -405,6 +412,7 @@ def generated_artifacts(matrix: Mapping[str, Any]) -> dict[Path, str]:
             runtime_packages(matrix, name),
             f"Complete runtime environment for {name} / Python {variant['python_version']}.",
         )
+    outputs[LOCK_DIR / "cpu-build.lock"] = render_lock(matrix["cpu_build_packages"], "CPU Python build tools.")
     cpu = matrix["cpu_variant"]
     outputs[variant_lock_path(matrix, "cpu")] = render_lock(
         runtime_packages(matrix, "cpu"),
@@ -468,6 +476,8 @@ def _load_wheelhouse_verifier() -> Any:
 
 
 def download_wheelhouse(matrix: Mapping[str, Any], variant_name: str, output: Path) -> None:
+    if variant_name != "cpu":
+        raise DependencyError("GPU wheelhouse preparation is owned by scripts/environment/build.sh")
     variant = matrix["cpu_variant"] if variant_name == "cpu" else matrix["variants"][variant_name]
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -475,7 +485,7 @@ def download_wheelhouse(matrix: Mapping[str, Any], variant_name: str, output: Pa
         staging = Path(temporary)
         common_requirements = staging / "common.txt"
         torch_requirements = staging / "torch.txt"
-        _write_requirement_file(common_requirements, matrix["common_packages"])
+        _write_requirement_file(common_requirements, matrix["cpu_common_packages"] if variant_name == "cpu" else matrix["common_packages"])
         _write_requirement_file(torch_requirements, variant["torch"]["packages"])
         _pip_download(common_requirements, staging, "https://pypi.org/simple")
         _pip_download(

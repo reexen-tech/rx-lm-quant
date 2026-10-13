@@ -1,117 +1,73 @@
-# rx-lm-quant @DATE_TAG@
+# rx-lm-quant @VERSION@（@VARIANT@）
 
-源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
+本应用包使用公共 `rx-quant-env` 的 `@ENV_VERSION@` 环境，提供模型转换、量化和 PPL 评测。
+版本变化和升级说明见 [CHANGELOG.md](CHANGELOG.md)。
 
-本发布包提供可直接运行的 Linux x86_64 runtime 镜像。包内镜像变体为：`@TARGETS@`。首次运行按以下三个步骤完成。
+## 步骤 1：安装
 
-## 步骤 1：选择并加载镜像
-
-宿主机需要 Docker、`zstd`、NVIDIA Container Toolkit、兼容的 NVIDIA 驱动和
-GPU 计算能力。
+宿主机需要 Linux x86_64、Docker、NVIDIA Container Toolkit、兼容的 NVIDIA 驱动，以及 Bash、gzip、flock 等常用工具。
+无需在宿主机安装 Python 或 CUDA Toolkit。
 
 | 变体 | CUDA | Python | 最低驱动 |
 | --- | --- | --- | --- |
-| `cu118` | 11.8 | 3.10 | 520.61.05 |
-| `cu126` | 12.6 | 3.10 | 560.35.05 |
-| `cu130` | 13.0 | 3.12 | 580.126.20 |
+| cu118 | 11.8 | 3.10 | 520.61.05 |
+| cu126 | 12.6 | 3.10 | 560.35.05 |
+| cu130 | 13.0 | 3.12 | 580.126.20 |
 
-实际可用变体以发布包中的归档文件为准。GPU 用户可以通过 `nvidia-smi` 查看宿主机
-驱动版本；容器使用镜像内的 CUDA 用户态环境，本地 `nvcc` 版本不决定镜像选择。
-
-### 校验并加载
-
-在发布包目录校验全部文件：
+三个变体支持 sm_80/86/89/90，cu130 另支持 sm_120。当前包为 `@VARIANT@`。
+首次离线使用，将对应公共 runtime 归档放入应用包旁的 `images/`，在解压后的应用包目录执行：
 
 ```bash
-sha256sum --check --strict SHA256SUMS
+./install.sh --offline
 ```
 
-全部文件显示 `OK` 后，选择一个镜像归档加载。以下示例使用 CUDA 12.6：
-
-```bash
-zstd -dc rx-lm-quant-@DATE_TAG@-cu126-linux-amd64.tar.zst | docker load
-docker run --rm --gpus all \
-  rx-lm-quant:@DATE_TAG@-cu126 \
-  rx-lm-quant --help
-```
-
-CLI 输出帮助且退出码为 `0` 时，镜像可以启动。
+安装器自动校验文件、复用或导入镜像、安装应用并自检。默认安装目录为
+`~/.local/share/rx-lm-quant/@BUNDLE_NAME@`。本机已为 rx-met 安装过同一公共环境时，镜像直接复用。
+镜像归档在共享盘时，可使用 `./install.sh --offline --runtime-archive /path/to/runtime.tar.gz`。
 
 ## 步骤 2：准备输入和配置
 
-量化任务需要模型目录或浮点 GGUF，以及一个可写工作目录。GPTQ、AWQ、SmoothQuant
-和 SpinQuant 还需要本地 JSONL 校准集；直接 block-64 量化可以选择文本数据生成
-imatrix。PPL 评测使用普通文本文件。
-
-发布包的 `examples/config/` 提供以下配置示例：
-
-| 示例 | 方法 |
-| --- | --- |
-| `llm_quant.json` | 直接 block-64 量化 |
-| `llm_quant_gptq.json` | GPTQ |
-| `llm_quant_awq.json` | AWQ |
-| `llm_quant_smoothquant.json` | SmoothQuant |
-| `llm_quant_spinquant.json` | SpinQuant R1 + GPTQ |
-
-在发布包目录中执行以下命令，在个人目录创建 workspace，再把整个 `examples/`
-复制过去。
+准备本地 HuggingFace 模型目录或浮点 GGUF、数据集及可写工作目录。在宿主机的应用包目录执行：
 
 ```bash
 mkdir -p ~/rx-lm-quant-user
 cp -a examples ~/rx-lm-quant-user/
 ```
 
-默认配置位于 `~/rx-lm-quant-user/examples/config/llm_quant.json`。JSON 使用
-容器内路径；下文把宿主机模型、数据和 workspace 分别挂载为 `/models`、
-`/datasets` 和 `/workspace`。宿主机目录结构与示例不一致时，再参考复制出的
-`~/rx-lm-quant-user/examples/config/README.md` 修改路径和参数。
+按任务编辑 `~/rx-lm-quant-user/examples/config/` 中的配置，模型和数据使用下文的容器内路径。
+GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用本地 JSONL 校准数据；PPL 使用文本评测数据。
+配置详见 [examples/config/README.md](examples/config/README.md)。
 
-## 步骤 3：执行量化
+## 步骤 3：进入容器并运行
 
-准备完成后，挂载模型、数据和 workspace 执行任务：
+将模型、数据目录替换为实际绝对路径，并选择分配的 GPU：
 
 ```bash
-docker run --rm --gpus all \
+docker run --rm -it --gpus device=0 --shm-size=2g \
   --user "$(id -u):$(id -g)" \
   -e HOME=/tmp \
+  -e USER="$(id -un)" -e LOGNAME="$(id -un)" \
+  -e PYTHONPATH=/opt/rx-lm-quant/python \
+  -v "$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@:/opt/rx-lm-quant:ro" \
   -v /path/to/models:/models:ro \
   -v /path/to/datasets:/datasets:ro \
-  -v ~/rx-lm-quant-user:/workspace \
-  rx-lm-quant:@DATE_TAG@-cu126 \
-  rx-lm-quant /workspace/examples/config/llm_quant.json
+  -v "$HOME/rx-lm-quant-user:/workspace" \
+  -w /workspace \
+  @RUNTIME_IMAGE_ID@ bash
 ```
 
-执行成功时，终端输出中间与最终 GGUF、基线 PPL、量化后 PPL、PPL 变化、输出目录
-和总耗时。省略 `output` 时，任务目录按模型、最终格式和命名量化流程分层。可复用
-产物位于 `gguf/`、`calibration/` 和 `staging/`，每次运行的日志和报告位于独立的
-`executions/<execution-id>/`。缓存 sidecar 与对应产物相邻。未配置 `eval` 时不执行
-PPL 评测。
-
-再次运行相同配置时，匹配的转换、校准和量化产物会自动复用，基线和量化后 PPL
-会重新执行。修改评测集不会使中间或量化 GGUF 失效；使用 `--force` 可以重建全部
-阶段。
-
-## 进入容器运行
-
-需要连续执行多个量化任务或反复调整配置时，可以先使用相同挂载进入容器。宿主机
-只需执行一次完整的 `docker run`：
+共享数据目录需要额外组权限时，为命令添加 `--group-add <数据目录的组ID>`。
+使用自定义安装位置时，将应用挂载来源改为安装器输出的目录。
+进入容器后先预检，再执行量化：
 
 ```bash
-docker run --rm -it --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v ~/rx-lm-quant-user:/workspace \
-  rx-lm-quant:@DATE_TAG@-cu126
+python3 -m quant_pipeline --dry-run /workspace/examples/config/llm_quant.json
+python3 -m quant_pipeline /workspace/examples/config/llm_quant.json
 ```
 
-镜像默认进入 `/workspace` 下的 Bash。之后只需在容器内执行 CLI：
+选择其他量化方法时，改为相应的配置文件。应用默认启用 CUDA SageAttention A8W8（group=64），无需另设环境变量。
+任务成功后显示输出路径及量化结果；配置包含 eval 时还会输出基线和量化后 PPL。
+结果和每次执行日志保存在工作目录，退出容器后仍保留。
 
-```bash
-rx-lm-quant /workspace/examples/config/llm_quant.json
-```
-
-修改挂载目录中的 JSON 后，可以重复执行同一条 CLI 命令，不需要重新输入 Docker
-挂载参数。输入模型和数据以只读方式挂载，配置、GGUF、报告及日志应保存在
-`/workspace` 中；退出后容器会被删除，`~/rx-lm-quant-user` 中的文件仍会保留。
+再次进入容器使用同一条 Docker 命令。重复运行会复用匹配的量化缓存；使用 `--force` 可以重建。
+升级或回滚时，安装并挂载对应版本目录，使用该包 README 指定的 runtime。

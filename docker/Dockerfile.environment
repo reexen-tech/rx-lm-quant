@@ -1,18 +1,11 @@
 ARG DEVEL_IMAGE=scratch
 ARG BASE_IMAGE=scratch
-
 FROM ${DEVEL_IMAGE} AS build-env
-
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
 ARG DEBIAN_FRONTEND=noninteractive
 ARG CUDA_VARIANT
-ARG RX_LM_QUANT_CUDA_VERSION
-ARG RX_LM_QUANT_CUDA_ARCHITECTURES
-ARG TORCH_VERSION
-ARG PYTHON_VERSION
 ARG ENV_VERSION
-
+ARG ENV_CONFIG_SHA256
 ENV CUDA_HOME=/usr/local/cuda \
     PATH=/usr/local/cuda/bin:${PATH} \
     LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
@@ -21,182 +14,88 @@ ENV CUDA_HOME=/usr/local/cuda \
     PIP_NO_CACHE_DIR=1 \
     PIP_DEFAULT_TIMEOUT=120 \
     PIP_RETRIES=10
-
-WORKDIR /opt/rx-lm-quant-env
-
+WORKDIR /opt/rx-quant-env
 RUN apt-get -o Acquire::Retries=5 update \
     && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-        build-essential \
-        ca-certificates \
-        cmake \
-        libgomp1 \
-        ninja-build \
-        python3-dev \
-        python3-pip \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN [[ "${CUDA_VARIANT}" =~ ^cu(118|126|130)$ ]] \
-    && [[ -n "${RX_LM_QUANT_CUDA_VERSION}" ]] \
-    && [[ -n "${RX_LM_QUANT_CUDA_ARCHITECTURES}" ]] \
-    && [[ -n "${TORCH_VERSION}" ]] \
-    && [[ -n "${PYTHON_VERSION}" ]] \
-    && [[ -n "${ENV_VERSION}" ]] \
-    && test -e /usr/local/cuda/lib64/stubs/libcuda.so \
+       build-essential ca-certificates cmake curl diffutils libeigen3-dev libgomp1 ninja-build python3-dev python3-pip \
+    && rm -rf /var/lib/apt/lists/* \
     && ln -sf libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1
-
-COPY docker/variants.json docker/docker-bake.hcl /opt/rx-lm-quant-env/docker/
-COPY docker/requirements /opt/rx-lm-quant-env/docker/requirements
-COPY VERSION pyproject.toml /opt/rx-lm-quant-env/
-COPY scripts/dependencies.py /opt/rx-lm-quant-env/scripts/dependencies.py
-COPY scripts/internal/verify_dependency_wheelhouse.py /opt/rx-lm-quant-env/scripts/internal/verify_dependency_wheelhouse.py
-
-RUN python3 scripts/dependencies.py check \
-    && python3 -m pip install \
-        --ignore-installed \
-        -r docker/requirements/build.lock \
-    && python3 scripts/dependencies.py download \
-        --variant "${CUDA_VARIANT}" \
-        --output /opt/rx-lm-quant-env/wheelhouse \
-    && cd /opt/rx-lm-quant-env/wheelhouse \
-    && sha256sum --check --strict SHA256SUMS \
-    && python3 -m pip install \
-        --no-index \
-        --no-deps \
-        ./*.whl \
+COPY . /opt/rx-quant-env/
+RUN python3 scripts/environment/common.py download "${CUDA_VARIANT}" --output-dir /opt/rx-quant-env/wheelhouse \
+    && cd wheelhouse && sha256sum --check --strict SHA256SUMS \
+    && python3 -m pip install --ignore-installed --no-index --no-deps --find-links=. \
+       -r ../requirements/build.lock -r ../requirements/runtime.lock \
     && python3 -m pip check
-
-RUN EXPECTED_TORCH="${TORCH_VERSION}" \
-    EXPECTED_CUDA="${RX_LM_QUANT_CUDA_VERSION}" \
-    EXPECTED_PYTHON="${PYTHON_VERSION}" \
-    python3 - <<'PY'
-import importlib.metadata
-import os
-import sys
-
-import gguf
-import torch
-import transformers
-
-actual_torch = importlib.metadata.version("torch").split("+", 1)[0]
-assert actual_torch == os.environ["EXPECTED_TORCH"], actual_torch
-assert torch.version.cuda == os.environ["EXPECTED_CUDA"], torch.version.cuda
-assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
-print("build environment dependency check passed", torch.__version__, torch.version.cuda)
+RUN CUDA_VARIANT="${CUDA_VARIANT}" python3 - <<'PY'
+import json,os,subprocess
+from pathlib import Path
+spec=json.loads(Path('docker/variants.json').read_text())['variants'][os.environ['CUDA_VARIANT']]
+subprocess.run(['scripts/internal/prepare_onnxruntime_headers.sh',spec['onnxruntime']['packages']['onnxruntime-gpu'],
+                '/opt/rx-quant-env/onnxruntime',spec['onnxruntime']['source_sha256']],check=True)
 PY
-
-RUN printf '%s\n' \
-        "environment_role=build" \
-        "environment_version=${ENV_VERSION}" \
-        "cuda_variant=${CUDA_VARIANT}" \
-        "cuda_version=${RX_LM_QUANT_CUDA_VERSION}" \
-        "cuda_architectures=${RX_LM_QUANT_CUDA_ARCHITECTURES}" \
-        "torch_version=${TORCH_VERSION}" \
-        "python_version=${PYTHON_VERSION}" \
-        > /opt/rx-lm-quant-env/environment.env
-
-LABEL org.opencontainers.image.vendor="Reexen" \
-      org.opencontainers.image.description="rx-lm-quant stable build environment" \
-      com.reexen.rx-lm-quant.environment.role="build" \
-      com.reexen.rx-lm-quant.environment.version="${ENV_VERSION}" \
-      com.reexen.rx-lm-quant.cuda.variant="${CUDA_VARIANT}" \
-      com.reexen.rx-lm-quant.cuda.version="${RX_LM_QUANT_CUDA_VERSION}" \
-      com.reexen.rx-lm-quant.torch.version="${TORCH_VERSION}" \
-      com.reexen.rx-lm-quant.python.version="${PYTHON_VERSION}"
-
-
-FROM ${BASE_IMAGE} AS runtime-env
-
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
-ARG DEBIAN_FRONTEND=noninteractive
-ARG CUDA_VARIANT
-ARG RX_LM_QUANT_CUDA_VERSION
-ARG TORCH_VERSION
-ARG PYTHON_VERSION
-ARG ENV_VERSION
-
-ENV CUDA_VARIANT=${CUDA_VARIANT} \
-    RX_LM_QUANT_CUDA_VERSION=${RX_LM_QUANT_CUDA_VERSION} \
-    PIP_BREAK_SYSTEM_PACKAGES=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1 \
-    NVIDIA_VISIBLE_DEVICES=all \
-    NVIDIA_DRIVER_CAPABILITIES=compute,utility
-
-WORKDIR /workspace
-
-RUN apt-get -o Acquire::Retries=5 update \
-    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-        ca-certificates \
-        libgomp1 \
-        python3 \
-        python3-pip \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY --from=build-env /opt/rx-lm-quant-env/wheelhouse /tmp/wheelhouse
-COPY --from=build-env /opt/rx-lm-quant-env/docker/requirements /opt/rx-lm-quant-env/requirements
-
-RUN cd /tmp/wheelhouse \
-    && sha256sum --check --strict SHA256SUMS \
-    && python3 -m pip install \
-        --no-index \
-        --no-deps \
-        ./*.whl \
-    && python3 -m pip check \
-    && rm -rf /tmp/wheelhouse
-
-RUN python3 - <<'PY' > /etc/ld.so.conf.d/rx-lm-quant-python-cuda.conf
+RUN python3 - <<'PY'
 from pathlib import Path
 import site
-
-for site_root in map(Path, site.getsitepackages()):
-    for root in sorted((site_root / "nvidia").glob("*/lib")):
-        if root.is_dir():
-            print(root)
-    torch_lib = site_root / "torch" / "lib"
-    if torch_lib.is_dir():
-        print(torch_lib)
+for root in map(Path,site.getsitepackages()):
+    for header in (root/'nvidia/cudnn/include').glob('cudnn*.h'):
+        target=Path('/usr/local/cuda/include')/header.name
+        target.unlink(missing_ok=True)
+        target.symlink_to(header)
 PY
-RUN ldconfig
-
-RUN EXPECTED_TORCH="${TORCH_VERSION}" \
-    EXPECTED_CUDA="${RX_LM_QUANT_CUDA_VERSION}" \
-    EXPECTED_PYTHON="${PYTHON_VERSION}" \
-    python3 - <<'PY'
-import importlib.metadata
-import os
-import sys
-
-import gguf
-import torch
-import transformers
-
-actual_torch = importlib.metadata.version("torch").split("+", 1)[0]
-assert actual_torch == os.environ["EXPECTED_TORCH"], actual_torch
-assert torch.version.cuda == os.environ["EXPECTED_CUDA"], torch.version.cuda
-assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
-print("runtime environment dependency check passed", torch.__version__, torch.version.cuda)
+RUN CUDA_VARIANT="${CUDA_VARIANT}" ENV_CONFIG_SHA256="${ENV_CONFIG_SHA256}" python3 - <<'PY'
+import json,os
+from pathlib import Path
+matrix=json.loads(Path('docker/variants.json').read_text());variant=os.environ['CUDA_VARIANT'];spec=matrix['variants'][variant]
+values={'environment_name':matrix['environment_name'],'environment_role':'build','environment_version':matrix['environment_version'],
+        'config_sha256':os.environ['ENV_CONFIG_SHA256'],'cuda_variant':variant,'cuda_version':spec['cuda_version'],
+        'torch_version':spec['torch']['packages']['torch'].split('+')[0], 'onnxruntime_version':spec['onnxruntime']['packages']['onnxruntime-gpu'],
+        'python_version':spec['python_version']}
+Path('environment.env').write_text(''.join(f'{key}={value}\n' for key,value in values.items()))
 PY
+LABEL com.reexen.rx-quant.environment.name="rx-quant-env" \
+      com.reexen.rx-quant.environment.role="build" \
+      com.reexen.rx-quant.environment.version="${ENV_VERSION}" \
+      com.reexen.rx-quant.environment.config-sha256="${ENV_CONFIG_SHA256}" \
+      com.reexen.rx-quant.cuda.variant="${CUDA_VARIANT}"
 
-RUN mkdir -p /opt/rx-lm-quant-env \
-    && printf '%s\n' \
-        "environment_role=runtime" \
-        "environment_version=${ENV_VERSION}" \
-        "cuda_variant=${CUDA_VARIANT}" \
-        "cuda_version=${RX_LM_QUANT_CUDA_VERSION}" \
-        "torch_version=${TORCH_VERSION}" \
-        "python_version=${PYTHON_VERSION}" \
-        > /opt/rx-lm-quant-env/environment.env \
-    && python3 -m pip freeze --all > /opt/rx-lm-quant-env/pip-freeze.txt \
-    && dpkg-query --show > /opt/rx-lm-quant-env/dpkg-packages.txt
-
-LABEL org.opencontainers.image.vendor="Reexen" \
-      org.opencontainers.image.description="rx-lm-quant stable runtime environment" \
-      com.reexen.rx-lm-quant.environment.role="runtime" \
-      com.reexen.rx-lm-quant.environment.version="${ENV_VERSION}" \
-      com.reexen.rx-lm-quant.cuda.variant="${CUDA_VARIANT}" \
-      com.reexen.rx-lm-quant.cuda.version="${RX_LM_QUANT_CUDA_VERSION}" \
-      com.reexen.rx-lm-quant.torch.version="${TORCH_VERSION}" \
-      com.reexen.rx-lm-quant.python.version="${PYTHON_VERSION}"
-
+FROM ${BASE_IMAGE} AS runtime-env
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG DEBIAN_FRONTEND=noninteractive
+ARG CUDA_VARIANT
+ARG ENV_VERSION
+ARG ENV_CONFIG_SHA256
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates libgomp1 python3 python3-pip \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build-env /opt/rx-quant-env/requirements/runtime.lock /opt/rx-quant-env/requirements/runtime.lock
+COPY --from=build-env /opt/rx-quant-env/environment.env /opt/rx-quant-env/environment.env
+RUN --mount=from=build-env,source=/opt/rx-quant-env/wheelhouse,target=/tmp/wheelhouse,ro \
+    cd /tmp/wheelhouse && sha256sum --check --strict SHA256SUMS \
+    && python3 -m pip install --ignore-installed --no-index --no-deps --find-links=. \
+       -r /opt/rx-quant-env/requirements/runtime.lock \
+    && python3 -m pip check \
+    && sed -i 's/environment_role=build/environment_role=runtime/' /opt/rx-quant-env/environment.env
+RUN python3 - <<'PY'
+from pathlib import Path
+import site
+paths=[]
+for root in map(Path,site.getsitepackages()):
+    paths.extend(str(p) for p in sorted((root/'nvidia').glob('*/lib')) if p.is_dir())
+    if (root/'torch/lib').is_dir(): paths.append(str(root/'torch/lib'))
+Path('/etc/ld.so.conf.d/rx-quant-python-cuda.conf').write_text('\n'.join(paths)+'\n')
+PY
+RUN ldconfig \
+    && python3 -m pip freeze --all > /opt/rx-quant-env/pip-freeze.txt \
+    && dpkg-query --show > /opt/rx-quant-env/dpkg-packages.txt
+LABEL com.reexen.rx-quant.environment.name="rx-quant-env" \
+      com.reexen.rx-quant.environment.role="runtime" \
+      com.reexen.rx-quant.environment.version="${ENV_VERSION}" \
+      com.reexen.rx-quant.environment.config-sha256="${ENV_CONFIG_SHA256}" \
+      com.reexen.rx-quant.cuda.variant="${CUDA_VARIANT}"
+WORKDIR /workspace
 CMD ["bash"]

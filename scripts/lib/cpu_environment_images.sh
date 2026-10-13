@@ -5,7 +5,7 @@ if [[ -z "${RX_LM_QUANT_ENV_VERSION:-}" ]]; then
         python3 - "${ROOT}/docker/variants.json" <<'PY'
 import json
 import sys
-print(json.load(open(sys.argv[1], encoding="utf-8"))["environment_version"])
+print(json.load(open(sys.argv[1], encoding="utf-8"))["cpu_environment_version"])
 PY
     )"
 fi

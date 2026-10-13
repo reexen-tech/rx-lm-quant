@@ -75,8 +75,8 @@ class DependencyConfigurationTest(unittest.TestCase):
             encoding="utf-8"
         )
 
-        self.assertIn("LLAMA_REEX_SAGE_A8W8=1", gpu_dockerfile)
-        self.assertIn("LLAMA_REEX_SAGE_GROUP=64", gpu_dockerfile)
+        self.assertIn("FROM scratch AS artifacts", gpu_dockerfile)
+        self.assertNotIn("LLAMA_REEX_SAGE_GROUP=64", gpu_dockerfile)
         self.assertNotIn("LLAMA_REEX_SAGE_A8W8=1", cpu_dockerfile)
         self.assertNotIn("LLAMA_REEX_SAGE_GROUP=64", cpu_dockerfile)
         cuda_branch, non_cuda_branch = package_script.rsplit(

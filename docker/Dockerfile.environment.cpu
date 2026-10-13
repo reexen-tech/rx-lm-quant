@@ -38,7 +38,7 @@ COPY scripts/internal/verify_dependency_wheelhouse.py /opt/rx-lm-quant-env/scrip
 RUN python3 scripts/dependencies.py check \
     && python3 -m pip install \
         --ignore-installed \
-        -r docker/requirements/build.lock \
+        -r docker/requirements/cpu-build.lock \
     && python3 scripts/dependencies.py download \
         --variant cpu \
         --output /opt/rx-lm-quant-env/wheelhouse \
