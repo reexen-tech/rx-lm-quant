@@ -54,6 +54,13 @@ CUDA/native 数值路径修改还需要运行相关模型 PPL 或 logits 对比�
 - 文档描述当前实现；开发过程和失效方案由 Git 历史保存。
 - 提交前检查相对链接、Markdown 围栏、表格和敏感路径。
 
+## 公共环境与应用包
+
+GPU 环境使用 rx-quant-env v1，两个仓库独立维护相同公共配置和发布身份记录。
+修改公共定义后核对 `python3 scripts/environment/common.py digest`，按 [公共环境](docs/Shared_environment.md)
+完成两边验收；已发布环境不覆盖。产品 VERSION 与环境版本独立。
+发布相关改动补充运行安装器、当前版本日志和环境身份测试，并从真实应用包执行离线安装与只读挂载验收。
+
 ## 提交前检查
 
 ```bash

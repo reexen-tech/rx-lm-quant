@@ -116,13 +116,14 @@ imatrix 缓存签名包含 SageAttention 运行时设置，切换 Sage 路径后
 ## 构建与发布结构
 
 `Dockerfile.environment` 构建稳定依赖环境。`Dockerfile` 在稳定环境上构建项目
-wheel 与 native 工具，并安装到 runtime 镜像。
+wheel 与 native 工具，并输出独立应用包。安装器将应用安装到版本目录，运行时只读挂载到公共 runtime。
 
 依赖和平台的机器可读权威源是：
 
 - `pyproject.toml`：Python 直接依赖范围；
 - `docker/variants.json`：镜像、Python、CUDA、架构、驱动和精确依赖；
-- `VERSION`：产品版本。
+- `VERSION`：产品版本；
+- `docker/environment-images.json`：公共环境配置摘要、固定镜像 ID 和 runtime 归档身份。
 
 详细流程见[构建与发布](Release_packaging.md)。
 

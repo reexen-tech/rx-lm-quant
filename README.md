@@ -19,9 +19,9 @@ SpinQuant 流程固定使用 R1；R2/R4 需要配套的推理运行时实现。
 
 ## 快速开始
 
-以下流程使用已经加载到本机的 CUDA 12.6 runtime 镜像。宿主机需要 Docker、
-NVIDIA Container Toolkit、兼容驱动、模型目录、评测数据和可写工作目录。镜像的
-选择与加载方式见[用户指南](docs/user-guide.md)。
+GPU 发布采用独立应用包和公共 `rx-quant-env-runtime:v1-<CUDA>` 镜像。
+在应用包目录执行 `./install.sh --offline`，再按包内 README 挂载安装目录、模型、数据及工作目录。
+完整安装和运行命令由 [发布包 README 模板](packaging/release-bundle/README.md.in) 维护。
 
 在 `/path/to/workspace/config.json` 写入：
 
@@ -33,17 +33,10 @@ NVIDIA Container Toolkit、兼容驱动、模型目录、评测数据和可写�
 }
 ```
 
-在任意宿主机目录执行预检：
+按发布包 README 进入容器后执行预检：
 
 ```bash
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
-  rx-lm-quant:v1.0.0-cu126 \
-  rx-lm-quant --dry-run /workspace/config.json
+python3 -m quant_pipeline --dry-run /workspace/config.json
 ```
 
 预检成功时，命令退出码为 `0`，并输出模型、方法、格式、目标 GGUF 和执行阶段。
@@ -69,7 +62,7 @@ docker run --rm --gpus all \
 | `cu126` | 12.6 | 3.10 | CUDA 12 环境 |
 | `cu130` | 13.0 | 3.12 | CUDA 13 和 Blackwell 环境 |
 
-镜像标签格式为 `rx-lm-quant:v<version>-<variant>`。完整 CUDA 架构、依赖和最低
+公共镜像标签格式为 `rx-quant-env-runtime:v1-<variant>`；产品版本独立，由应用包 manifest 固定环境身份。完整 CUDA 架构、依赖和最低
 驱动版本由 [`docker/variants.json`](docker/variants.json) 维护。
 
 ## 文档
@@ -77,7 +70,7 @@ docker run --rm --gpus all \
 - [用户指南](docs/user-guide.md)：镜像选择、完整运行流程、输出和常见问题。
 - [配置说明](examples/config/README.md)：字段、默认值、错误行为和示例。
 - [系统架构](docs/architecture.md)：模块、接口、数据流、缓存和制品关系。
-- [构建与发布](docs/Release_packaging.md)：环境镜像、产品镜像、验证和导出。
+- [构建与发布](docs/Release_packaging.md)：环境镜像、应用包、验证和导出。
 - [贡献指南](CONTRIBUTING.md)：开发环境、测试和提交要求。
 - [变更记录](CHANGELOG.md)：公开版本和迁移说明。
 

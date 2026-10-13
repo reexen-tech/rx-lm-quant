@@ -1,6 +1,6 @@
 # 用户指南
 
-本文档说明如何选择并加载 runtime 镜像、准备输入、执行量化、确认结果和处理常见
+本文档说明如何安装应用包并选择公共 runtime、准备输入、执行量化、确认结果和处理常见
 错误。配置字段说明见[配置说明](../examples/config/README.md)。
 
 ## 选择镜像
@@ -18,21 +18,14 @@ GPU 镜像由宿主机驱动版本和 GPU 计算能力共同确定。本地 `nvc
 选择，因为容器使用镜像内的 CUDA 用户态环境。完整矩阵由
 [`docker/variants.json`](../docker/variants.json) 维护。
 
-## 加载发布镜像
+## 安装应用包
 
-发布包以 `tar.zst` 提供 runtime 镜像。以下示例假设发布包包含 `cu126`，并从发布
-包目录执行；宿主机需要 Docker、`zstd` 和可用的 Docker daemon。
+GPU 发布由独立应用包和公共 rx-quant-env v1 runtime 组成。将对应 runtime 归档放在应用包旁的 images/，
+在解压后的应用包目录执行 `./install.sh --offline`。已有匹配的本地镜像时直接复用。
 
-```bash
-sha256sum --check --strict SHA256SUMS
-zstd -dc rx-lm-quant-v1.0.0-cu126-linux-amd64.tar.zst | docker load
-docker image inspect rx-lm-quant:v1.0.0-cu126 >/dev/null
-```
-
-校验文件全部显示 `OK`、`docker load` 输出镜像名称且最终命令退出码为 `0` 时，镜像
-加载成功。
-
-需要从源码生成镜像时，按照[构建与发布](Release_packaging.md)执行产品构建流程。
+按[发布包 README](../packaging/release-bundle/README.md.in) 配置应用、模型、数据和工作目录挂载，进入容器。
+完整 Docker 命令由该 README 维护；以下 Python 命令均在容器内执行。
+从源码构建见[构建与发布](Release_packaging.md)。
 
 ## 准备输入
 
@@ -94,22 +87,15 @@ GPTQ 等校准方法使用对象形式：
 
 配置使用容器内路径。pipeline 负责 BF16 scale、device、resume、默认转换精度和
 工具路径等底层参数。
-CUDA runtime 默认以 group 64 启用 SageAttention A8W8，该行为属于产品运行时合同，
+CUDA 应用包默认以 group 64 启用 SageAttention A8W8，该行为属于产品运行时合同，
 不需要用户在 JSON 中配置。
 
 ## 运行任务
 
-先在任意宿主机目录执行预检：
+先在容器内执行预检：
 
 ```bash
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
-  rx-lm-quant:v1.0.0-cu126 \
-  rx-lm-quant --dry-run /workspace/config.json
+python3 -m quant_pipeline --dry-run /workspace/config.json
 ```
 
 预检成功满足以下条件：
@@ -121,14 +107,7 @@ docker run --rm --gpus all \
 需要检查底层命令时，在 `--dry-run` 后增加 `--verbose`。确认计划后执行量化：
 
 ```bash
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
-  rx-lm-quant:v1.0.0-cu126 \
-  rx-lm-quant /workspace/config.json
+python3 -m quant_pipeline /workspace/config.json
 ```
 
 每个阶段将标准输出和错误输出写入本次 execution 的 `logs/` 目录。启用评测时，
@@ -139,7 +118,7 @@ pipeline 先评测中间浮点 GGUF，再评测最终量化 GGUF，并输出 PPL
 ## 缓存与重新评测
 
 pipeline 为转换、imatrix、方法预处理和量化产物生成 `.rx-cache.json`。缓存签名
-包含产品版本、源码身份、模型、校准数据、配置和工具身份。
+包含产品版本、源码、native 内容、公共 runtime 身份、模型、校准数据、配置和工具身份。
 
 - 修改评测数据、`context` 或 `chunks` 时重新执行基线和量化后 PPL，并复用匹配的
   转换与量化产物。
@@ -149,14 +128,7 @@ pipeline 为转换、imatrix、方法预处理和量化产物生成 `.rx-cache.j
 需要无条件重建全部阶段时，在执行命令中加入 `--force`：
 
 ```bash
-docker run --rm --gpus all \
-  --user "$(id -u):$(id -g)" \
-  -e HOME=/tmp \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
-  -v /path/to/workspace:/workspace \
-  rx-lm-quant:v1.0.0-cu126 \
-  rx-lm-quant --force /workspace/config.json
+python3 -m quant_pipeline --force /workspace/config.json
 ```
 
 ## 输出说明

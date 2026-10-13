@@ -1,181 +1,58 @@
-# 构建与发布
+# rx-lm-quant 应用包发布
 
-本文档面向维护者，说明稳定依赖环境、native 制品、产品 runtime 镜像和发布归档。
-命令均从仓库根目录执行。
+产品 VERSION 保持独立；公共 GPU 环境使用 rx-quant-env v1，详见 [公共环境](Shared_environment.md)。
+两个仓库独立保存公共环境定义及发布身份记录，无跨仓库运行依赖。
 
-## 前置条件
+## 日常发布
 
-- Linux x86_64；
-- Docker 和 Buildx；
-- `zstd`、Python 3 和 Git；
-- 构建 GPU 镜像时可访问对应 CUDA/PyTorch 软件源；
-- 执行 GPU 验证时具有 NVIDIA GPU、Container Toolkit 和兼容驱动。
-
-仅构建不代表 GPU runtime 已通过验证。
-
-## 生命周期
-
-构建分为两个生命周期：
-
-```text
-Dockerfile.environment
-  NVIDIA devel        -> build-env
-  NVIDIA base/runtime -> runtime-env
-
-Dockerfile
-  build-env   -> native tar + project wheel
-  runtime-env -> install project artifacts -> product runtime
-```
-
-稳定环境由 `environment_version` 标识。CUDA、Python、Torch、Ubuntu、工具链或精确
-依赖变化时更新环境版本。普通源码和产品版本变化继续复用现有环境镜像。
-
-## 权威配置与生成文件
-
-| 内容 | 权威源 |
-| --- | --- |
-| 产品版本 | `VERSION` |
-| Python 直接依赖范围 | `pyproject.toml` |
-| 镜像、CUDA、Python、架构、驱动、精确依赖 | `docker/variants.json` |
-| native 产品宏 | `scripts/package_native.sh` |
-
-以下文件由 `scripts/dependencies.py` 生成，不应手工修改：
-
-- `docker/docker-bake.hcl`；
-- `docker/requirements/build.lock`；
-- `docker/requirements/cu118-py310.lock`；
-- `docker/requirements/cu126-py310.lock`；
-- `docker/requirements/cu130-py312.lock`。
-
-修改 `docker/variants.json` 后执行：
+本机准备好发布记录指定的 build/runtime 镜像后执行：
 
 ```bash
-python3 scripts/dependencies.py lock
-python3 scripts/dependencies.py check
+./scripts/release/build.sh cu118 cu126 cu130
 ```
 
-检查成功时退出码为 `0`。环境构建会校验 wheel 名称、版本、Python/platform tag 和
-SHA-256，并在产品构建阶段离线安装 Python 依赖。
+脚本核对公共环境配置和精确镜像 ID，在对应 build 环境中生成一个 Python wheel 和对应 CUDA 的 native 工具包，
+组装应用包，并在纯 runtime 中实际离线安装、自检。默认不生成 images/，不执行 docker save。
+输出目录为 `.release/export/rx-quant-env-v1/v<VERSION>/`，安装验收目录默认为 `.release/installed/`。
 
-## Native 产品合同
+应用包包含 install.sh、README、当前版本 CHANGELOG、manifest、SHA256SUMS、wheels、examples 和 native。
+用户运行 install.sh 后按 README 使用原生 Docker 命令，不提供 run.sh。
 
-`scripts/package_native.sh` 显式设置产品宏，不依赖 `llama.cpp` 的 CMake 默认值。
+LM 的安装布局包含 python/、bin/、lib/ 和 examples/。定制 GGUF 模块随 native 包交付，
+SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、native 和公共 runtime 身份。
 
-| 开关 | 值 | 用途 |
-| --- | --- | --- |
-| `GGML_USE_REEX_Q64` | `ON` | block-64 权重量化 |
-| `GGML_REEX_BF16_SCALE` | `ON` | 权重和运行时 activation scale 使用 BF16 |
-| `GGML_REEX_LUT` | `ON` | REEX LUT 数学路径 |
-| `GGML_REEX_LUT_SFU` | `ON` | DSP SFU 定点 LUT |
-| `GGML_REEX_LUT_SFU_TANH` | `ON` | 专用 tanh/sigmoid/silu LUT |
-| `GGML_REEX_LUT_DIV_HIGH_PRECISION` | `ON` | DSP SFU 高精度除法 |
-| `GGML_REEX_BF16_PIPELINE` | `ON` | 层间 BF16 activation pipeline |
-| `GGML_REEX_GDN_STEP_BF16` | `ON` | GDN BF16 state 和 GEMM |
-| `REEX_SAGE_A8W8` | CUDA 构建 `ON` | 编译文本 SageAttention；GPU runtime 默认启用 |
-| `REEX_HW_CONVERT` | `ON` | 构建离线硬件权重转换工具 |
+## 首次离线交付
 
-发布构建显式关闭单算子 native LUT fallback、REEX GEMM、BF16 FMA、Linear
-Attention fixed simulation、GDN state quant、TurboQuant、视觉 SageAttention、
-视觉 PPL 和 GEMM datagen。多项式 LUT 参数不参与产品 SFU 配置。
-
-`REEX_Q64_HW_DUMP` 仅用于诊断，产品构建不定义该宏。
-
-## 构建稳定环境
-
-默认构建并验证三个 GPU 环境镜像对，不导出归档：
+公共 runtime 已在环境发布时单独导出。需要随应用附带镜像时：
 
 ```bash
-./scripts/environment/build.sh --no-export
+./scripts/release/build.sh --with-images --runtime-dir /path/to/public-runtime-archives cu126
 ```
 
-每个 target 生成匹配的 build-env/runtime-env。示例：
+此参数校验并将已有归档硬链接或复制到交付目录 images/，不会构建或重新导出镜像。
+也可直接向用户提供共享的 images/；已安装过另一个产品相同公共环境的机器可复用镜像。
+`--with-runtime` 保留为把归档嵌入每个应用包的可选方式，默认关闭。
 
-```text
-rx-lm-quant-build-env:deps-v2-cu126
-rx-lm-quant-runtime-env:deps-v2-cu126
-```
+## 参数与版本记录
 
-命令退出码为 `0`，且日志显示环境验证通过时，环境镜像对可供产品构建使用。
+- `--jobs N`：编译并行数，默认 8。
+- `--output-dir DIR`：应用交付目录。
+- `--install-prefix DIR`：此次安装验收的根目录。
+- `--skip-build`：源码和 build/runtime 身份完全匹配时复用已有编译产物，重新组装交付文档。
+- `--replace`：替换未发布候选应用包；不覆盖已有安装目录或公共环境，修改后的候选使用新安装目录。
+- `--runtime-base-url https://...`：预留固定归档下载地址，当前留空、离线交付。
 
-## 导出和加载稳定环境
+根 CHANGELOG 保留历史；打包前按 VERSION 校验并提取唯一且非空的当前版本，
+应用包、交付总目录和安装目录均只保留当前版本内容。已安装内容参与完整性校验。
 
-导出默认 GPU 环境：
+## 验证
 
 ```bash
-./scripts/environment/export.sh
+./scripts/release/verify_bundle.sh --install-prefix .release/installed --gpu --gpu-device 0 cu126
 ```
 
-默认输出目录为 `.release/environment-images/<environment_version>/`，包含环境归档、
-manifest、README 和 `SHA256SUMS`。
+构建时自检使用非 root、断网、只读应用挂载；GPU 验证单独运行。发布前还需运行真实 examples，
+检查默认 runtime 复用、归档导入、重复安装、失败恢复、目录迁移、升级和回滚。
 
-在另一台机器加载并验证：
-
-```bash
-./scripts/environment/load.sh \
-  --directory .release/environment-images/deps-v2
-```
-
-加载脚本会先校验 SHA-256，随后加载镜像并重新执行环境验证。
-
-## 构建产品镜像
-
-构建、验证并导出三个 GPU runtime 镜像：
-
-```bash
-./scripts/release/build.sh
-```
-
-只构建和验证，不导出：
-
-```bash
-./scripts/release/build.sh --no-export
-```
-
-构建单个 GPU 变体：
-
-```bash
-./scripts/release/build.sh --no-export cu126
-```
-
-缺少稳定环境镜像时，发布脚本会先构建对应环境。也可以通过
-`--environment-dir DIR` 从已导出的环境归档加载。
-
-## 产品验证
-
-每个 target 验证以下内容：
-
-- 镜像身份、产品版本和环境版本；
-- CUDA、Python 和 Torch 版本；
-- `pip check` 和 wheel 版本；
-- `rx-lm-quant --help`；
-- converter、方法 exporter、validator 及 Python 导入链；
-- native 工具和动态库解析；
-- Torch 张量运算和可选 GPU 执行。
-
-成功时发布脚本退出码为 `0`，并输出 `images built and verified`。最低驱动兼容性
-需要在对应最低驱动环境中单独验收。
-
-## 发布制品
-
-默认输出目录 `.release/export/` 包含：
-
-- 每个 target 的 `tar.zst` 镜像归档；
-- `examples/`；
-- `image-manifest.json`；
-- 发布 README 和 ChangeLog；
-- `SHA256SUMS`。
-
-发布脚本在写入最终文件名前使用 `.partial` 文件，并对压缩归档和完整
-`SHA256SUMS` 执行校验。发布包使用方式由
-`packaging/release-bundle/README.md.in` 维护。
-
-## 版本发布检查
-
-1. `VERSION` 与目标版本一致。
-2. `docker/variants.json` 和生成 lock 一致。
-3. `CHANGELOG.md` 包含用户可见变化和兼容性说明。
-4. 内嵌源码的来源基线和许可证保持一致。
-5. 目标环境镜像已验证。
-6. 产品镜像构建与验证通过。
-7. `SHA256SUMS` 严格校验通过。
-8. 最低驱动环境的验证结果已记录。
+CPU 发布继续使用 `scripts/release/build_cpu.sh cpu` 和 `scripts/environment/*_cpu.sh`，
+保持独立的 rx-lm-quant CPU 环境与依赖。

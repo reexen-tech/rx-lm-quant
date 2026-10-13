@@ -7,7 +7,7 @@ CLI 在进程启动时读取一次 JSON，校验字段、组合和输入路径�
 
 用户配置只表达模型、量化、校准、评测和输出意图。二进制路径、BF16 scale、GPU
 offload、缓存、resume、imatrix 底层参数和报告开关由 pipeline 管理。完整的镜像
-加载和运行流程见[用户指南](../../docs/user-guide.md)。
+加载和运行流程见[顶层 README](../../README.md)。
 
 ## 最小配置
 
@@ -272,5 +272,5 @@ runtime 镜像中的原始副本位于 `/opt/rx-lm-quant/examples/config/`。
 | [`llm_quant_spinquant.json`](llm_quant_spinquant.json) | SpinQuant R1 + GPTQ |
 
 
-完整运行步骤、输出位置和成功判定见[用户指南](../../docs/user-guide.md)。示例目录的
+完整运行步骤、输出位置和成功判定见[顶层 README](../../README.md)。示例目录的
 职责和入口见[示例说明](../README.md)。
