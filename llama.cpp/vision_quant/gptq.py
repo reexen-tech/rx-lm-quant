@@ -392,7 +392,7 @@ class VisionGPTQRunner:
                             damp_percent=self.config.damp_percent,
                         )
                     except GPTQCholeskyFailed as error:
-                        result = quantizer.rtn_fallback(reason=str(error))
+                        result = quantizer.basic_quantization_fallback(reason=str(error))
 
                     source_name = f"{self.source_prefix}{name}.weight"
                     decision = classify_qwen_weight(

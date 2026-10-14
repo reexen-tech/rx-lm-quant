@@ -28,7 +28,7 @@ packer 只把这两份 dump **编码一次** 写入 GGUF。不要再用 F16 基�
 | `model.pt` | DeepCompressor `--save-model true` | 变换后的 fake-quant 浮点权重 |
 | `scale.pt` | 同上 | codes / s0 / s1 / scaled_zero。历史 dump 里 **scale.0 是 fp32**；本包默认把 `scale.0` **写成 bf16**，GGUF `s0` 同一类型 |
 
-没有 DC dump 时，可用 `qserve_pack_native_gguf.py` 做 F16 RTN，**不是**官方 QoQ，码字不会与 DC GPTQ bit-exact。
+没有 DC dump 时，可用 `qserve_pack_native_gguf.py` 做 F16 basic-quantization，**不是**官方 QoQ，码字不会与 DC GPTQ bit-exact。
 
 DC 配方里 **`quant.wgts.scale_dtypes[0]`** 就是 `scale.0`，可以设成 bf16 或 fp16（`eval_dtype` 认 `torch.bfloat16` / `bf16` / `torch.float16` / `fp16`）：
 
@@ -87,7 +87,7 @@ PYTHONPATH=gguf-py python llm_quant/qoq/scripts/qserve_pack_from_dc.py \
 
 - `--dc-scale`：导入 DC 的 codes / s0 / s1 / scaled_zero（G128 拆成两个 G64，共享 s1/zero）。
 - 无 `--dc-scale`：对 DC 浮点再跑 `quantize_w4(g=64)`（与 DC GPTQ 码字不 bit-exact）。
-- 没有 DC dump、只做 F16 RTN pack：
+- 没有 DC dump、只做 F16 basic-quantization pack：
 
 ```bash
 PYTHONPATH=gguf-py python llm_quant/qoq/scripts/qserve_pack_native_gguf.py \

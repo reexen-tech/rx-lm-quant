@@ -219,10 +219,10 @@ def test_user_v1_output_name():
     model_name = model.stem
     expect(
         Path(resolved["experiment"]["output_dir"])
-        == Path("runs") / model_name / "Q4_0_64" / "block64",
+        == Path("runs") / model_name / "Q4_0_64" / "basic-quantization",
         "default task hierarchy",
     )
-    expect(resolved["quantization"]["recipe"] == "block64", "recipe id")
+    expect(resolved["quantization"]["recipe"] == "basic-quantization", "recipe id")
 
 
 def test_explicit_output_is_task_root():
@@ -249,7 +249,7 @@ def test_quantization_recipe_ids_are_stable():
     expect(
         QUANTIZATION_RECIPE_IDS
         == {
-            "rtn": "block64",
+            "basic-quantization": "basic-quantization",
             "gptq": "gptq",
             "awq": "awq-block64",
             "smoothquant": "smoothquant-block64",
@@ -271,7 +271,7 @@ def test_output_layout_groups_artifacts():
         raw = _base_config(model, evaluation)
         raw["output"] = str(root / "run")
         raw["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calibration),
         }
@@ -399,7 +399,7 @@ def test_hf_plan_uses_conversion_output():
             / "runs"
             / Path(model_dir).name
             / "Q4_0_64"
-            / "block64"
+            / "basic-quantization"
             / "gguf"
             / f"{Path(model_dir).name}-bf16.gguf"
         )
@@ -430,7 +430,7 @@ def test_hf_intermediate_type_is_configurable():
                 / "runs"
                 / Path(model_dir).name
                 / "Q4_0_64"
-                / "block64"
+                / "basic-quantization"
                 / "gguf"
                 / f"{Path(model_dir).name}-{outtype}.gguf"
             )
@@ -523,7 +523,7 @@ def test_method_config_rejects_unknown_fields():
         raise AssertionError("unknown method field accepted")
 
 
-def test_awq_and_smoothquant_method_plans_feed_rtn():
+def test_awq_and_smoothquant_method_plans_feed_basic_quantization():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         model = root / "model"
@@ -539,7 +539,7 @@ def test_awq_and_smoothquant_method_plans_feed_rtn():
         ).plan()
         expect("awq" in awq, "AWQ stage")
         expect("--no_zero_point" in awq["awq"], "symmetric AWQ search")
-        expect("hf_convert" in awq and "quantize" in awq, "AWQ feeds RTN")
+        expect("hf_convert" in awq and "quantize" in awq, "AWQ feeds basic-quantization")
 
         smooth_output = root / "smooth"
         smooth_config = _preprocess_config(
@@ -559,7 +559,7 @@ def test_awq_and_smoothquant_method_plans_feed_rtn():
             "--resume_act_scales" not in smooth_command,
             "first SmoothQuant run must not resume a missing cache",
         )
-        expect("hf_convert" in smooth and "quantize" in smooth, "SQ feeds RTN")
+        expect("hf_convert" in smooth and "quantize" in smooth, "SQ feeds basic-quantization")
 
         layout = OutputLayout(smooth_output.resolve())
         layout.calibration.mkdir(parents=True)
@@ -609,7 +609,7 @@ def test_imatrix_from_calib_dataset():
     calib_ds = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
     cfg["quant"] = {
-        "method": "rtn",
+        "method": "basic-quantization",
         "format": "Q4_0_64",
         "calibration": str(calib_ds),
     }
@@ -956,7 +956,7 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         raw_a = _base_config(model, evaluation)
         raw_a["output"] = str(root / "run")
         raw_a["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calib_a),
         }
@@ -975,7 +975,7 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         raw_b = _base_config(model, evaluation)
         raw_b["output"] = str(root / "run")
         raw_b["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calib_b),
         }
@@ -1000,7 +1000,7 @@ def test_sage_runtime_change_invalidates_imatrix():
         raw = _base_config(model, evaluation)
         raw["output"] = str(root / "run")
         raw["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calibration),
         }

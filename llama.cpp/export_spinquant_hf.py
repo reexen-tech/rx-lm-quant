@@ -83,7 +83,7 @@ def _load_model(source: Path):
     # transformers silently ignores dtype= for some checkpoints (seen with
     # Qwen3.5-9B on transformers 5.6.0): weights arrive in the checkpoint's
     # native bf16 even when fp16 was requested.  Force it here — the staging
-    # dtype must match the requested one or the RTN requant path (staging ->
+    # dtype must match the requested one or the basic-quantization requant path (staging ->
     # F16 GGUF -> llama-quantize) loses GPTQ's block scales to bf16 mantissa
     # truncation (~73% of blocks re-quantized differently).
     try:
@@ -535,7 +535,7 @@ def main(argv: list[str] | None = None) -> None:
         seq_len=args.seq_len,
     )
     if args.rotate_only:
-        print("Next (RTN path):")
+        print("Next (basic-quantization path):")
         print(
             f"  python convert_hf_to_gguf.py {output_dir} --outtype f16 "
             f"--outfile model-spinquant-f16.gguf"

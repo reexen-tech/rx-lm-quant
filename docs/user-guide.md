@@ -145,7 +145,7 @@ rx-lm-quant --force /workspace/config.json
 | 路径 | 内容 |
 | --- | --- |
 | `gguf/<model>-<type>.gguf` | 中间浮点 GGUF 和最终 block-64 GGUF |
-| `calibration/imatrix.gguf` | RTN 可选 imatrix |
+| `calibration/imatrix.gguf` | basic-quantization 可选 imatrix |
 | `calibration/smoothquant-act-scales.pt` | SmoothQuant activation scale cache |
 | `staging/01-<stage>/` | 方法预处理生成的 HuggingFace 中间模型 |
 | `executions/<execution-id>/logs/<stage>.log` | 单次执行的阶段命令、时间和工具输出 |
@@ -160,7 +160,7 @@ rx-lm-quant --force /workspace/config.json
 
 启用 `eval` 后，两次评测使用相同的数据集、上下文长度和数据块数。终端显示基线
 PPL、量化后 PPL、绝对变化和相对变化；正数表示量化后的 PPL 上升。
-RTN、AWQ 和 SmoothQuant 使用进入最终量化器前的浮点 GGUF 作为基线。GPTQ 和
+basic-quantization、AWQ 和 SmoothQuant 使用进入最终量化器前的浮点 GGUF 作为基线。GPTQ 和
 SpinQuant 启用评测时会从原始 HuggingFace 模型额外生成一个可复用的浮点 GGUF。
 
 ## 常见问题

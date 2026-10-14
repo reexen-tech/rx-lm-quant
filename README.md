@@ -9,7 +9,7 @@ JSON 配置完成 HuggingFace 模型转换、校准、量化、缓存复用和 P
 - 输入：HuggingFace 模型目录或浮点 GGUF。
 - 输出：`Q4_0_64`、`Q4_1_64`、`Q5_0_64`、`Q5_1_64`、`Q8_0_64`、
   `Q8_1_64`。
-- 方法：直接 block-64 量化，以及面向 Qwen2、Qwen3 和 Qwen3.5 的 GPTQ、AWQ、
+- 方法：基础量化（`basic-quantization`），以及面向 Qwen2、Qwen3 和 Qwen3.5 的 GPTQ、AWQ、
   SmoothQuant、SpinQuant R1 + GPTQ。
 - 平台：Linux x86_64，以及 CUDA 11.8、12.6、13.0 runtime 镜像。
 - 评测：可选 PPL；自动对比中间浮点 GGUF 与最终量化 GGUF，更换评测数据不会使

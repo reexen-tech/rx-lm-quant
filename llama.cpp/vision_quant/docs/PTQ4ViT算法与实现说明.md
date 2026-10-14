@@ -38,7 +38,7 @@ Q8 的 minmax 初值为：
 \Delta = \frac{\max_i |w_i|}{127}
 
 
-候选倍率来自 PTQSL 网格 [\alpha,\beta]，并始终包含 1.0，保证候选集合包含 RTN
+候选倍率来自 PTQSL 网格 [\alpha,\beta]，并始终包含 1.0，保证候选集合包含 basic-quantization
 基线。scale 以 FP16 或 BF16 存储，舍入与 ggml pack 实现保持一致。
 
 W8W4A8 不是 A4：`mlp_expand` 权重为 Q4，其余被选 Linear 为 Q8，二者都与动态 A8
@@ -107,7 +107,7 @@ load_calibration_manifest()
   -> load_qwen35_vision_model()
   -> collect_teachers()
   -> for each selected nn.Linear:
-       collect moments with RTN baseline
+       collect moments with basic-quantization baseline
        search Q8/Q4 weight scale
   -> temporarily evaluate all calibrated weights
   -> write vision-quant-plan sidecar
@@ -214,7 +214,7 @@ sidecar 导出时，sidecar 是 policy 唯一来源。adapter 校验 checkpoint 
 scale dtype 和 fixed-point 可重现性，直接写 Q8/Q4 packed bytes，并要求所有 source-plan
 entry 被消费。
 
-无 sidecar 的 RTN 只支持 W8A8；converter 根据 Qwen adapter 对每个输出 tensor 决定
+无 sidecar 的 basic-quantization 只支持 W8A8；converter 根据 Qwen adapter 对每个输出 tensor 决定
 Q8 或 fallback，并按需做通用输入列 padding。
 
 HF source tensor 可以映射或拆分成多个 GGUF tensor，所以 GGUF 不复用 source plan。

@@ -13,7 +13,7 @@ from .artifacts import OutputLayout
 from .schema import quantized_path
 
 
-Finalizer = Literal["rtn", "packed_converter"]
+Finalizer = Literal["basic-quantization", "packed_converter"]
 
 
 @dataclass(frozen=True)
@@ -39,11 +39,11 @@ class QuantizationMethod(ABC):
         raise NotImplementedError
 
 
-class RTNMethod(QuantizationMethod):
-    name = "rtn"
+class BasicQuantizationMethod(QuantizationMethod):
+    name = "basic-quantization"
 
     def plan(self, config: Dict[str, Any], *, force: bool = False) -> MethodPlan:
-        return MethodPlan(method=self.name, finalizer="rtn")
+        return MethodPlan(method=self.name, finalizer="basic-quantization")
 
 
 class GPTQMethod(QuantizationMethod):
@@ -131,7 +131,7 @@ class AWQMethod(QuantizationMethod):
             )
         return MethodPlan(
             method=self.name,
-            finalizer="rtn",
+            finalizer="basic-quantization",
             prepared_hf=prepared_hf,
             preprocessing=MethodStage(
                 "awq", command, prepared_hf / "awq_export_meta.json"
@@ -176,7 +176,7 @@ class SmoothQuantMethod(QuantizationMethod):
             command.append("--resume_act_scales")
         return MethodPlan(
             method=self.name,
-            finalizer="rtn",
+            finalizer="basic-quantization",
             prepared_hf=prepared_hf,
             preprocessing=MethodStage(
                 "smoothquant",
@@ -241,7 +241,7 @@ class SpinQuantMethod(QuantizationMethod):
 _METHODS: Dict[str, QuantizationMethod] = {
     method.name: method
     for method in (
-        RTNMethod(),
+        BasicQuantizationMethod(),
         GPTQMethod(),
         AWQMethod(),
         SmoothQuantMethod(),
@@ -253,7 +253,7 @@ _METHODS: Dict[str, QuantizationMethod] = {
 def plan_quantization_method(
     config: Dict[str, Any], *, force: bool = False
 ) -> MethodPlan:
-    method = config["quantization"].get("method", "rtn")
+    method = config["quantization"].get("method", "basic-quantization")
     return _METHODS[method].plan(config, force=force)
 
 

@@ -127,7 +127,7 @@ def test_experts_support_q8_packed_output() -> None:
 
 
 @pytest.mark.parametrize("bits", [4, 8])
-def test_zero_sample_expert_falls_back_to_reference_rtn(bits: int) -> None:
+def test_zero_sample_expert_falls_back_to_reference_basic_quantization(bits: int) -> None:
     experts = _TinyExperts()
     original_gate = experts.gate_up_proj[1].detach().clone()
     original_down = experts.down_proj[1].detach().clone()
@@ -160,6 +160,6 @@ def test_zero_sample_expert_falls_back_to_reference_rtn(bits: int) -> None:
     fallback = result.stats["experts"][1]
     assert fallback["selected_tokens"] == 0
     for name in ("gate_up_proj", "down_proj"):
-        assert fallback[name]["method"] == "rtn"
+        assert fallback[name]["method"] == "basic-quantization"
         assert fallback[name]["fallback_reason"] == "zero_calibration_samples"
         assert fallback[name]["loss"] is None

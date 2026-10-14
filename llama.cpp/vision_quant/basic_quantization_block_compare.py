@@ -1,4 +1,4 @@
-"""Compare RTN Q8_0 and Q8_0_64 fake-quant features without PTQ sidecar."""
+"""Compare basic-quantization Q8_0 and Q8_0_64 fake-quant features without PTQ sidecar."""
 
 from __future__ import annotations
 
@@ -15,14 +15,14 @@ from .q8_0 import fake_quantize_q8_0
 from .q8_0_64 import fake_quantize_q8_0_64
 
 
-def compare_rtn_q8_blocks(
+def compare_basic_quantization_q8_blocks(
     model: nn.Module,
     method: PTQ4ViTWeightMethod,
     batches: Sequence[dict[str, torch.Tensor]],
     *,
     latency_repeats: int = 1,
 ) -> dict[str, object]:
-    """Compare FP, RTN Q8_0, and RTN Q8_0_64 on the same Q8-aligned Linear set."""
+    """Compare FP, basic-quantization Q8_0, and basic-quantization Q8_0_64 on the same Q8-aligned Linear set."""
 
     objective = FeatureReconstructionObjective()
     teacher = torch.cat(collect_features(model, batches), dim=0)
@@ -37,11 +37,11 @@ def compare_rtn_q8_blocks(
             )
 
     replacements = {
-        "rtn_q8_0": {
+        "basic_quantization_q8_0": {
             name: fake_quantize_q8_0(module.weight.float()).cpu()
             for name, module in targets.items()
         },
-        "rtn_q8_0_64": {
+        "basic_quantization_q8_0_64": {
             name: fake_quantize_q8_0_64(module.weight.float()).cpu()
             for name, module in targets.items()
         },

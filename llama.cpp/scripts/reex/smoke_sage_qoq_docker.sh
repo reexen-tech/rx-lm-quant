@@ -15,7 +15,7 @@ ARCH="${SMOKE_CUDA_ARCH:-90}"
 
 WIKI="${SMOKE_WIKI:-/mnt/data1/share/datasets/model_evaluation/wikitext-103-v1/test-00000-of-00001.raw}"
 MODEL_F16="${SMOKE_MODEL_F16:-/mnt/data1/share/models/Qwen/Qwen3.5-9B-f16.gguf}"
-MODEL_QOQ="${SMOKE_MODEL_QOQ:-/mnt/data1/llq/tmp/qoq-causal-attribution/models/9b-rtn-qserve_g64.gguf}"
+MODEL_QOQ="${SMOKE_MODEL_QOQ:-/mnt/data1/llq/tmp/qoq-causal-attribution/models/9b-basic-quantization-qserve_g64.gguf}"
 
 CTX="${SMOKE_CTX:-256}"
 CHUNKS="${SMOKE_CHUNKS:-1}"

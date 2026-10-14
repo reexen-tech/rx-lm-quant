@@ -12,7 +12,7 @@ PLAN_SCHEMA_VERSION = 1
 VISION_QUANT_MODES = {"w8a8", "w8w4a8"}
 VISION_SCALE_DTYPES = {"fp16", "bf16"}
 VISION_FALLBACK_DTYPES = {"f16", "bf16", "f32"}
-VISION_WEIGHT_QUANTIZATIONS = {"rtn", "ptq4vit", "gptq"}
+VISION_WEIGHT_QUANTIZATIONS = {"basic-quantization", "ptq4vit", "gptq"}
 VISION_STORAGE_TYPES = {"Q8_0_64", "Q4_0_64", "F16", "BF16", "F32"}
 
 PLAN_METADATA_PREFIX = "reex.vision.quant"

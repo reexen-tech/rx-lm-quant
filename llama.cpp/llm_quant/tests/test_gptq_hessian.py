@@ -60,18 +60,18 @@ def test_gptq_writes_valid_q8_0_64_weights() -> None:
     torch.testing.assert_close(layer.weight, result.dequant, rtol=0, atol=0)
 
 
-def test_gptq_output_error_is_no_worse_than_rtn() -> None:
+def test_gptq_output_error_is_no_worse_than_basic_quantization() -> None:
     layer, inputs = _layer_and_input(3)
     original = layer.weight.detach().clone()
     x = inputs.reshape(-1, 128).transpose(0, 1)
-    rtn = quantize_q4_0_64(original).dequant
-    rtn_error = ((original - rtn) @ x).square().sum()
+    basic_quantization = quantize_q4_0_64(original).dequant
+    basic_quantization_error = ((original - basic_quantization) @ x).square().sum()
 
     quantizer = GPTQQ4064(layer)
     quantizer.add_batch(inputs)
     result = quantizer.fasterquant()
     gptq_error = ((original - result.dequant) @ x).square().sum()
-    assert gptq_error <= rtn_error * 1.0001
+    assert gptq_error <= basic_quantization_error * 1.0001
 
 
 def test_dead_columns_are_reported() -> None:

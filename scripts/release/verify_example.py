@@ -15,7 +15,7 @@ parser.add_argument('--model', required=True, type=Path)
 parser.add_argument('--calibration', required=True, type=Path)
 parser.add_argument('--eval', dest='evaluation', required=True, type=Path)
 parser.add_argument('--output-dir', required=True, type=Path)
-parser.add_argument('--methods', nargs='+', choices=['rtn', 'gptq', 'awq', 'smoothquant', 'spinquant'], default=['rtn', 'gptq', 'awq', 'smoothquant', 'spinquant'])
+parser.add_argument('--methods', nargs='+', choices=['basic-quantization', 'gptq', 'awq', 'smoothquant', 'spinquant'], default=['basic-quantization', 'gptq', 'awq', 'smoothquant', 'spinquant'])
 parser.add_argument('--gpu-device', default='0')
 parser.add_argument('--samples', type=int, default=8)
 parser.add_argument('--sequence-length', type=int, default=128)
@@ -35,9 +35,9 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
         output = (args.output_dir / variant / method).resolve()
         output.mkdir(parents=True, exist_ok=True)
         config = {'model': '/model', 'quant': {'method': method, 'format': 'Q4_0_64',
-                  'calibration': '/data/eval.txt' if method == 'rtn' else '/data/calibration.jsonl'},
+                  'calibration': '/data/eval.txt' if method == 'basic-quantization' else '/data/calibration.jsonl'},
                   'eval': {'dataset': '/data/eval.txt', 'context': args.context, 'chunks': args.chunks}, 'output': '/output/run',
-                  'advanced': {'imatrix_chunks': 1} if method == 'rtn' else {'calibration_samples': args.samples, 'calibration_sequence_length': args.sequence_length}}
+                  'advanced': {'imatrix_chunks': 1} if method == 'basic-quantization' else {'calibration_samples': args.samples, 'calibration_sequence_length': args.sequence_length}}
         (output / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         command = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,exec,size=4g',
                    '--gpus', 'device=' + args.gpu_device, '--shm-size=2g', '--user', f'{os.getuid()}:{os.getgid()}',
@@ -69,6 +69,6 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
             raise RuntimeError('Quantized GGUF does not match the output manifest')
         (output / 'verification.json').write_text(json.dumps({'variant': variant, 'method': method,
              'runtime_image_id': manifest['runtime']['image_id'], 'application_source_sha256': manifest['wheel_source_sha256'],
-             'samples': args.samples if method != 'rtn' else None, 'sequence_length': args.sequence_length,
+             'samples': args.samples if method != 'basic-quantization' else None, 'sequence_length': args.sequence_length,
              'ppl': evaluations, 'quantized_gguf': artifact, 'status': 'passed'}, indent=2) + '\n')
         print(f'Passed {variant} {method}: {reports[-1]}', flush=True)

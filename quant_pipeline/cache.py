@@ -343,7 +343,7 @@ class PipelineCache:
     def _quantization_signature(self) -> Dict[str, Any]:
         cfg = self.config
         quantization = cfg["quantization"]
-        if quantization.get("method", "rtn") in {"gptq", "spinquant"}:
+        if quantization.get("method", "basic-quantization") in {"gptq", "spinquant"}:
             method = quantization["method"]
             marker = OutputLayout.from_config(cfg).method_staging(method) / (
                 "gptq_export_meta.json"

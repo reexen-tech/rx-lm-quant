@@ -26,7 +26,7 @@ class GPTQResult:
 
 
 class GPTQCholeskyFailed(RuntimeError):
-    """Hessian is near-singular even after increased damping; use RTN fallback."""
+    """Hessian is near-singular even after increased damping; use basic-quantization fallback."""
 
 
 class GPTQQuantizer:
@@ -109,7 +109,7 @@ class GPTQQuantizer:
         # Cholesky can fail on a near-singular Hessian (seen with large
         # calibration sets where some channels are weakly activated). Retry
         # with progressively larger damping before giving up; the caller then
-        # falls back to RTN via GPTQCholeskyFailed.
+        # falls back to basic-quantization via GPTQCholeskyFailed.
         damp = base_damp
         chol = inverse = Hinv = None
         for attempt in range(3):
@@ -212,8 +212,8 @@ class GPTQQuantizer:
         )
 
     @torch.no_grad()
-    def rtn_fallback(self, *, reason: str) -> GPTQResult:
-        """Use reference RTN when GPTQ has no calibration observations."""
+    def basic_quantization_fallback(self, *, reason: str) -> GPTQResult:
+        """Use reference basic-quantization when GPTQ has no calibration observations."""
 
         result = self.block_format.quantize(self.layer.weight.detach())
         self.layer.weight.copy_(result.dequant.to(self.layer.weight.dtype))
@@ -228,7 +228,7 @@ class GPTQQuantizer:
             loss=None,
             dead_columns=None,
             damp=None,
-            method="rtn",
+            method="basic-quantization",
             fallback_reason=reason,
         )
 

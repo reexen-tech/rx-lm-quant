@@ -28,7 +28,7 @@ SUPPORTED_QUANT_TYPES = {
     "Q4_1_64", "Q5_1_64",
 }
 QUANTIZATION_RECIPE_IDS = {
-    "rtn": "block64",
+    "basic-quantization": "basic-quantization",
     "gptq": "gptq",
     "awq": "awq-block64",
     "smoothquant": "smoothquant-block64",
@@ -86,8 +86,8 @@ def _pipeline_defaults() -> Dict[str, Any]:
             "in_files": [],
         },
         "quantization": {
-            "method": "rtn",
-            "recipe": "block64",
+            "method": "basic-quantization",
+            "recipe": "basic-quantization",
             "method_config": {},
             "default_type": "Q4_0_64",
             "output_quantized": "model.quantized.gguf",
@@ -201,7 +201,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
 
     quant_spec = raw["quant"]
     if isinstance(quant_spec, str):
-        quant_method = "rtn"
+        quant_method = "basic-quantization"
         quant = quant_spec
         method_config: Dict[str, Any] = {}
         calibration_dataset = None
@@ -210,7 +210,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         unknown_quant = set(quant_spec) - allowed_quant
         if unknown_quant:
             raise ConfigError(f"'quant' 中存在未知字段：{sorted(unknown_quant)}")
-        quant_method = str(quant_spec.get("method", "rtn")).lower()
+        quant_method = str(quant_spec.get("method", "basic-quantization")).lower()
         quant = quant_spec.get("format")
         if not isinstance(quant, str):
             raise ConfigError("'quant.format' 必须是字符串")
@@ -237,15 +237,15 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
             not isinstance(value, int) or isinstance(value, bool) or value <= 0
         ):
             raise ConfigError(f"advanced.{field} 必须是正整数")
-    if quant_method == "rtn" and (
+    if quant_method == "basic-quantization" and (
         "calibration_samples" in advanced
         or "calibration_sequence_length" in advanced
     ):
         raise ConfigError(
-            "advanced 中的校准采样设置仅适用于非 RTN 方法"
+            "advanced 中的校准采样设置仅适用于非 basic-quantization 方法"
         )
-    if quant_method != "rtn" and "imatrix_chunks" in advanced:
-        raise ConfigError("advanced.imatrix_chunks 仅适用于 RTN")
+    if quant_method != "basic-quantization" and "imatrix_chunks" in advanced:
+        raise ConfigError("advanced.imatrix_chunks 仅适用于 basic-quantization")
     if quant_method != "smoothquant" and "smoothquant_alpha" in advanced:
         raise ConfigError(
             "advanced.smoothquant_alpha 仅适用于 SmoothQuant"
@@ -310,9 +310,9 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
             "outtype": intermediate_type,
         },
         "calibration": {
-            "enabled": quant_method == "rtn" and bool(calibration_dataset),
+            "enabled": quant_method == "basic-quantization" and bool(calibration_dataset),
             "dataset_file": (
-                calibration_dataset if quant_method == "rtn" else None
+                calibration_dataset if quant_method == "basic-quantization" else None
             ),
             "n_chunks": advanced.get("imatrix_chunks", 100),
         },
@@ -322,7 +322,7 @@ def normalize_user_config(raw: Dict[str, Any]) -> Dict[str, Any]:
             "method_config": method_config,
             "default_type": quant,
             "output_quantized": output_quantized,
-            "use_imatrix": quant_method == "rtn" and bool(calibration_dataset),
+            "use_imatrix": quant_method == "basic-quantization" and bool(calibration_dataset),
             "tensor_type_overrides": mixed,
             "output_tensor_type": advanced.get("output_tensor_type"),
             "token_embedding_type": advanced.get("token_embedding_type"),
@@ -348,7 +348,7 @@ def _normalize_method_config(
             f"不支持 quant.method={method!r}；"
             f"可选值为 {sorted(SUPPORTED_QUANT_METHODS)}"
         )
-    if method == "rtn":
+    if method == "basic-quantization":
         return {}
     if not calibration_dataset:
         raise ConfigError(f"使用 {method} 时必须设置 quant.calibration")
@@ -481,7 +481,7 @@ def validate_config(cfg: Dict[str, Any]) -> None:
         )
 
     q = cfg["quantization"]
-    method = q.get("method", "rtn")
+    method = q.get("method", "basic-quantization")
     if method not in SUPPORTED_QUANT_METHODS:
         raise ConfigError(f"不支持的量化方法：{method}")
     _check_quant_type(q["default_type"], "quant")
@@ -489,7 +489,7 @@ def validate_config(cfg: Dict[str, Any]) -> None:
     _check_quant_type(q.get("token_embedding_type"), "quant.token_embedding_type")
     _check_tensor_overrides(q["tensor_type_overrides"])
 
-    if method != "rtn":
+    if method != "basic-quantization":
         if not hf_path:
             raise ConfigError(f"{method} 要求 model 指向 HuggingFace 模型目录")
         method_config = q["method_config"]
@@ -528,7 +528,7 @@ def validate_config(cfg: Dict[str, Any]) -> None:
             "token_embedding_type"
         ):
             raise ConfigError(
-                f"{method} 不支持 RTN 的张量类型覆盖设置"
+                f"{method} 不支持 basic-quantization 的张量类型覆盖设置"
             )
         method_config = q["method_config"]
         if method_config.get("scale_dtype") != "bf16":

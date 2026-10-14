@@ -10,12 +10,15 @@
 - 提供 MoE 专家重排采数、六字段参考产物、严格校验及模拟器交付包，支持 CUDA
   backend capture 和 graph callback 重建，兼容 Q64 与 BF16 采数路径。
 
-- 提供 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 的统一量化入口。
+- 提供 basic-quantization、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 的统一量化入口。
 - 支持六种 REEX block-64 输出格式。
 - 提供按版本、输入、配置和工具身份校验的阶段缓存。
 - 提供 CUDA 11.8、12.6 和 13.0 runtime 镜像。
 
 ### 行为
+
+- 基础量化统一命名为 `basic-quantization`，用于配置、默认目录、流程标识及回退报告；不再接受旧方法名，不迁移旧产物目录。
+- Vision 权重量化元数据同步使用 `basic-quantization`，生产端和读取器均拒绝旧名称；旧标识的 vision 产物需重新导出。
 
 - 发布包启动命令使用对应 CUDA 变体的可读 runtime 标签；安装器按镜像 ID 校验并补齐标签，拒绝覆盖冲突标签。
 
@@ -34,7 +37,7 @@
 
 - 用户配置收敛为严格的 v1 接口。
 - GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用固定的硬件合同参数。
-- RTN imatrix 和算法校准统一通过 `quant.calibration` 配置。
+- basic-quantization imatrix 和算法校准统一通过 `quant.calibration` 配置。
 - CLI 默认显示用户级计划和结果；`--verbose` 显示底层命令。
 - CUDA runtime 默认启用 SageAttention A8W8。
 - 默认任务目录按模型、最终格式和命名量化流程分层；单次日志和报告保存在独立

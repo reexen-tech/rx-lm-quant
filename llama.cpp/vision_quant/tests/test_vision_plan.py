@@ -109,3 +109,14 @@ def test_metadata_rejects_mismatched_arrays_and_digest() -> None:
     metadata["reex.vision.quant.plan_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="digest mismatch"):
         ResolvedVisionQuantPlan.from_metadata(metadata)
+
+
+def test_basic_quantization_policy_rejects_old_method_names() -> None:
+    policy = VisionQuantPolicy(mode="w8a8", scale_dtype="bf16", fallback_dtype="bf16", pad=False,
+                               weight_quantization="basic-quantization")
+    assert VisionQuantPolicy.from_dict(policy.to_dict()) == policy
+    for name in ("rtn", "RTN", "block64"):
+        document = policy.to_dict()
+        document["weight_quantization"] = name
+        with pytest.raises(ValueError, match="unsupported vision weight quantization"):
+            VisionQuantPolicy.from_dict(document)

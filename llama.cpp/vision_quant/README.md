@@ -70,7 +70,7 @@ python -m vision_quant.cli calibrate \
 
 ### 生产推荐：PTQ4ViT (dA8 + Joint) 增强形态
 
-作为 PTQ4ViT 的优化特例（当前集成在 `vision_quant.cli` 中，后续将独立为子模块），推荐开启 **动态 A8 激活模拟 (`--simulate-dynamic-act`)** 与 **Block 协方差重构目标 (`--metric joint`)**。该组合完全消除了推理时 INT8 激活失配，在 MMStar500 上大幅削减尾部误差（KL max 从 0.274 降至 0.123，超越 RTN 基准）：
+作为 PTQ4ViT 的优化特例（当前集成在 `vision_quant.cli` 中，后续将独立为子模块），推荐开启 **动态 A8 激活模拟 (`--simulate-dynamic-act`)** 与 **Block 协方差重构目标 (`--metric joint`)**。该组合完全消除了推理时 INT8 激活失配，在 MMStar500 上大幅削减尾部误差（KL max 从 0.274 降至 0.123，超越 basic-quantization 基准）：
 
 ```bash
 CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m vision_quant.cli calibrate \
@@ -147,7 +147,7 @@ python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
   --outfile /path/to/mmproj.gguf
 ```
 
-无 sidecar 的 W8A8 RTN：
+无 sidecar 的 W8A8 basic-quantization：
 
 ```bash
 python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
@@ -159,7 +159,7 @@ python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
 ```
 
 `--vision-scale-dtype`、`--vision-fallback-dtype` 和 `--vision-quant-pad` 只有在
-无 sidecar 且显式传 `--vision-quant-mode` 时可用。W8W4A8 RTN 不支持，必须提供
+无 sidecar 且显式传 `--vision-quant-mode` 时可用。W8W4A8 basic-quantization 不支持，必须提供
 带逐 tensor Q4/Q8 决策的 sidecar。
 
 旧 CLI 参数和旧 fixed-contract GGUF 不兼容；请重新 calibration/export。旧 sidecar

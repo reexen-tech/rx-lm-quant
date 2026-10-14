@@ -1457,7 +1457,7 @@ struct clip_model_loader {
                 (scale_dtype != "fp16" && scale_dtype != "bf16") ||
                 (fallback_dtype != "f16" && fallback_dtype != "bf16" &&
                  fallback_dtype != "f32") ||
-                (weight_quantization != "rtn" &&
+                (weight_quantization != "basic-quantization" &&
                  weight_quantization != "ptq4vit" &&
                  weight_quantization != "gptq") ||
                 plan_sha256.size() != 64 ||

@@ -3,10 +3,10 @@
 # Compare one or more quantized models against an F16/BF16 baseline using
 # llama-perplexity PPL and KL divergence.
 #
-# Example (GPTQ + RTN):
+# Example (GPTQ + basic-quantization):
 #   scripts/reex/bench_quant_ppl_kl.sh \
 #     --base /models/model-f16.gguf \
-#     --model rtn=/models/model-rtn.gguf \
+#     --model basic-quantization=/models/model-basic-quantization.gguf \
 #     --model gptq=/models/model-gptq.gguf \
 #     --dataset /data/wiki.test.raw \
 #     --output results/quant-benchmark

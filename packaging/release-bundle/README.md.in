@@ -30,14 +30,14 @@
 ## 步骤 2：准备输入和配置
 
 量化任务需要模型目录或浮点 GGUF，以及一个可写工作目录。GPTQ、AWQ、SmoothQuant
-和 SpinQuant 还需要本地 JSONL 校准集；直接 block-64 量化可以选择文本数据生成
+和 SpinQuant 还需要本地 JSONL 校准集；基础量化（basic-quantization）可以选择文本数据生成
 imatrix。PPL 评测使用普通文本文件。
 
 发布包的 `examples/config/` 提供以下配置示例：
 
 | 示例 | 方法 |
 | --- | --- |
-| `llm_quant.json` | 直接 block-64 量化 |
+| `llm_quant.json` | 基础量化（basic-quantization） |
 | `llm_quant_gptq.json` | GPTQ |
 | `llm_quant_awq.json` | AWQ |
 | `llm_quant_smoothquant.json` | SmoothQuant |

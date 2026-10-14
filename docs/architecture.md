@@ -32,7 +32,7 @@ block-64 GGUF + 可选 PPL 基线对比
 | 模块 | 接口 | 职责 |
 | --- | --- | --- |
 | `quant_pipeline.schema` | v1 JSON → resolved config | 严格字段校验、默认值和路径校验 |
-| `quant_pipeline.methods` | resolved config → method plan | RTN、GPTQ、AWQ、SmoothQuant、SpinQuant adapter |
+| `quant_pipeline.methods` | resolved config → method plan | basic-quantization、GPTQ、AWQ、SmoothQuant、SpinQuant adapter |
 | `quant_pipeline.pipeline` | config → summary | 阶段编排、执行、日志和报告 |
 | `quant_pipeline.cache` | stage + artifact → cache decision | 输入签名、sidecar 校验和复用 |
 | `quant_pipeline.artifacts` | task 根目录 → 制品布局 | 统一管理可复用产物和 execution 记录 |
@@ -68,14 +68,14 @@ HF 模型 --convert_hf_to_gguf--> BF16 GGUF --llama-perplexity--> 基线 PPL
 | 用户方法 | 执行阶段 | 最终量化器 |
 | --- | --- | --- |
 | `gptq` | GPTQ packed sidecar、GGUF converter、validator | packed converter |
-| `awq` | AWQ HF staging、GGUF converter | RTN |
-| `smoothquant` | SmoothQuant HF staging、GGUF converter | RTN |
+| `awq` | AWQ HF staging、GGUF converter | basic-quantization |
+| `smoothquant` | SmoothQuant HF staging、GGUF converter | basic-quantization |
 | `spinquant` | SpinQuant R1、GPTQ sidecar、validator | packed converter |
 
 每条 recipe 是经过验证的有序阶段组合。GPTQ 内部使用舍入量化并在部分 tensor 上允许
-RTN fallback；packed sidecar converter 负责把结果写入 GGUF，不表示 GPTQ 与 RTN
+basic-quantization fallback；packed sidecar converter 负责把结果写入 GGUF，不表示 GPTQ 与 basic-quantization
 在算法上互斥。
-RTN、AWQ 和 SmoothQuant 的评测基线是进入最终量化器前的浮点 GGUF。GPTQ 和
+basic-quantization、AWQ 和 SmoothQuant 的评测基线是进入最终量化器前的浮点 GGUF。GPTQ 和
 SpinQuant 直接生成 packed GGUF；启用评测时，pipeline 会从原始 HuggingFace 模型
 额外生成并缓存一个浮点 GGUF 作为基线。
 

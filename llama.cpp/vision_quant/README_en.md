@@ -110,7 +110,7 @@ python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \
   --outfile /path/to/mmproj.gguf
 ```
 
-Sidecar-free W8A8 RTN:
+Sidecar-free W8A8 basic-quantization:
 
 ```bash
 python convert_hf_to_gguf.py /path/to/Qwen3.5-35B-A3B \

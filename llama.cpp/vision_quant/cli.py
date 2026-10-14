@@ -12,7 +12,7 @@ import torch
 from llm_quant.artifacts import build_source_signature
 
 from .benchmark import compare_weight_sets
-from .rtn_block_compare import compare_rtn_q8_blocks
+from .basic_quantization_block_compare import compare_basic_quantization_q8_blocks
 from .calibration import (
     DecoderCalibrationRunner,
     FeatureCalibrationRunner,
@@ -305,7 +305,7 @@ def _compare(args: argparse.Namespace) -> None:
     print(encoded, end="")
 
 
-def _compare_rtn_blocks(args: argparse.Namespace) -> None:
+def _compare_basic_quantization_blocks(args: argparse.Namespace) -> None:
     records = load_calibration_manifest(
         args.manifest, max_samples=args.max_samples
     )
@@ -313,7 +313,7 @@ def _compare_rtn_blocks(args: argparse.Namespace) -> None:
     model = load_qwen35_vision_model(
         args.model, device=args.device, dtype=args.dtype
     )
-    results = compare_rtn_q8_blocks(
+    results = compare_basic_quantization_q8_blocks(
         model,
         PTQ4ViTWeightMethod(
             PTQ4ViTWeightConfig(metric="mse", pad=False)
@@ -457,7 +457,7 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.set_defaults(handler=_inspect)
 
     compare = subparsers.add_parser(
-        "compare", help="compare FP, RTN and calibrated Q8 features"
+        "compare", help="compare FP, basic-quantization and calibrated Q8 features"
     )
     compare.add_argument("--model", type=Path, required=True)
     compare.add_argument("--manifest", type=Path, required=True)
@@ -470,8 +470,8 @@ def build_parser() -> argparse.ArgumentParser:
     compare.set_defaults(handler=_compare)
 
     compare_blocks = subparsers.add_parser(
-        "compare-rtn-blocks",
-        help="compare FP, RTN Q8_0 and RTN Q8_0_64 features without a sidecar",
+        "compare-basic-quantization-blocks",
+        help="compare FP, basic-quantization Q8_0 and basic-quantization Q8_0_64 features without a sidecar",
     )
     compare_blocks.add_argument("--model", type=Path, required=True)
     compare_blocks.add_argument("--manifest", type=Path, required=True)
@@ -480,7 +480,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare_blocks.add_argument("--dtype", type=_dtype, default=torch.bfloat16)
     compare_blocks.add_argument("--max-samples", type=int, default=32)
     compare_blocks.add_argument("--latency-repeats", type=int, default=1)
-    compare_blocks.set_defaults(handler=_compare_rtn_blocks)
+    compare_blocks.set_defaults(handler=_compare_basic_quantization_blocks)
 
     make_manifest = subparsers.add_parser(
         "make-manifest", help="create a hashed JSONL calibration manifest"

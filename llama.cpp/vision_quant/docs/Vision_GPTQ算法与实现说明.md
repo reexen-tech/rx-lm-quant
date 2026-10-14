@@ -288,9 +288,9 @@ H=\frac{2}{N}H_{\mathrm{sum}}
 \right)
 \]
 
-如果只做 RTN，每个权重独立投影到最近码点，不会考虑输入通道之间的相关性。GPTQ 使用 \(H^{-1}\) 描述通道耦合：某一列权重被量化后，把该列产生的误差传播到尚未量化的列，使后续列吸收一部分输出误差。
+如果只做 basic-quantization，每个权重独立投影到最近码点，不会考虑输入通道之间的相关性。GPTQ 使用 \(H^{-1}\) 描述通道耦合：某一列权重被量化后，把该列产生的误差传播到尚未量化的列，使后续列吸收一部分输出误差。
 
-因此 GPTQ 改变的不只是 scale。当前实现仍以物理格式的 max-abs scale 作为每个 group 的量化网格，但通过逐列误差补偿改变后续待量化权重，最终得到比直接 RTN 更适合校准激活分布的 codes。
+因此 GPTQ 改变的不只是 scale。当前实现仍以物理格式的 max-abs scale 作为每个 group 的量化网格，但通过逐列误差补偿改变后续待量化权重，最终得到比直接 basic-quantization 更适合校准激活分布的 codes。
 
 ## 7. Block-sequential Vision 校准
 
@@ -380,7 +380,7 @@ R=\operatorname{chol}(H_d^{-1})_{\mathrm{upper}}
 \lambda,\quad 10\lambda,\quad 100\lambda
 \]
 
-仍失败时抛出 <code>GPTQCholeskyFailed</code>，Vision runner 对该 tensor 回退到同一物理格式的 RTN，并把原因记录到 manifest。
+仍失败时抛出 <code>GPTQCholeskyFailed</code>，Vision runner 对该 tensor 回退到同一物理格式的 basic-quantization，并把原因记录到 manifest。
 
 ### 8.3 物理 group scale
 
@@ -546,7 +546,7 @@ Manifest 记录：
 - 校准图片路径、SHA256、原图尺寸、grid 和 token 数；
 - GPTQ 参数与部署格式；
 - 每个 tensor 的 shape、group、方法、loss、dead columns、实际 damping；
-- <code>gptq</code> 或 <code>rtn</code> fallback 状态；
+- <code>gptq</code> 或 <code>basic-quantization</code> fallback 状态；
 - observed images 和 observed rows；
 - 跳过 tensor 及原因；
 - post-merger feature metrics；
@@ -612,7 +612,7 @@ Q8 使用相同流程，只需改成：
 - <code>dead_columns</code> 是否异常增多；
 - 实际 <code>damp</code> 是否频繁升到默认值的 10 倍或 100 倍。
 
-单个 tensor 的 Cholesky 失败不会终止全局校准，而会对该 tensor 使用 RTN。因而“命令成功退出”不等于“所有 tensor 都使用 GPTQ”，必须统计 <code>method</code> 字段。
+单个 tensor 的 Cholesky 失败不会终止全局校准，而会对该 tensor 使用 basic-quantization。因而“命令成功退出”不等于“所有 tensor 都使用 GPTQ”，必须统计 <code>method</code> 字段。
 
 ### 14.2 Feature 级检查
 
@@ -663,7 +663,7 @@ Q8 使用相同流程，只需改成：
 | 文件 | 职责 |
 |---|---|
 | <code>vision_quant/gptq.py</code> | Vision block-sequential runner、hook、A8 Hessian rows、目标分组和最终评估 |
-| <code>llm_quant/gptq/hessian.py</code> | 单 Linear 完整 Hessian GPTQ、Cholesky、逐列误差补偿和 RTN fallback |
+| <code>llm_quant/gptq/hessian.py</code> | 单 Linear 完整 Hessian GPTQ、Cholesky、逐列误差补偿和 basic-quantization fallback |
 | <code>llm_quant/gptq/formats.py</code> | Q64 格式抽象与 Q4/Q8 格式选择 |
 | <code>llm_quant/gptq/q8_0_64.py</code> | Q8_0_64 scale、round、quant/dequant、pack/unpack |
 | <code>llm_quant/gptq/q4_0_64.py</code> | Q4_0_64 signed scale、INT4 codes、pack/unpack |
@@ -691,4 +691,4 @@ Q8 使用相同流程，只需改成：
   -> 输出可复现 sidecar 和诊断指标
 ~~~
 
-因此，Q4_0_64 “可以做 GPTQ 校准”的准确含义是：Q4 codes 以及后续 group 基于修正权重得到的 BF16 scale，来自真实 Vision 激活 Hessian 引导的逐列误差补偿过程，而不是对原始权重直接做一次 Q4 RTN。它目前已经完成算法校准与 sidecar 落盘，但还不是可直接运行的 Q4 Vision GGUF。
+因此，Q4_0_64 “可以做 GPTQ 校准”的准确含义是：Q4 codes 以及后续 group 基于修正权重得到的 BF16 scale，来自真实 Vision 激活 Hessian 引导的逐列误差补偿过程，而不是对原始权重直接做一次 Q4 basic-quantization。它目前已经完成算法校准与 sidecar 落盘，但还不是可直接运行的 Q4 Vision GGUF。
