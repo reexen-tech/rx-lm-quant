@@ -1,5 +1,7 @@
 # rx-lm-quant @VERSION@（@VARIANT@）
 
+源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
+
 本应用包使用公共 `rx-quant-env` 的 `@ENV_VERSION@` 环境，提供模型转换、量化和 PPL 评测。
 版本变化和升级说明见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -21,9 +23,9 @@
 ./install.sh
 ```
 
-安装器自动校验文件、复用或导入镜像、安装应用并自检。默认安装目录为
-`~/.local/share/rx-lm-quant/@BUNDLE_NAME@`。本机已为 rx-met 安装过同一公共环境时，镜像直接复用。
-镜像归档在共享盘时，可使用 `./install.sh --offline --runtime-archive /path/to/runtime.tar.gz`。
+> 或指定镜像文件 `--runtime-image /path/to/runtime.tar.gz`。
+
+默认安装目录为 `~/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
 
 ## 步骤 2：准备输入和配置
 
@@ -41,8 +43,7 @@ imatrix。PPL 评测使用普通文本文件。
 | `llm_quant_smoothquant.json` | SmoothQuant |
 | `llm_quant_spinquant.json` | SpinQuant R1 + GPTQ |
 
-在发布包目录中执行以下命令，在个人目录创建 workspace，再把整个 `examples/`
-复制过去。
+在发布包目录中执行以下命令，在个人目录创建 workspace，并复制示例：
 
 ```bash
 mkdir -p ~/rx-lm-quant-user
@@ -56,26 +57,26 @@ cp -a examples ~/rx-lm-quant-user/
 
 ## 步骤 3：进入容器并运行
 
-将模型、数据目录替换为实际绝对路径，并选择分配的 GPU：
+在宿主机执行以下命令。按实际情况调整 GPU 和宿主机路径。
+将 `/path/to/models` 和 `/path/to/datasets` 替换为模型、数据目录的绝对路径。
 
 ```bash
-docker run --rm -it --gpus device=0 --shm-size=2g \
+docker run --rm -it --shm-size=2g \
   --user "$(id -u):$(id -g)" \
   -e HOME=/tmp \
   -e USER="$(id -un)" -e LOGNAME="$(id -un)" \
+  -w /workspace \
+  --gpus device=0 \
   --env-file "$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@/docker.env" \
   -v "$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@:/opt/rx-lm-quant:ro" \
-  -v /path/to/models:/models:ro \
-  -v /path/to/datasets:/datasets:ro \
+  -v "/path/to/models:/models:ro" \
+  -v "/path/to/datasets:/datasets:ro" \
   -v "$HOME/rx-lm-quant-user:/workspace" \
-  -w /workspace \
   @RUNTIME_IMAGE_ID@ bash
 ```
 
-共享数据目录需要额外组权限时，为命令添加 `--group-add <数据目录的组ID>`。
-安装器生成的 `docker.env` 会自动配置命令和 Python 路径，进入容器后无需手动执行 `export`。
-使用自定义安装位置时，将 `--env-file` 和应用挂载来源都改为安装器输出的目录。
-进入容器后执行量化：
+命令使用默认安装位置；如果安装时指定过其他目录，将应用挂载来源改为安装器输出的路径。
+进入后目录为 `/workspace`，执行量化：
 
 ```bash
 rx-lm-quant /workspace/examples/config/llm_quant.json
@@ -86,4 +87,4 @@ rx-lm-quant /workspace/examples/config/llm_quant.json
 结果和每次执行日志保存在工作目录，退出容器后仍保留。
 
 再次进入容器使用同一条 Docker 命令。重复运行会复用匹配的量化缓存；使用 `--force` 可以重建。
-升级或回滚时，安装并挂载对应版本目录，使用该包 README 指定的 runtime 镜像。
+升级或回滚时，安装并挂载对应版本目录，并使用新版本 README 中的启动命令。
