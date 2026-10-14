@@ -57,11 +57,13 @@ cp -a examples ~/rx-lm-quant-user/
 
 ## 步骤 3：进入容器并运行
 
-在宿主机执行以下命令。按实际情况调整 GPU 和宿主机路径。
+以下命令已按本包 `@VARIANT@` 生成，应用目录与 runtime 镜像配套使用。
+安装器自动校验并准备镜像标签 `@RUNTIME_IMAGE_TAG@`，无需填写镜像 SHA-256。
+在宿主机执行时，按实际情况调整 GPU 和宿主机路径。
 将 `/path/to/models` 和 `/path/to/datasets` 替换为模型、数据目录的绝对路径。
 
 ```bash
-docker run --rm -it --shm-size=2g \
+docker run --rm -it --pull=never --shm-size=2g \
   --user "$(id -u):$(id -g)" \
   -e HOME=/tmp \
   -e USER="$(id -un)" -e LOGNAME="$(id -un)" \
@@ -72,7 +74,7 @@ docker run --rm -it --shm-size=2g \
   -v "/path/to/models:/models:ro" \
   -v "/path/to/datasets:/datasets:ro" \
   -v "$HOME/rx-lm-quant-user:/workspace" \
-  @RUNTIME_IMAGE_ID@ bash
+  @RUNTIME_IMAGE_TAG@ bash
 ```
 
 命令使用默认安装位置；如果安装时指定过其他目录，将应用挂载来源改为安装器输出的路径。
@@ -86,5 +88,4 @@ rx-lm-quant /workspace/examples/config/llm_quant.json
 任务成功后显示输出路径及量化结果；配置包含 eval 时还会输出基线和量化后 PPL。
 结果和每次执行日志保存在工作目录，退出容器后仍保留。
 
-再次进入容器使用同一条 Docker 命令。重复运行会复用匹配的量化缓存；使用 `--force` 可以重建。
 升级或回滚时，安装并挂载对应版本目录，并使用新版本 README 中的启动命令。
