@@ -24,7 +24,7 @@ GPU 发布由独立应用包和公共 rx-quant-env v1 runtime 组成。将对应
 在解压后的应用包目录执行 `./install.sh --offline`。已有匹配的本地镜像时直接复用。
 
 按[发布包 README](../packaging/release-bundle/README.md.in) 配置应用、模型、数据和工作目录挂载，进入容器。
-完整 Docker 命令由该 README 维护；以下 Python 命令均在容器内执行。
+完整 Docker 命令由该 README 维护；以下命令均在容器内执行。
 从源码构建见[构建与发布](Release_packaging.md)。
 
 ## 准备输入
@@ -95,7 +95,7 @@ CUDA 应用包默认以 group 64 启用 SageAttention A8W8，该行为属于产�
 先在容器内执行预检：
 
 ```bash
-python3 -m quant_pipeline --dry-run /workspace/config.json
+rx-lm-quant --dry-run /workspace/config.json
 ```
 
 预检成功满足以下条件：
@@ -107,7 +107,7 @@ python3 -m quant_pipeline --dry-run /workspace/config.json
 需要检查底层命令时，在 `--dry-run` 后增加 `--verbose`。确认计划后执行量化：
 
 ```bash
-python3 -m quant_pipeline /workspace/config.json
+rx-lm-quant /workspace/config.json
 ```
 
 每个阶段将标准输出和错误输出写入本次 execution 的 `logs/` 目录。启用评测时，
@@ -128,7 +128,7 @@ pipeline 为转换、imatrix、方法预处理和量化产物生成 `.rx-cache.j
 需要无条件重建全部阶段时，在执行命令中加入 `--force`：
 
 ```bash
-python3 -m quant_pipeline --force /workspace/config.json
+rx-lm-quant --force /workspace/config.json
 ```
 
 ## 输出说明

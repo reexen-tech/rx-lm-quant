@@ -42,12 +42,12 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
         command = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,exec,size=4g',
                    '--gpus', 'device=' + args.gpu_device, '--shm-size=2g', '--user', f'{os.getuid()}:{os.getgid()}',
                    '-e', 'HOME=/tmp', '-e', 'USER=rx-quant-validator', '-e', 'LOGNAME=rx-quant-validator', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'OMP_NUM_THREADS=8', '-e', 'MKL_NUM_THREADS=8',
-                   '-e', 'HF_HUB_OFFLINE=1', '-e', 'TRANSFORMERS_OFFLINE=1', '-e', 'PYTHONPATH=/opt/rx-lm-quant/python']
+                   '-e', 'HF_HUB_OFFLINE=1', '-e', 'TRANSFORMERS_OFFLINE=1', '--env-file', str(install / 'docker.env')]
         for group in sorted({model.stat().st_gid, calibration.stat().st_gid, evaluation.stat().st_gid}): command += ['--group-add', str(group)]
         for source, target, readonly in [(install, '/opt/rx-lm-quant', True), (model, '/model', True),
                                          (calibration, '/data/calibration.jsonl', True), (evaluation, '/data/eval.txt', True), (output, '/output', False)]:
             command += ['--mount', f'type=bind,src={source},dst={target}' + (',readonly' if readonly else '')]
-        command += ['--entrypoint', 'python3', manifest['runtime']['image_id'], '-B', '-m', 'quant_pipeline', '/output/config.json']
+        command += ['--entrypoint', 'rx-lm-quant', manifest['runtime']['image_id'], '/output/config.json']
         print(f'Running {variant} {method}: {output}', flush=True)
         with (output / 'verify.log').open('w') as log:
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)

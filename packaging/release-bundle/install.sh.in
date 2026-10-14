@@ -97,7 +97,7 @@ verify_installation() {
     local directory="$1"
     docker run --rm -i --network none --read-only --tmpfs /tmp:rw,exec,nosuid,size=1g \
         --user "$(id -u):$(id -g)" -e HOME=/tmp -e "USER=$(id -un)" -e "LOGNAME=$(id -un)" -e PYTHONDONTWRITEBYTECODE=1 \
-        -e PYTHONPATH=/opt/rx-lm-quant/python \
+        --env-file "$directory/docker.env" \
         --mount "type=bind,src=$directory,dst=/opt/rx-lm-quant,readonly" \
         --entrypoint python3 "$RUNTIME_IMAGE_ID" -B - <<'PY'
 @VERIFY_INSTALL@
@@ -119,6 +119,7 @@ else
         --entrypoint python3 "$RUNTIME_IMAGE_ID" -B - <<'PY'
 import importlib.metadata as metadata
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -145,6 +146,10 @@ with tarfile.open(native) as archive:
             if link.split('/')[0] not in ('bin', 'lib'):
                 raise RuntimeError(f'非法 native 链接: {member.name}')
     archive.extractall('/install')
+# Persist the pinned runtime's PATH, not the host or temporary installation path.
+Path('/install/docker.env').write_text(
+    'PYTHONPATH=/opt/rx-lm-quant/python\n'
+    'PATH=/opt/rx-lm-quant/python/bin:' + os.environ['PATH'] + '\n')
 shutil.copytree(bundle / 'examples', '/install/examples')
 for name in ('manifest.json', 'README.md', 'CHANGELOG.md'):
     shutil.copy2(bundle / name, Path('/install') / name)
@@ -153,13 +158,13 @@ PY
     (
         cd "$STAGING"
         find python examples bin lib -type f -print0 | sort -z | xargs -0 sha256sum > INSTALL_SHA256SUMS
-        sha256sum manifest.json README.md CHANGELOG.md >> INSTALL_SHA256SUMS
+        sha256sum docker.env manifest.json README.md CHANGELOG.md >> INSTALL_SHA256SUMS
     )
     mv -T -- "$STAGING" "$DESTINATION"
     STAGING=""
 fi
 log "安装完成: $DESTINATION"
 printf '\n按 README 选择 GPU、工作目录及数据目录。最小交互启动示例：\n\n'
-printf 'docker run --rm -it --gpus device=0 --shm-size=2g --user %q -e HOME=/tmp -e USER=%q -e LOGNAME=%q -e PYTHONPATH=/opt/rx-lm-quant/python --mount %q --mount %q -w /workspace %q bash\n' \
-    "$(id -u):$(id -g)" "$(id -un)" "$(id -un)" "type=bind,src=$DESTINATION,dst=/opt/rx-lm-quant,readonly" \
+printf 'docker run --rm -it --gpus device=0 --shm-size=2g --user %q -e HOME=/tmp -e USER=%q -e LOGNAME=%q --env-file %q --mount %q --mount %q -w /workspace %q bash\n' \
+    "$(id -u):$(id -g)" "$(id -un)" "$(id -un)" "$DESTINATION/docker.env" "type=bind,src=$DESTINATION,dst=/opt/rx-lm-quant,readonly" \
     'type=bind,src=/path/to/workspace,dst=/workspace' "$RUNTIME_IMAGE_ID"

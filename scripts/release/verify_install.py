@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -35,7 +36,8 @@ from quant_pipeline.cache import sage_runtime_settings
 binaries = resolve_binaries()
 assert sage_runtime_settings()['LLAMA_REEX_SAGE_A8W8'] == os.environ.get('LLAMA_REEX_SAGE_A8W8', '1')
 assert sage_runtime_settings()['LLAMA_REEX_SAGE_GROUP'] == os.environ.get('LLAMA_REEX_SAGE_GROUP', '64')
-subprocess.run([sys.executable, '-m', 'quant_pipeline', '--help'], check=True, stdout=subprocess.DEVNULL)
+assert shutil.which('rx-lm-quant') == str(root / 'python/bin/rx-lm-quant')
+subprocess.run(['rx-lm-quant', '--help'], check=True, stdout=subprocess.DEVNULL)
 for name in ('convert_hf_to_gguf.py', 'export_awq_hf.py', 'export_gptq_hf.py', 'export_smoothquant_hf.py', 'export_spinquant_hf.py', 'validate_gptq_gguf.py'):
     subprocess.run([sys.executable, str(root / 'bin' / name), '--help'], check=True, stdout=subprocess.DEVNULL)
 env = {**os.environ, 'LD_LIBRARY_PATH': binaries['ld_library_path'] + ':' + os.environ.get('LD_LIBRARY_PATH', '')}

@@ -20,7 +20,7 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
     manifest = json.loads((installation / 'manifest.json').read_text())
     command = ['docker', 'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,exec,size=2g',
                '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp', '-e', 'USER=rx-quant-validator', '-e', 'LOGNAME=rx-quant-validator', '-e', 'PYTHONDONTWRITEBYTECODE=1',
-               '-e', 'PYTHONPATH=/opt/rx-lm-quant/python', '--mount', f'type=bind,src={installation},dst=/opt/rx-lm-quant,readonly']
+               '--env-file', str(installation / 'docker.env'), '--mount', f'type=bind,src={installation},dst=/opt/rx-lm-quant,readonly']
     if args.gpu: command += ['--gpus', 'device=' + args.gpu_device]
     command += ['--entrypoint', 'python3', manifest['runtime']['image_id'], '-B', '-']
     code = (ROOT / 'scripts/release/verify_install.py').read_text()

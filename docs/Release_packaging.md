@@ -29,7 +29,8 @@
 应用包包含 install.sh、README、当前版本 CHANGELOG、manifest、SHA256SUMS、wheels、examples 和 native。
 用户运行 install.sh 后按 README 使用原生 Docker 命令，不提供 run.sh。
 
-LM 的安装布局包含 python/、bin/、lib/ 和 examples/。定制 GGUF 模块随 native 包交付，
+LM 的安装布局包含 python/、bin/、lib/、examples/ 和安装时生成的 docker.env。
+Docker 启动时用 `--env-file` 读取该文件，自动配置 PATH 和 PYTHONPATH，容器内直接使用 `rx-lm-quant`。定制 GGUF 模块随 native 包交付，
 SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、native 和公共 runtime 身份。
 
 ## 首次离线交付

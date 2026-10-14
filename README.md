@@ -36,7 +36,7 @@ GPU 发布采用独立应用包和公共 `rx-quant-env-runtime:v1-<CUDA>` 镜像
 按发布包 README 进入容器后执行预检：
 
 ```bash
-python3 -m quant_pipeline --dry-run /workspace/config.json
+rx-lm-quant --dry-run /workspace/config.json
 ```
 
 预检成功时，命令退出码为 `0`，并输出模型、方法、格式、目标 GGUF 和执行阶段。
