@@ -234,6 +234,7 @@ SpinQuant 会在配置校验阶段拒绝它。`output_tensor_type` 和
 命令。配置仅在每次 CLI 启动时加载一次；修改 JSON 后需要重新运行命令。
 
 运行时会把完整解析结果写入本次 execution 的 `reports/resolved_config.json` 供审计。
+execution ID 使用 UTC 微秒时间戳；重名时自动追加 `-1`、`-2` 等序号，已有运行记录不会覆盖。
 该文件包含实现字段，不作为后续任务的输入。后续任务继续读取原始用户 JSON。
 
 转换、校准和量化产物旁会写入 `.rx-cache.json`。模型、量化设置、校准文件、产品

@@ -154,9 +154,9 @@ rx-lm-quant --force /workspace/config.json
 | `executions/<execution-id>/reports/experiment_report.md` | 单次执行的配置摘要、阶段和 PPL 对比 |
 | `<artifact>.rx-cache.json` | 与对应可复用产物相邻的缓存签名 |
 
-每次 CLI 调用都会创建新的 UTC execution ID，因此日志和报告不会覆盖。后续任务
-继续读取原始用户配置；resolved config 只用于审计。旧目录结构中的产物不会自动
-迁移。
+每次 CLI 调用都使用 UTC 微秒时间戳作为 execution ID，例如 `20261014T073308456105Z`。
+若该名称已被占用，则依次追加 `-1`、`-2` 等序号；通常不带后缀。每次运行的日志和报告独立保存。
+后续任务继续读取原始用户配置；resolved config 只用于审计。旧目录结构中的产物不会自动迁移。
 
 启用 `eval` 后，两次评测使用相同的数据集、上下文长度和数据块数。终端显示基线
 PPL、量化后 PPL、绝对变化和相对变化；正数表示量化后的 PPL 上升。
