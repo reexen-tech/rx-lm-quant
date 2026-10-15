@@ -196,7 +196,7 @@ def fixed_point_mask(
     *,
     scale_dtype: ScaleDType = DEFAULT_SCALE_DTYPE,
 ) -> torch.Tensor:
-    """Return one boolean per block indicating fake-FP16 RTN byte stability."""
+    """Return one boolean per block indicating fake-FP16 basic-quantization byte stability."""
 
     dequant = dequantize_q4_1_64(
         codes, scales, scale_dtype=scale_dtype

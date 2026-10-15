@@ -430,7 +430,7 @@ def test_compare_uses_sidecar_padding_metadata(
     assert captured == [padded_dim == 4352]
 
 
-def test_compare_rtn_blocks_does_not_pad_visual_linears(
+def test_compare_basic_quantization_blocks_does_not_pad_visual_linears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: list[bool] = []
@@ -452,8 +452,8 @@ def test_compare_rtn_blocks_does_not_pad_visual_linears(
         captured.append(method.config.pad)
         return {}
 
-    monkeypatch.setattr(vision_cli, "compare_rtn_q8_blocks", fake_compare)
-    vision_cli._compare_rtn_blocks(
+    monkeypatch.setattr(vision_cli, "compare_basic_quantization_q8_blocks", fake_compare)
+    vision_cli._compare_basic_quantization_blocks(
         SimpleNamespace(
             model=Path("model"),
             manifest=Path("manifest"),
@@ -712,10 +712,10 @@ def test_feature_calibration_runner_quantizes_q8_0_64_weights() -> None:
     comparison = compare_weight_sets(
         model, method, batches, result.weights, latency_repeats=1
     )
-    assert set(comparison) == {"fp", "rtn_q8_0_64", "ptq_q8_0_64"}
+    assert set(comparison) == {"fp", "basic_quantization_q8_0_64", "ptq_q8_0_64"}
 
 
-def test_compare_weight_sets_crops_padded_linear_for_rtn_and_sidecar() -> None:
+def test_compare_weight_sets_crops_padded_linear_for_basic_quantization_and_sidecar() -> None:
     torch.manual_seed(23)
     model = _TinyPaddedFfnDownVision().eval()
     method = PTQ4ViTWeightMethod(
@@ -745,7 +745,7 @@ def test_compare_weight_sets_crops_padded_linear_for_rtn_and_sidecar() -> None:
         latency_repeats=1,
     )
 
-    assert set(comparison) == {"fp", "rtn_q8_0_64", "ptq_q8_0_64"}
+    assert set(comparison) == {"fp", "basic_quantization_q8_0_64", "ptq_q8_0_64"}
     assert tuple(module.weight.shape) == (3, 4304)
 
 
@@ -1105,7 +1105,7 @@ def test_adapter_rejects_pre_plan_sidecar(tmp_path: Path) -> None:
         VisionQuantGGUFAdapter.load(manifest, source, expected_outtype="q8_0_64")
 
 
-def test_qwen_rtn_policy_uses_roles_and_requested_fallback_dtype() -> None:
+def test_qwen_basic_quantization_policy_uses_roles_and_requested_fallback_dtype() -> None:
     model = Qwen3VLVisionModel.__new__(Qwen3VLVisionModel)
     model.vision_quant_active = True
     model.vision_quant_calibrated = False
@@ -1114,7 +1114,7 @@ def test_qwen_rtn_policy_uses_roles_and_requested_fallback_dtype() -> None:
         scale_dtype="fp16",
         fallback_dtype="f32",
         pad=True,
-        weight_quantization="rtn",
+        weight_quantization="basic-quantization",
     )
     model.vision_quant_mixed = True
 
@@ -1146,7 +1146,7 @@ def test_youtuvl_adapter_reuses_plan_padding_for_arbitrary_linear_names() -> Non
         scale_dtype="fp16",
         fallback_dtype="f16",
         pad=True,
-        weight_quantization="rtn",
+        weight_quantization="basic-quantization",
     )
     model.vision_quant_mixed = True
     model.vision_quant_calibrated = False

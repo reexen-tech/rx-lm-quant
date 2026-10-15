@@ -4,7 +4,8 @@
 set -u
 NEED_MIB=${NEED_MIB:-20000}
 LOG=/tmp/moe_full2.log
-cd /mnt/data8t/zcx/rx-lm-quant/llama.cpp
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/../../.." || exit 1
 
 echo "=== WAIT start $(date), need ${NEED_MIB} MiB free ===" >> "$LOG"
 while true; do

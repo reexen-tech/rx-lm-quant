@@ -83,7 +83,7 @@ def test_bf16_subnormal_scale_does_not_overflow_gptq_grid() -> None:
     assert torch.equal(codes, torch.tensor([127, -127], dtype=torch.int8))
 
 
-def test_bf16_subnormal_scale_does_not_overflow_rtn_grid() -> None:
+def test_bf16_subnormal_scale_does_not_overflow_basic_quantization_grid() -> None:
     tiny_weight = torch.tensor(1.1754943508222875e-37, dtype=torch.bfloat16)
     values = torch.stack((tiny_weight, -tiny_weight)).repeat(32).reshape(1, 64)
 

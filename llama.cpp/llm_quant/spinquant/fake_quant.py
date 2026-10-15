@@ -2,7 +2,7 @@
 
 Without quantization noise, CE is invariant to orthogonal R1, so gradients
 w.r.t. R1 vanish. SpinQuant therefore optimizes under fake W-quant (and
-optionally A/KV quant). Here we keep a minimal symmetric group-wise RTN with
+optionally A/KV quant). Here we keep a minimal symmetric group-wise basic-quantization with
 STE, matching the W4 + high-bit activation setting used for Qwen3.5.
 """
 
@@ -60,6 +60,6 @@ def fake_quantize_weight(
     groupsize: int = 64,
     sym: bool = True,
 ) -> torch.Tensor:
-    """Apply STE group-wise RTN fake-quant on the last dimension."""
+    """Apply STE group-wise basic-quantization fake-quant on the last dimension."""
 
     return _STEGroupQuant.apply(weight, int(bits), int(groupsize), bool(sym))

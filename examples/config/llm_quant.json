@@ -1,5 +1,8 @@
 {
   "model": "/models/Qwen/Qwen3.5-9B",
-  "quant": "Q8_0_64",
+  "quant": {
+    "method": "basic-quantization",
+    "format": "Q8_0_64"
+  },
   "eval": "/datasets/test.txt"
 }

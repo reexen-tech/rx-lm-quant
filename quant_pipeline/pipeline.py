@@ -252,7 +252,7 @@ class LLMQuantPipeline:
         self._started_at = datetime.datetime.now().isoformat(timespec="seconds")
         t0 = time.time()
 
-        if self.method_plan.finalizer == "rtn":
+        if self.method_plan.finalizer == "basic-quantization":
             self._run_method_preprocess()
             self._activate_prepared_hf()
             self._run_hf_convert()
@@ -527,6 +527,7 @@ class LLMQuantPipeline:
 
         log_file = self._active_execution().logs / f"{name}.log"
         env = os.environ.copy()
+        env.update({key: value for key, value in sage_runtime_settings().items() if value is not None})
         ld = self.config["binaries"].get("ld_library_path")
         if ld:
             prev = env.get("LD_LIBRARY_PATH", "")
@@ -825,7 +826,7 @@ class LLMQuantPipeline:
         lines.append("\n## 配置摘要\n")
         lines.append(
             f"- 量化方法（`method`）："
-            f"**{cfg['quantization'].get('method', 'rtn')}**"
+            f"**{cfg['quantization'].get('method', 'basic-quantization')}**"
         )
         lines.append(
             f"- 量化流程（`recipe`）："

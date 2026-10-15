@@ -891,7 +891,7 @@ def main() -> None:
     if args.dc_state is None:
         raise SystemExit(
             "error: --dc-state is required.\n"
-            "F16 RTN pack (no DeepCompressor dump):\n"
+            "F16 basic-quantization pack (no DeepCompressor dump):\n"
             "  python llm_quant/qoq/scripts/qserve_pack_native_gguf.py \\\n"
             "    --f16-gguf <model-f16.gguf> --manifest-gguf <model-q4_0_64.gguf> "
             "--output <out.gguf>"

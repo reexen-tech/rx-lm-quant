@@ -234,7 +234,7 @@ def quantize_routed_experts(
             scale_dtype=block_format.scale_dtype,
         )
         if selected_tokens == 0:
-            gate_result = gate_quantizer.rtn_fallback(
+            gate_result = gate_quantizer.basic_quantization_fallback(
                 reason="zero_calibration_samples"
             )
         else:
@@ -250,8 +250,8 @@ def quantize_routed_experts(
                     lazy_block_size=lazy_block_size, damp_percent=damp_percent
                 )
             except GPTQCholeskyFailed as exc:
-                print(f"* WARNING: {exc}; falling back to RTN for this tensor")
-                gate_result = gate_quantizer.rtn_fallback(reason="cholesky_failed")
+                print(f"* WARNING: {exc}; falling back to basic-quantization for this tensor")
+                gate_result = gate_quantizer.basic_quantization_fallback(reason="cholesky_failed")
         gate_up[expert_index].copy_(gate_result.dequant.to(gate_up.dtype))
         gate_quantizer.free()
         del gate_quantizer, gate_layer
@@ -263,7 +263,7 @@ def quantize_routed_experts(
             scale_dtype=block_format.scale_dtype,
         )
         if selected_tokens == 0:
-            down_result = down_quantizer.rtn_fallback(
+            down_result = down_quantizer.basic_quantization_fallback(
                 reason="zero_calibration_samples"
             )
         else:
@@ -289,8 +289,8 @@ def quantize_routed_experts(
                     lazy_block_size=lazy_block_size, damp_percent=damp_percent
                 )
             except GPTQCholeskyFailed as exc:
-                print(f"* WARNING: {exc}; falling back to RTN for this tensor")
-                down_result = down_quantizer.rtn_fallback(reason="cholesky_failed")
+                print(f"* WARNING: {exc}; falling back to basic-quantization for this tensor")
+                down_result = down_quantizer.basic_quantization_fallback(reason="cholesky_failed")
         down[expert_index].copy_(down_result.dequant.to(down.dtype))
         down_quantizer.free()
         del down_quantizer, down_layer, original_gate_up, inputs
@@ -402,7 +402,7 @@ def quantize_kimi_modulelist_experts(
                 scale_dtype=block_format.scale_dtype,
             )
             if selected_tokens == 0:
-                result = quantizer.rtn_fallback(reason="zero_calibration_samples")
+                result = quantizer.basic_quantization_fallback(reason="zero_calibration_samples")
             else:
                 for selected, routing_weight in inputs:
                     weighted = calibrate(selected, routing_weight)
@@ -417,8 +417,8 @@ def quantize_kimi_modulelist_experts(
                         damp_percent=damp_percent,
                     )
                 except GPTQCholeskyFailed as exc:
-                    print(f"* WARNING: {exc}; falling back to RTN for this tensor")
-                    result = quantizer.rtn_fallback(reason="cholesky_failed")
+                    print(f"* WARNING: {exc}; falling back to basic-quantization for this tensor")
+                    result = quantizer.basic_quantization_fallback(reason="cholesky_failed")
             linear.weight.copy_(result.dequant.to(linear.weight.dtype))
             quantizer.free()
             fixed_point_ok = fixed_point_ok and bool(result.fixed_point.all().item())
@@ -442,7 +442,7 @@ def quantize_kimi_modulelist_experts(
             scale_dtype=block_format.scale_dtype,
         )
         if selected_tokens == 0:
-            down_result = down_quantizer.rtn_fallback(
+            down_result = down_quantizer.basic_quantization_fallback(
                 reason="zero_calibration_samples"
             )
         else:
@@ -463,8 +463,8 @@ def quantize_kimi_modulelist_experts(
                     damp_percent=damp_percent,
                 )
             except GPTQCholeskyFailed as exc:
-                print(f"* WARNING: {exc}; falling back to RTN for this tensor")
-                down_result = down_quantizer.rtn_fallback(reason="cholesky_failed")
+                print(f"* WARNING: {exc}; falling back to basic-quantization for this tensor")
+                down_result = down_quantizer.basic_quantization_fallback(reason="cholesky_failed")
         expert.w2.weight.copy_(down_result.dequant.to(expert.w2.weight.dtype))
         down_quantizer.free()
         fixed_point_ok = fixed_point_ok and bool(down_result.fixed_point.all().item())

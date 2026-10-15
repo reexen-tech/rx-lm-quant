@@ -129,7 +129,7 @@ def export_gptq_hf(
     # transformers can silently ignore dtype= (Qwen3.5 checkpoints arrive in
     # native bf16 even when fp16 is requested).  Force the adapter dtype so
     # the staging weights match what the sidecar metadata claims, keeping the
-    # RTN requant path (staging -> F16 GGUF -> llama-quantize) faithful.
+    # basic-quantization requant path (staging -> F16 GGUF -> llama-quantize) faithful.
     try:
         loaded_dtype = next(model.parameters()).dtype
     except (StopIteration, AttributeError):

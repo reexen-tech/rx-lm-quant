@@ -22,7 +22,7 @@ rx-lm-quant --force examples/config/llm_quant.json
 与单次执行记录。源码开发也可使用
 `python3 -m quant_pipeline <config.json>` 调用相同入口。
 
-量化方法支持 RTN、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 固定流程。
+量化方法支持 basic-quantization、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 固定流程。
 GPTQ/SpinQuant 的 BF16 scale、resume 和 device 等硬件/实现参数不属于用户配置。
 
 二进制查找顺序：`$RX_LM_QUANT_HOME` → `/opt/rx-lm-quant` →

@@ -7,7 +7,7 @@ CLI 在进程启动时读取一次 JSON，校验字段、组合和输入路径�
 
 用户配置只表达模型、量化、校准、评测和输出意图。二进制路径、BF16 scale、GPU
 offload、缓存、resume、imatrix 底层参数和报告开关由 pipeline 管理。完整的镜像
-加载和运行流程见[用户指南](../../docs/user-guide.md)。
+加载和运行流程见[顶层 README](../../README.md)。
 
 ## 最小配置
 
@@ -20,7 +20,7 @@ offload、缓存、resume、imatrix 底层参数和报告开关由 pipeline 管�
 
 该示例只执行直接 block-64 量化。校准和 PPL 评测通过后续可选字段启用。`quant`
 使用字符串时执行直接量化。省略 `output` 时，字符串形式写入
-`./runs/<model>/<format>/block64/`。对象形式根据 `method` 写入对应的命名量化流程
+`./runs/<model>/<format>/basic-quantization/`。对象形式根据 `method` 写入对应的命名量化流程
 目录。
 
 ## 顶层字段
@@ -54,14 +54,14 @@ JSON 中的路径由运行 CLI 的环境解释。在 Docker 中，它们必须�
 "quant": "Q4_0_64"
 ```
 
-它等价于选择 `rtn` 且不生成 imatrix。对象形式可以进一步选择方法和校准数据：
+它等价于选择 `basic-quantization` 且不生成 imatrix。对象形式可以进一步选择方法和校准数据：
 
 
 | 字段 | 类型 | 省略时 | 说明 |
 | --- | --- | --- | --- |
-| `method` | 字符串 | 使用 `rtn` | 选择 `rtn`、`gptq`、`awq`、`smoothquant` 或 `spinquant` 量化流程。 |
+| `method` | 字符串 | 使用 `basic-quantization` | 选择 `basic-quantization`、`gptq`、`awq`、`smoothquant` 或 `spinquant` 量化流程。 |
 | `format` | 字符串 | 返回错误 | 最终 GGUF 中普通可量化权重使用的默认 block-64 类型。 |
-| `calibration` | 字符串 | RTN 不生成 imatrix；其他方法返回错误 | 校准数据在当前运行环境中的路径。 |
+| `calibration` | 字符串 | basic-quantization 不生成 imatrix；其他方法返回错误 | 校准数据在当前运行环境中的路径。 |
 
 
 ```json
@@ -78,7 +78,7 @@ JSON 中的路径由运行 CLI 的环境解释。在 Docker 中，它们必须�
 
 | 方法 | 默认 recipe 目录 | 作用 | 支持格式 | 校准与执行行为 |
 | --- | --- | --- | --- | --- |
-| `rtn` | `block64` | 不做算法预处理，直接把浮点权重转换为 block-64。 | 六种硬件 block-64 格式 | `calibration` 可省略；提供普通文本时先生成 imatrix。 |
+| `basic-quantization` | `basic-quantization` | 不做算法预处理，直接把浮点权重转换为 block-64。 | 六种硬件 block-64 格式 | `calibration` 可省略；提供普通文本时先生成 imatrix。 |
 | `gptq` | `gptq` | 使用校准数据生成 GPTQ packed 权重。 | `Q4_0_64`、`Q4_1_64`、`Q8_0_64` | 要求本地 JSONL；生成 packed GGUF 后自动验证 sidecar 与 tensor。 |
 | `awq` | `awq-block64` | 搜索并应用 activation-aware scale/clip，再进行直接量化。 | `Q4_0_64`、`Q4_1_64` | 要求本地 JSONL；先生成 AWQ HuggingFace 中间模型。 |
 | `smoothquant` | `smoothquant-block64` | 根据 activation scale 平滑权重和激活范围，再进行直接量化。 | 六种硬件 block-64 格式 | 要求本地 JSONL；activation scale 可在中断后恢复。 |
@@ -90,7 +90,7 @@ JSON 中的路径由运行 CLI 的环境解释。在 Docker 中，它们必须�
 HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 Hessian 策略
 属于硬件或实现合同，不接受用户覆盖。
 
-非 RTN 方法使用的校准 JSONL 每行至少包含一个非空 `text` 字段：
+非 basic-quantization 方法使用的校准 JSONL 每行至少包含一个非空 `text` 字段：
 
 ```json
 {"text": "A representative calibration sample."}
@@ -99,14 +99,14 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 其他字段会被忽略。校准文本应覆盖真实业务中的语言、主题和长度分布；仅为快速验证
 准备的少量记录不能用于正式精度结论。
 
-`rtn` 是直接 block-64 量化的方法标识。该方法使用 imatrix 时也通过
+`basic-quantization` 是直接 block-64 量化的方法标识。该方法使用 imatrix 时也通过
 `quant.calibration` 表达，路径接受 llama-imatrix 可以读取的文本数据：
 
 ```json
 {
   "model": "/models/Qwen3.5-9B",
   "quant": {
-    "method": "rtn",
+    "method": "basic-quantization",
     "format": "Q4_0_64",
     "calibration": "/datasets/wiki.train.raw"
   }
@@ -172,12 +172,12 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 | 字段                            | 类型        | 省略时                                            | 含义、适用范围与影响                                                                                       |
 | ----------------------------- | --------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `intermediate_gguf_type`      | 字符串       | 使用 `bf16`                                         | HuggingFace 转换阶段和 PPL 基线使用的浮点 GGUF 类型。可选 `bf16`、`f16`、`f32`；精度越高通常文件越大。最终输出仍由 `quant.format` 决定。 |
-| `calibration_samples`         | 正整数       | GPTQ/AWQ/SpinQuant 使用 `128`，SmoothQuant 使用 `512` | 非 RTN 方法请求读取的校准样本数。较小值适合流程冒烟；较大值提高数据覆盖，同时增加校准时间。实际 token block 数可能因文本长度而不同。                      |
-| `calibration_sequence_length` | 正整数       | 使用 `512`                                          | 每条校准样本最多使用的 token 数。缩短可减少时间和显存，但会降低长上下文覆盖。仅适用于非 RTN 方法。                                          |
-| `imatrix_chunks`              | 正整数       | 使用 `100`                                          | RTN 使用 imatrix 时，llama-imatrix 最多处理的数据块数。增大它会增加校准覆盖和运行时间；其他方法不接受该字段。                             |
+| `calibration_samples`         | 正整数       | GPTQ/AWQ/SpinQuant 使用 `128`，SmoothQuant 使用 `512` | 非 basic-quantization 方法请求读取的校准样本数。较小值适合流程冒烟；较大值提高数据覆盖，同时增加校准时间。实际 token block 数可能因文本长度而不同。                      |
+| `calibration_sequence_length` | 正整数       | 使用 `512`                                          | 每条校准样本最多使用的 token 数。缩短可减少时间和显存，但会降低长上下文覆盖。仅适用于非 basic-quantization 方法。                                          |
+| `imatrix_chunks`              | 正整数       | 使用 `100`                                          | basic-quantization 使用 imatrix 时，llama-imatrix 最多处理的数据块数。增大它会增加校准覆盖和运行时间；其他方法不接受该字段。                             |
 | `smoothquant_alpha`           | 0 到 1 的数字 | 由模型适配器选择                                       | SmoothQuant 在权重与 activation 范围之间分配平滑强度的系数。它不是越大越好，需要通过 PPL 对比选择；其他方法不接受该字段。                      |
-| `output_tensor_type`          | 字符串       | 不覆盖                                            | 单独指定最终模型 `output.weight` 的硬件 block-64 类型。适用于 RTN、AWQ、SmoothQuant；用于让输出层采用高于或不同于默认格式的精度。          |
-| `token_embedding_type`        | 字符串       | 不覆盖                                            | 单独指定 token embedding 权重的硬件 block-64 类型。适用于 RTN、AWQ、SmoothQuant；用于保护词嵌入层精度。                       |
+| `output_tensor_type`          | 字符串       | 不覆盖                                            | 单独指定最终模型 `output.weight` 的硬件 block-64 类型。适用于 basic-quantization、AWQ、SmoothQuant；用于让输出层采用高于或不同于默认格式的精度。          |
+| `token_embedding_type`        | 字符串       | 不覆盖                                            | 单独指定 token embedding 权重的硬件 block-64 类型。适用于 basic-quantization、AWQ、SmoothQuant；用于保护词嵌入层精度。                       |
 
 
 `intermediate_gguf_type` 的别名包括 `bfloat16`、`fp16`、`float16`、`fp32` 和
@@ -208,7 +208,7 @@ HuggingFace 模型目录。算法的 BF16 scale、device、resume、dtype 和 He
 `pattern` 使用正则搜索，不要求匹配完整 tensor 名称。更具体的规则应放在数组前面。
 tensor 形状与目标类型不兼容时，底层量化器会输出警告并回退到兼容类型。
 
-该字段适用于以 RTN 完成最终量化的方法，即 RTN、AWQ 和 SmoothQuant；GPTQ 和
+该字段适用于以 basic-quantization 完成最终量化的方法，即 basic-quantization、AWQ 和 SmoothQuant；GPTQ 和
 SpinQuant 会在配置校验阶段拒绝它。`output_tensor_type` 和
 `token_embedding_type` 更适合覆盖对应的标准 tensor，`mixed_precision` 用于其他
 需要按名称精细控制的权重。修改任一规则都会使最终量化缓存失效。
@@ -234,6 +234,7 @@ SpinQuant 会在配置校验阶段拒绝它。`output_tensor_type` 和
 命令。配置仅在每次 CLI 启动时加载一次；修改 JSON 后需要重新运行命令。
 
 运行时会把完整解析结果写入本次 execution 的 `reports/resolved_config.json` 供审计。
+execution ID 使用 UTC 微秒时间戳；重名时自动追加 `-1`、`-2` 等序号，已有运行记录不会覆盖。
 该文件包含实现字段，不作为后续任务的输入。后续任务继续读取原始用户 JSON。
 
 转换、校准和量化产物旁会写入 `.rx-cache.json`。模型、量化设置、校准文件、产品
@@ -250,7 +251,7 @@ SpinQuant 会在配置校验阶段拒绝它。`output_tensor_type` 和
 - 顶层、`quant`、`eval` 或 `advanced` 出现未知字段；
 - 缺少 `model`、`quant` 或对象形式的 `quant.format`；
 - 模型或数据路径不存在，HuggingFace 目录缺少 `config.json`；
-- 非 RTN 方法缺少本地 `.jsonl` 校准文件；
+- 非 basic-quantization 方法缺少本地 `.jsonl` 校准文件；
 - 方法与格式、高级字段或 mixed precision 组合不兼容；
 - `advanced` 中要求正整数或限定范围的数值字段不合法。
 
@@ -265,12 +266,12 @@ runtime 镜像中的原始副本位于 `/opt/rx-lm-quant/examples/config/`。
 
 | 文件 | 用途 |
 | --- | --- |
-| [`llm_quant.json`](llm_quant.json) | RTN |
+| [`llm_quant.json`](llm_quant.json) | basic-quantization |
 | [`llm_quant_gptq.json`](llm_quant_gptq.json) | GPTQ |
 | [`llm_quant_awq.json`](llm_quant_awq.json) | AWQ 冒烟配置 |
 | [`llm_quant_smoothquant.json`](llm_quant_smoothquant.json) | SmoothQuant |
 | [`llm_quant_spinquant.json`](llm_quant_spinquant.json) | SpinQuant R1 + GPTQ |
 
 
-完整运行步骤、输出位置和成功判定见[用户指南](../../docs/user-guide.md)。示例目录的
+完整运行步骤、输出位置和成功判定见[顶层 README](../../README.md)。示例目录的
 职责和入口见[示例说明](../README.md)。

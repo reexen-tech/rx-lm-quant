@@ -17,7 +17,7 @@
 
 - GPTQ 的真实量化结果是 sidecar/GGUF 中的 packed 权重；导出的 HF 权重只是 dequantized staging，不能当作标准 GPTQ HF 模型发布。
 - AWQ 和 SmoothQuant 当前都不输出最终 INT4 packed HF 权重。它们输出的是后续 `llama-quantize` 的浮点输入模型。
-- GPTQ GGUF 已经是目标 Q64 格式，**不能再次执行 `llama-quantize`**，否则会发生二次 RTN 量化。
+- GPTQ GGUF 已经是目标 Q64 格式，**不能再次执行 `llama-quantize`**，否则会发生二次 basic-quantization 量化。
 
 F16 baseline provenance：benchmark 的 F16 基线直接由原始 HF checkpoint 转换得到，不能由 AWQ/SmoothQuant 的 HF staging 再转换。AWQ/SmoothQuant staging 只属于各自实验链路；GPTQ HF 也只是 sidecar 桥接用的反量化 staging。完整命令和 Qwen3.5-9B 的实际产物路径见 [`docs/llm_quant实现与使用说明.md`](docs/llm_quant实现与使用说明.md#21-f16-baseline-的来源)。
 

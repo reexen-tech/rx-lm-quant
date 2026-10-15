@@ -234,7 +234,7 @@ class ModelBase:
                 scale_dtype=vision_scale_dtype or "fp16",
                 fallback_dtype=vision_fallback_dtype or "bf16",
                 pad=vision_quant_pad,
-                weight_quantization="rtn",
+                weight_quantization="basic-quantization",
             )
         else:
             if explicit_policy:
@@ -1538,7 +1538,7 @@ class ModelBase:
                     ):
                         data = gguf.quants.quantize_q8_0_64_bf16(data)
                     # === REEX END ===
-                    # === REEX_VISION_QUANT BEGIN: use BF16 scales for strict RTN Q8_0_64 ===
+                    # === REEX_VISION_QUANT BEGIN: use BF16 scales for strict basic-quantization Q8_0_64 ===
                     elif (
                         self.vision_quant_active
                         and self.vision_quant_policy is not None

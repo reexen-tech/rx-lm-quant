@@ -1,0 +1,60 @@
+# rx-lm-quant @VERSION@（CPU）
+
+源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
+
+本应用包提供 CPU 量化和 GGUF 工具，配套环境为 `rx-lm-quant-env` 的 `@ENV_VERSION@`。
+版本变化、已知限制和升级说明见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 步骤 1：安装
+
+宿主机需要 Linux x86_64、Docker、Bash、gzip、flock 等常用工具，无需安装 Python、CUDA 或 NVIDIA 驱动。
+首次离线使用，将对应 runtime 镜像归档放入应用包同级的 `images/` 目录，在应用包目录执行：
+
+```bash
+./install.sh
+```
+
+也可使用 `--runtime-image /path/to/runtime.tar.gz` 指定镜像文件。
+安装器按精确镜像 ID 校验环境，同一镜像重新导出的归档可以复用。
+默认安装目录为 `~/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
+
+## 步骤 2：准备模型和工作目录
+
+准备浮点 GGUF 或 Hugging Face 模型目录，创建可写工作目录并复制示例：
+
+```bash
+mkdir -p ~/rx-lm-quant-user
+cp -a examples ~/rx-lm-quant-user/
+```
+
+修改 `~/rx-lm-quant-user/examples/config/llm_quant.json` 中的模型路径和输出设置。
+CPU 初次验证建议使用较小的浮点 GGUF，采用 `basic-quantization`；校准和 PPL 评测按需配置。
+示例配置说明见 [examples/config/README.md](examples/config/README.md)。
+
+## 步骤 3：进入容器运行
+
+按实际情况修改最后几行的宿主机模型、数据和工作目录路径：
+
+```bash
+docker run --rm -it --pull=never --shm-size=2g \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e USER="$(id -un)" -e LOGNAME="$(id -un)" \
+  -w /workspace \
+  --env-file "$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@/docker.env" \
+  -v "$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@:/opt/rx-lm-quant:ro" \
+  -v "/path/to/models:/models:ro" \
+  -v "/path/to/datasets:/datasets:ro" \
+  -v "$HOME/rx-lm-quant-user:/workspace" \
+  @RUNTIME_IMAGE_TAG@ bash
+```
+
+进入后目录为 `/workspace`，执行：
+
+```bash
+rx-lm-quant /workspace/examples/config/llm_quant.json
+```
+
+输入路径使用 `/models` 和 `/datasets` 下的容器路径，输出写入 `/workspace`。
+CPU 包不包含 CUDA 后端，也不启用 SageAttention CUDA 配置。耗时取决于模型大小和 CPU 能力。
+更新或回滚时，挂载对应版本的应用安装目录，并使用该包 README 指定的 runtime 镜像。

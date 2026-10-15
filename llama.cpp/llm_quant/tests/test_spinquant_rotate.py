@@ -410,3 +410,62 @@ def test_run_spinquant_with_r4_smoke():
     d = result.to_dict()
     assert d["apply_r4"] is True
     assert "online Hadamard" in d["note"]
+
+
+def test_tied_embeddings_preserve_logits_through_norm_fusion_and_r1():
+    torch.manual_seed(7)
+    model = TinyQwen35()
+    adapter = _adapter(model)
+    text = adapter.text_model
+    model.lm_head.weight = text.embed_tokens.weight
+    model.config.tie_word_embeddings = True
+    adapter.text_config.tie_word_embeddings = True
+    with torch.no_grad():
+        text.norm.weight.copy_(torch.linspace(-0.2, 0.3, text.norm.weight.numel()))
+    tokens = torch.tensor([[0, 1, 3]])
+    embedding_before = text.embed_tokens.weight.detach().clone()
+    with torch.no_grad():
+        expected = model.lm_head(text.norm(text.embed_tokens(tokens))).clone()
+    fuse_residual_norms(adapter)
+    assert model.lm_head.weight.data_ptr() != text.embed_tokens.weight.data_ptr()
+    assert model.config.tie_word_embeddings is False
+    assert adapter.text_config.tie_word_embeddings is False
+    torch.testing.assert_close(text.embed_tokens.weight, embedding_before)
+    with torch.no_grad():
+        fused = model.lm_head(text.norm(text.embed_tokens(tokens)))
+    torch.testing.assert_close(fused, expected, rtol=1e-5, atol=1e-5)
+    absorb_r1(adapter, random_hadamard_matrix(32, seed=2))
+    with torch.no_grad():
+        rotated = model.lm_head(text.norm(text.embed_tokens(tokens)))
+    torch.testing.assert_close(rotated, expected, rtol=1e-5, atol=1e-5)
+
+
+def test_untied_head_keeps_its_parameter_identity():
+    model = TinyQwen35()
+    adapter = _adapter(model)
+    parameter = model.lm_head.weight
+    fuse_residual_norms(adapter)
+    assert model.lm_head.weight is parameter
+
+
+def test_tied_transformers_model_stays_untied_after_save_reload(tmp_path):
+    from transformers import Qwen3_5TextConfig, Qwen3_5ForCausalLM
+    from llm_quant.gptq.adapters import get_model_adapter
+    config = Qwen3_5TextConfig(vocab_size=64, hidden_size=32, intermediate_size=64,
+                             num_hidden_layers=0, num_attention_heads=4,
+                             num_key_value_heads=2, head_dim=8, tie_word_embeddings=True)
+    model = Qwen3_5ForCausalLM(config).eval()
+    ids = torch.tensor([[1, 2, 3]])
+    with torch.no_grad():
+        model.model.norm.weight.copy_(torch.linspace(-0.2, 0.3, 32))
+        expected = model(ids, use_cache=False).logits.clone()
+    adapter = get_model_adapter(model)
+    fuse_residual_norms(adapter)
+    absorb_r1(adapter, random_hadamard_matrix(32, seed=0))
+    model.save_pretrained(tmp_path)
+    restored = Qwen3_5ForCausalLM.from_pretrained(tmp_path).eval()
+    assert restored.config.tie_word_embeddings is False
+    assert restored.lm_head.weight.data_ptr() != restored.get_input_embeddings().weight.data_ptr()
+    with torch.no_grad():
+        actual = restored(ids, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)

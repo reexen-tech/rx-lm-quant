@@ -264,7 +264,7 @@ def test_vision_gptq_quantizes_targets_and_restores_model() -> None:
         latency_repeats=1,
         calibrated_label="gptq",
     )
-    assert set(comparison) == {"fp", "rtn_q8_0_64", "gptq_q8_0_64"}
+    assert set(comparison) == {"fp", "basic_quantization_q8_0_64", "gptq_q8_0_64"}
     for name, parameter in model.named_parameters():
         assert torch.equal(parameter, originals[name])
 

@@ -397,9 +397,9 @@ def run_gptq(
                     )
                 except GPTQCholeskyFailed as exc:
                     print(
-                        f"* WARNING: {exc}; falling back to RTN for this tensor"
+                        f"* WARNING: {exc}; falling back to basic-quantization for this tensor"
                     )
-                    result = quantizer.rtn_fallback(reason="cholesky_failed")
+                    result = quantizer.basic_quantization_fallback(reason="cholesky_failed")
                 full_name = (
                     f"{adapter.tensor_prefix}.{layer_index}.{name}.weight"
                 )

@@ -8,7 +8,7 @@
 #
 # 磁盘开销: 基准文件 ≈ 74 MB/chunk（n_vocab=152064, n_ctx=512），跑之前先确认空间。
 #
-# 用法（仓库根目录，容器内或宿主机）:
+# 用法（llama.cpp/ 目录，容器内或宿主机；默认输入和输出路径相对于此目录）:
 #   ./llm_quant/smoothquant/scripts/run_smoothquant_kld.sh \
 #     <out_dir> [chunks] [--quant-type Q4_K_64] [--reuse-base]
 set -euo pipefail
@@ -75,8 +75,8 @@ fi
 QUANT_TAG="${QUANT_TYPE,,}"
 
 BIN="${REEX_SQ_BIN:-./build_cuda_q64/bin}"
-F="${REEX_SQ_PPL_DATASET:-/home/zcx/sq_exp/data/wiki.test.raw}"
-RUNS="${REEX_SQ_RUNS:-/mnt/data8t/zcx/sq_exp/runs}"
+F="${REEX_SQ_PPL_DATASET:-./datasets/wiki.test.raw}"
+RUNS="${REEX_SQ_RUNS:-./output/smoothquant}"
 NGL="${REEX_SQ_NGL:-99}"
 CTX="${REEX_SQ_CTX:-512}"
 

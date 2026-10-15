@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -328,7 +329,7 @@ def validate_layer(layer_dir, n_expert, require_reorder=False, expected_tokens=N
 
 def main():
     ap = argparse.ArgumentParser(description="MoE dump strict validation")
-    ap.add_argument("--root", default="/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output")
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parents[3] / "output"))
     ap.add_argument("--n-expert", type=int, default=None)
     ap.add_argument("--require-reorder", action="store_true",
                     help="fail when the six-field expert-reorder product is missing")

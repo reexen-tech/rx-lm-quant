@@ -511,7 +511,7 @@ Decode `kδᵀ` 的 δ = INT16，无运行时位宽环境变量。
 - 文本路径由编译期开关 `REEX_SAGE_A8W8` 控制，默认 OFF；打开后仍可用 `LLAMA_REEX_SAGE_A8W8=0` 或 `LLAMA_REEX_SAGE_GROUP` 在运行时关/改组。该路径包括 fused decode/prefill、非 FA mul_mat 和可选 Q8 KV cache。
 - 视觉路径由独立编译期开关 `REEX_SAGE_VISION` 控制，默认 OFF；运行时必须显式设置 `LLAMA_REEX_SAGE_VISION=1`。它只接 Qwen3VL 视觉塔标记的 `FLASH_ATTN_EXT` 节点，不要求编译或启用文本 `REEX_SAGE_A8W8`。
 
-当前视觉门禁是 `Q=F32`、`K/V=F16 or BF16`（两者必须同 dtype）、`D=72`、MHA、batch=1、无 mask/sinks，patch 序列范围 `64 <= P <= 16384`；不满足条件时自动回退官方 FlashAttention。视觉 kernel 在内部把 Q/K/V 动态量化到 INT8，保持输出 F32。strict RTN W8A8 + BF16 视觉合同直接使用 graph-side BF16 K/V，不经过 F16 cast。
+当前视觉门禁是 `Q=F32`、`K/V=F16 or BF16`（两者必须同 dtype）、`D=72`、MHA、batch=1、无 mask/sinks，patch 序列范围 `64 <= P <= 16384`；不满足条件时自动回退官方 FlashAttention。视觉 kernel 在内部把 Q/K/V 动态量化到 INT8，保持输出 F32。strict basic-quantization W8A8 + BF16 视觉合同直接使用 graph-side BF16 K/V，不经过 F16 cast。
 
 **自有文件。**
 
@@ -611,7 +611,7 @@ W8W4A8 plan sidecar，不是 GPTQ Q4 sidecar。
   - 接收并加载 `VisionQuantGGUFAdapter`，校验模型来源和目标 outtype
   - 在官方 tensor 映射与量化前覆盖校准后的 HF 视觉权重
   - 增加 `MOSTLY_Q8_0_64` 分支，按 source plan 直接写 Q8/Q4 packed bytes，要求 sidecar/source plan 被完整消费，并为最终 GGUF tensor 重新生成 resolved plan
-- `conversion/qwen3vl.py` 的 `REEX_VISION_QUANT` 接缝：识别本架构的 attention/MLP/projector/deepstack Linear 和 semantic role；RTN 对任意未对齐目标 Linear 按 policy fallback 或补零
+- `conversion/qwen3vl.py` 的 `REEX_VISION_QUANT` 接缝：识别本架构的 attention/MLP/projector/deepstack Linear 和 semantic role；basic-quantization 对任意未对齐目标 Linear 按 policy fallback 或补零
 - `conversion/youtuvl.py`：第二个 vision plan adapter，复用共享 selected-Linear mode/fallback/padding helper，证明 converter 不依赖 Qwen name allowlist
 - `convert_hf_to_gguf.py` 的 `REEX_VISION_QUANT` 接缝：
 

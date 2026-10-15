@@ -9,7 +9,7 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 ## 定位与范围
 
-优先使用用户给定的仓库、run-dir、bundle 和验证配置；否则从工作目录定位含 `llama.cpp/docs/reex/official-merge-log/official-baseline.json` 的内部仓库，以及用户已指定或相邻的 `llama.cpp-official`。此用户常用内部仓为 `/home/zcx/CLionProjects/rx-lm-quant`，官方为 `/home/zcx/CLionProjects/llama.cpp-official`；这只是定位回退，不覆盖用户路径。skill 安装目录不是项目根，产品仓库也不必包含同步工具。
+优先使用用户给定的仓库、run-dir、bundle 和验证配置；否则从工作目录定位含 `llama.cpp/docs/reex/official-merge-log/official-baseline.json` 的内部仓库，以及用户已指定或相邻的 `llama.cpp-official`。例如从共同父目录访问 `./rx-lm-quant` 和 `./llama.cpp-official`；这只是相邻目录布局示例，不覆盖用户路径。skill 安装目录不是项目根，产品仓库也不必包含同步工具。
 
 读取项目的 `AGENTS.md`（如有），以及内部 `llama.cpp/docs/reex/` 下的：
 

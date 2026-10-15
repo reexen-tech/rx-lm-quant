@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -21,11 +20,6 @@ class ExecutionLayout:
     @property
     def reports(self) -> Path:
         return self.root / "reports"
-
-    def ensure(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=False)
-        self.logs.mkdir()
-        self.reports.mkdir()
 
 
 @dataclass(frozen=True)
@@ -59,10 +53,22 @@ class OutputLayout:
         timestamp = datetime.datetime.now(datetime.timezone.utc).strftime(
             "%Y%m%dT%H%M%S%fZ"
         )
-        execution_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
-        execution = ExecutionLayout(execution_id, self.executions / execution_id)
-        execution.ensure()
-        return execution
+        self.executions.mkdir(parents=True, exist_ok=True)
+        collision_index = 0
+        while True:
+            execution_id = (
+                timestamp if collision_index == 0 else f"{timestamp}-{collision_index}"
+            )
+            execution = ExecutionLayout(execution_id, self.executions / execution_id)
+            try:
+                # mkdir reserves the name atomically, including across processes.
+                execution.root.mkdir()
+            except FileExistsError:
+                collision_index += 1
+                continue
+            execution.logs.mkdir()
+            execution.reports.mkdir()
+            return execution
 
     def ensure(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)

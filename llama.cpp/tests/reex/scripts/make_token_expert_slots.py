@@ -20,11 +20,12 @@ computed output batch (0-based). Derived purely from the captured artifacts
 import json
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 
 ROOT = sys.argv[1] if len(sys.argv) > 1 else \
-    "/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output/case_00"
+    str(Path(__file__).resolve().parents[3] / "output/case_00")
 
 
 def main():

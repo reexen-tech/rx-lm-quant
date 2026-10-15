@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# === REEX_QOQ BEGIN: F16 RTN packer ===
+# === REEX_QOQ BEGIN: F16 basic-quantization packer ===
 """Pack an F16 GGUF into native QServe progressive W4 group-64 blocks.
 
 The tensors to quantize are taken from a Q4_0_64 manifest GGUF.  This makes
@@ -153,7 +153,7 @@ def copy_metadata(
         "qserve.level0_limit": 119,
         "qserve.layout": "block-qserve-g64-dup-s0",
         "qserve.zero_mode": "scaled-i8-neg",
-        "qserve.source": "f16-progressive-rtn",
+        "qserve.source": "f16-progressive-basic-quantization",
     }
     metadata.update(extra)
     for key, value in metadata.items():

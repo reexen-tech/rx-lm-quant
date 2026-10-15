@@ -1,5 +1,4 @@
 ARG BUILD_ENV_IMAGE=scratch
-ARG RUNTIME_ENV_IMAGE=scratch
 
 FROM ${BUILD_ENV_IMAGE} AS project-builder
 
@@ -7,6 +6,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG RX_LM_QUANT_VERSION
 ARG ENV_VERSION
+ARG JOBS=8
+ENV JOBS=${JOBS}
 
 WORKDIR /opt/rx-lm-quant-src
 
@@ -38,110 +39,5 @@ RUN ./scripts/build_wheel.sh \
         | xargs -0 sha256sum > SHA256SUMS
 
 
-FROM ${RUNTIME_ENV_IMAGE} AS runtime
-
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
-ARG RX_LM_QUANT_VERSION
-ARG RX_LM_QUANT_DATE_TAG
-ARG ENV_VERSION
-ARG TORCH_VERSION
-ARG PYTHON_VERSION
-ARG SOURCE_REVISION=unknown
-
-ENV RX_LM_QUANT_HOME=/opt/rx-lm-quant \
-    RX_LM_QUANT_VERSION=${RX_LM_QUANT_VERSION} \
-    PYTHONUNBUFFERED=1
-
-WORKDIR /workspace
-
-RUN grep -Fx "environment_role=runtime" /opt/rx-lm-quant-env/environment.env \
-    && grep -Fx "environment_version=${ENV_VERSION}" /opt/rx-lm-quant-env/environment.env \
-    && grep -Fx "platform_variant=cpu" /opt/rx-lm-quant-env/environment.env \
-    && [[ "${RX_LM_QUANT_DATE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$|^dev$ ]]
-
-COPY --from=project-builder /opt/project-artifacts /tmp/project-artifacts
-COPY examples /opt/rx-lm-quant/examples
-
-RUN cd /tmp/project-artifacts \
-    && sha256sum --check --strict SHA256SUMS \
-    && python3 -m pip install --no-index --no-deps wheels/*.whl \
-    && mkdir -p /opt/rx-lm-quant/metadata \
-    && tar xf native/rx-lm-quant-native-*-cpu-*.tar.gz -C /opt/rx-lm-quant \
-    && cp SHA256SUMS /opt/rx-lm-quant/metadata/project-SHA256SUMS \
-    && cd / \
-    && rm -rf /tmp/project-artifacts \
-    && python3 -m pip check
-
-ENV PATH="${RX_LM_QUANT_HOME}/bin:${PATH}" \
-    LD_LIBRARY_PATH="${RX_LM_QUANT_HOME}/lib"
-
-RUN EXPECTED_VERSION="${RX_LM_QUANT_VERSION}" \
-    EXPECTED_TORCH="${TORCH_VERSION}" \
-    EXPECTED_PYTHON="${PYTHON_VERSION}" \
-    python3 - <<'PY'
-import importlib.metadata
-import os
-import subprocess
-import sys
-
-import gguf
-import quant_pipeline
-import torch
-import transformers
-import accelerate
-import datasets
-
-assert quant_pipeline.__version__ == os.environ["EXPECTED_VERSION"]
-assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPECTED_TORCH"]
-assert torch.version.cuda is None
-assert not torch.cuda.is_available()
-assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
-assert "LLAMA_REEX_SAGE_A8W8" not in os.environ
-assert "LLAMA_REEX_SAGE_GROUP" not in os.environ
-subprocess.run(["rx-lm-quant", "--help"], check=True, stdout=subprocess.DEVNULL)
-for tool in (
-    "convert_hf_to_gguf.py",
-    "export_awq_hf.py",
-    "export_gptq_hf.py",
-    "export_smoothquant_hf.py",
-    "export_spinquant_hf.py",
-    "validate_gptq_gguf.py",
-):
-    subprocess.run(
-        [f"/opt/rx-lm-quant/bin/{tool}", "--help"],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
-PY
-
-RUN printf '%s\n' \
-        "rx_lm_quant_version=${RX_LM_QUANT_VERSION}" \
-        "release_tag=${RX_LM_QUANT_DATE_TAG}" \
-        "environment_version=${ENV_VERSION}" \
-        "platform_variant=cpu" \
-        "torch_version=${TORCH_VERSION}" \
-        "python_version=${PYTHON_VERSION}" \
-        "source_revision=${SOURCE_REVISION}" \
-        > /opt/rx-lm-quant/metadata/image.env \
-    && python3 -m pip freeze --all > /opt/rx-lm-quant/metadata/pip-freeze.txt \
-    && dpkg-query --show > /opt/rx-lm-quant/metadata/dpkg-packages.txt
-
-RUN groupadd --gid 10001 rxlm \
-    && useradd --uid 10001 --gid rxlm --create-home rxlm \
-    && chown -R rxlm:rxlm /workspace
-
-LABEL org.opencontainers.image.title="rx-lm-quant" \
-      org.opencontainers.image.description="Offline CPU LLM quantization and GGUF export" \
-      org.opencontainers.image.vendor="Reexen" \
-      org.opencontainers.image.licenses="BSD-3-Clause" \
-      org.opencontainers.image.version="${RX_LM_QUANT_DATE_TAG}" \
-      org.opencontainers.image.revision="${SOURCE_REVISION}" \
-      org.opencontainers.image.variant="cpu" \
-      com.reexen.rx-lm-quant.environment.version="${ENV_VERSION}" \
-      com.reexen.rx-lm-quant.platform.variant="cpu" \
-      com.reexen.rx-lm-quant.torch.version="${TORCH_VERSION}" \
-      com.reexen.rx-lm-quant.python.version="${PYTHON_VERSION}"
-
-USER 10001:10001
-CMD ["bash"]
+FROM scratch AS artifacts
+COPY --from=project-builder /opt/project-artifacts /

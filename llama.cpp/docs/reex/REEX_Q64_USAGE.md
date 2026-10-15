@@ -93,7 +93,7 @@ cmake --build build_all --config Release -j
 
 <!-- === REEX_SMOOTHQUANT END === -->
 
-- **MoE FP4 混合**: `MXFP4_MOE` = f16.gguf → `llama-quantize MXFP4_MOE`(RTN); `NVFP4` = HF → `export_nvfp4_hf.py` → `convert_hf_to_gguf.py --outtype q8_0`(PTQ+校准)。二者均为 Expert FP4 + 其余 Q8_0。
+- **MoE FP4 混合**: `MXFP4_MOE` = f16.gguf → `llama-quantize MXFP4_MOE`(basic-quantization); `NVFP4` = HF → `export_nvfp4_hf.py` → `convert_hf_to_gguf.py --outtype q8_0`(PTQ+校准)。二者均为 Expert FP4 + 其余 Q8_0。
 
 ## 1. 量化(选类型)
 

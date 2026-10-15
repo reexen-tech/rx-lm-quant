@@ -14,7 +14,7 @@
 
 校准规模可配置：`--n_samples`（默认 128）和 `--seq_len`（默认 512）控制校准集大小；两者会写入 sidecar 的 resume 指纹，换规模后不能复用旧 shard 续跑。
 
-策略是权重量化、优先数值正确：层间必须等本层量化完再前向，因此比 RTN 慢。激活只在构造 Hessian 时升到 FP32；推理图里 leftover BF16 的计算仍走 C1（见第 8.3 节），不是激活 BF16 bus。
+策略是权重量化、优先数值正确：层间必须等本层量化完再前向，因此比 basic-quantization 慢。激活只在构造 Hessian 时升到 FP32；推理图里 leftover BF16 的计算仍走 C1（见第 8.3 节），不是激活 BF16 bus。
 
 ### 1.1 量化范围
 
@@ -39,7 +39,7 @@ H ≈ X Xᵀ
 
 量化某一列产生的误差会通过 Hessian 的逆矩阵传播到尚未处理的列，以降低整个 Linear 输出的误差。实现中对 Hessian 做 damping，并使用 Cholesky 分解得到稳定的求解形式。
 
-与 RTN 只根据权重值独立舍入不同，GPTQ 的 code、scale 和补偿结果依赖校准激活。
+与 basic-quantization 只根据权重值独立舍入不同，GPTQ 的 code、scale 和补偿结果依赖校准激活。
 
 ## 3. 代码调用链
 
@@ -89,7 +89,7 @@ export_gptq_hf.py
 | 转换 | sidecar 命中的 tensor 原样写 Q64；未命中 tensor 用 `--outtype`；`--reex-outtype-all` 跳过强制 F32 |
 | 运行时 | `GGML_REEX_BF16_SCALE` 解释 Q64 block 内的 BF16 scale；leftover BF16 经 C1 cast 后仍按 F32 MUL/ADD |
 
-`conversion/base.py` 用 `_gptq_requested_ftype` 记住 CLI 的 `--outtype`。有 sidecar 时 leftover 跟该值，而不是 sidecar 的 `MOSTLY_Q8_0_64` 文件类型，避免把 `token_embd` / `lm_head` 误做成 RTN Q8。
+`conversion/base.py` 用 `_gptq_requested_ftype` 记住 CLI 的 `--outtype`。有 sidecar 时 leftover 跟该值，而不是 sidecar 的 `MOSTLY_Q8_0_64` 文件类型，避免把 `token_embd` / `lm_head` 误做成 basic-quantization Q8。
 
 ## 4. 逐层校准
 
@@ -106,9 +106,9 @@ export_gptq_hf.py
 
 校准 forward 可以仍是模型权重的 BF16；`gptq/hessian.py` 把观察升到 FP32：`H_sum` 为 `float32`，`add_batch` 将 `inp` `.to(float32)` 再 `addmm_`，权重克隆为 `float32` 后求解。`H = H_sum * (2 / n_tokens)`，damping 默认 1%，lazy block 128。层内先量化已 hook 的 Linear，再量化 routed experts；任一时刻只保留当前算子/expert 的 Hessian。
 
-如果当前层没有有效校准观察，代码可以使用显式的 RTN fallback；这与正常的 Hessian 感知 GPTQ 路径不同，导出统计会区分两者。
+如果当前层没有有效校准观察，代码可以使用显式的 basic-quantization fallback；这与正常的 Hessian 感知 GPTQ 路径不同，导出统计会区分两者。
 
-Hessian 接近奇异导致 Cholesky 分解失败时（大校准集下偶发），先以 10 倍步进加大 damping 重试至多 3 次；仍失败则抛出 `GPTQCholeskyFailed`，调用方对该张量回退 RTN，`gptq_export_meta.json` 中的 `method` 记为 `rtn`、`fallback_reason` 记为 `cholesky_failed`。routed expert 路径有相同的兜底。
+Hessian 接近奇异导致 Cholesky 分解失败时（大校准集下偶发），先以 10 倍步进加大 damping 重试至多 3 次；仍失败则抛出 `GPTQCholeskyFailed`，调用方对该张量回退 basic-quantization，`gptq_export_meta.json` 中的 `method` 记为 `basic-quantization`、`fallback_reason` 记为 `cholesky_failed`。routed expert 路径有相同的兜底。
 
 ## 5. Q64 格式
 
@@ -180,11 +180,11 @@ leftover 写成 BF16 只改变**存储**。C1 路径在 `build_norm` 和 Qwen3.5
 
 staging 落盘 dtype 与模型适配器请求 dtype 一致（transformers 部分版本会静默忽略
 加载时的 `dtype=` 参数，exporter 会在加载后强制校正）。staging dtype 与 Q64 scale
-存储 dtype 是两个独立概念；从 staging 再执行 RTN 可能改变未命中 `fixed_point` 的
+存储 dtype 是两个独立概念；从 staging 再执行 basic-quantization 可能改变未命中 `fixed_point` 的
 blocks，因此生产路径应直接使用 sidecar。
 
 `fixed_point` 固定检查 packed block 经 dequantize → FP16 staging → 同一 Q64 格式
-RTN 后的逐字节稳定性；该 FP16 staging 语义与 scale 使用 BF16 或 FP16 存储无关。
+basic-quantization 后的逐字节稳定性；该 FP16 staging 语义与 scale 使用 BF16 或 FP16 存储无关。
 
 ## 8. 两种使用方式
 
@@ -229,7 +229,7 @@ sidecar 只量化 40 层主模型。省略 `--no-mtp` 时，该 MTP 层会随主
 当前 `--outtype bf16 --reex-outtype-all` 组合下保存为 BF16。若需要 speculative
 decoding，应先用 `--no-mtp` 导出 target，再通过单独一次 `--mtp` 转换导出 draft。
 
-不要用 `--outtype q8_0_64`（那是 converter RTN，不是 GPTQ sidecar）。
+不要用 `--outtype q8_0_64`（那是 converter basic-quantization，不是 GPTQ sidecar）。
 
 兼容旧导出行为时仍可使用：
 
@@ -249,17 +249,17 @@ F16 和 BF16 都占 2 bytes；这里选择 BF16 的主要目的，是保留 BF16
 匹配的 runtime；当前工作区验证构建为
 `build_cuda_scale_bf16/bin/llama-perplexity`。
 
-### 8.2 路径 B：staging → F16 GGUF → `llama-quantize` RTN
+### 8.2 路径 B：staging → F16 GGUF → `llama-quantize` basic-quantization
 
 不使用 sidecar（例如 staging 需要单独分发）时，先把 staging 转 F16 GGUF，
-再用 `llama-quantize` 做 RTN 重量化：
+再用 `llama-quantize` 做 basic-quantization 重量化：
 
 ```bash
 python convert_hf_to_gguf.py "$OUT_staging_only" --outtype f16 --outfile model_f16.gguf
 ./bin/llama-quantize --leave-output-tensor model_f16.gguf model_q4.gguf Q4_0_64
 ```
 
-该路径是对 dequantized 权重的重新 RTN：绝大多数 block 会还原出与 GPTQ 相同的
+该路径是对 dequantized 权重的重新 basic-quantization：绝大多数 block 会还原出与 GPTQ 相同的
 codes/scales，但 `fixed_point` 未命中的 block（约 0.002%-0.007%）会退回最近邻
 取整，丢失这部分 block 的 Hessian 补偿。两条路径的产物在 wiki KLD 上统计等价；
 追求逐 bit 一致或量化收益最大化时用路径 A。
@@ -269,7 +269,7 @@ codes/scales，但 `fixed_point` 未命中的 block（约 0.002%-0.007%）会退
 | 路径 | block 差异 | Mean KLD | Same top p |
 |---|---|---|---|
 | A：sidecar 直写 | —（基准） | 0.0156 | 97.71% |
-| B：RTN 重量化 | 0.0018% | 0.0148 | 97.74% |
+| B：basic-quantization 重量化 | 0.0018% | 0.0148 | 97.74% |
 
 ### 8.3 编译与 leftover C1
 
