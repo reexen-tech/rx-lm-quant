@@ -1,35 +1,31 @@
-# 变更记录
+# Changelog
 
-本文件记录用户可见的功能、行为变化、兼容性要求和已知限制。开发过程和临时实验
-由 Git 历史保存。
+本文档记录 rx-lm-quant 的公开版本和重要兼容性变化。格式遵循
+[Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，正式版本遵循
+[Semantic Versioning](https://semver.org/lang/zh-CN/)。
+
+开发过程和临时实验由 Git 历史保存。
 
 ## [1.0.0] - 2026-10-13
 
-### 新增
+### Added
 
 - 提供 MoE 专家重排采数、六字段参考产物、严格校验及模拟器交付包，支持 CUDA
   backend capture 和 graph callback 重建，兼容 Q64 与 BF16 采数路径。
-
 - 提供 basic-quantization、GPTQ、AWQ、SmoothQuant 和 SpinQuant R1 + GPTQ 的统一量化入口。
 - 支持六种 REEX block-64 输出格式。
 - 提供按版本、输入、配置和工具身份校验的阶段缓存。
 - 提供 CUDA 11.8、12.6 和 13.0 runtime 镜像。
 
-### 行为
+### Changed
 
 - 执行目录使用 UTC 微秒时间戳，移除固定随机 UUID 后缀；重名时通过独占创建目录依次追加序号，避免覆盖已有运行记录。
-
 - 基础量化统一命名为 `basic-quantization`，用于配置、默认目录、流程标识及回退报告；不再接受旧方法名，不迁移旧产物目录。
 - Vision 权重量化元数据同步使用 `basic-quantization`，生产端和读取器均拒绝旧名称；旧标识的 vision 产物需重新导出。
-
 - 发布包启动命令使用对应 CUDA 变体的可读 runtime 标签；安装器按镜像 ID 校验并补齐标签，拒绝覆盖冲突标签。
-
 - 安装器指定镜像文件的参数由 `--runtime-archive` 更名为 `--runtime-image`。
-
 - 公共构建环境使用带来源、许可证和校验清单的 ONNX Runtime 离线头文件。
-
 - 应用 manifest 提供 GPU Sage 默认值，并将应用源码、native 内容与公共 runtime 身份纳入缓存校验。
-
 - GPU 环境改为公共 `rx-quant-env` v1；两个产品独立安装和更新，复用同一批固定 runtime 镜像。
 - 发布构建支持 `--build-env-dir` 复用离线 build 镜像归档，`--runtime-dir` 更名为 `--runtime-env-dir`；本地缺少环境时校验并导入对应归档。
 - 默认发布只生成应用包；镜像附件统一使用 `--with-images`，缺少归档时从本机固定 runtime 自动导出到交付目录 `images/`，移除 `--with-runtime`。
@@ -37,10 +33,8 @@
 - 安装器核对本次实际导入的镜像和归档内容，避免本机已有正确镜像时误接受错误归档；下载验证通过后才写入缓存，宿主机无需 Python。
 - 独立环境导出、加载入口统一支持相同镜像的不同归档 SHA256，保留首次发布的环境身份记录。
 - 安装器负责离线安装和自检，README 说明 Docker 挂载运行。
-
 - MoE 采数入口统一完成后处理、校验和交付打包；单 case/单层保持平铺交付格式，
   多 case/多层按 `case_XX/layer_LL/` 组织同格式子包，默认保留原始采数文件。
-
 - 用户配置收敛为严格的 v1 接口。
 - GPTQ、AWQ、SmoothQuant 和 SpinQuant 使用固定的硬件合同参数。
 - basic-quantization imatrix 和算法校准统一通过 `quant.calibration` 配置。
@@ -49,32 +43,28 @@
 - 默认任务目录按模型、最终格式和命名量化流程分层；单次日志和报告保存在独立
   execution 目录中。
 
-### 修复
+### Fixed
 
 - 安装器生成 `docker.env`，Docker 启动时自动配置命令路径，恢复直接使用 `rx-lm-quant`；安装自检验证该命令入口。
-
 - SpinQuant 在融合和 R1 旋转前解除共享的 embedding/lm_head 权重，并保存独立权重配置，修复小模型输出与 PPL 严重退化。
 - 真实模型验收增加灾难性 PPL 退化检查，避免把正常退出误判为数值验收通过。
-
 - GPTQ GGUF 校验同时支持 Qwen3.5 纯文本和多模态前缀，保留精确量化字节一致性检查。
-
 - MoE 全量采数支持多 case/多层打包；top4/4096-token 入口保持默认采集所有层。
 - MoE 最终校验读取 manifest 声明的正式输出，核对兼容副本、稳定排序以及
   gate weight/hidden state 的逐位 gather 结果，拒绝不合法的 dispatch dtype。
-
 - SmoothQuant 首次运行不再尝试恢复尚未生成的 activation scale cache；已有 cache
   时继续自动恢复，`--force` 时重新校准。
 
-### 兼容性
+### Compatibility
 
 - 最终 GGUF 只支持 REEX block-64 格式。
 
-### 已知限制
+### Known limitations
 
 - SpinQuant R2/R4 尚未纳入推理运行时合同。
 - 最低 NVIDIA 驱动兼容性需要在对应最低驱动环境中单独验收。
 
-### 升级说明
+### Upgrade notes
 
 - SpinQuant 旧检查点与修正后的共享权重预处理不兼容；已有 SpinQuant 输出使用 `--force` 重建。
 - GPU 应用包需要公共 rx-quant-env v1；旧产品镜像和独立 CPU 发布继续保留。
