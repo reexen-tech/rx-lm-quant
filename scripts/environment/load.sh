@@ -6,4 +6,4 @@ for arg in "$@"; do
         exec "$ROOT/scripts/environment/load_cpu.sh" "$@"
     fi
 done
-exec python3 "$ROOT/scripts/environment/common.py" load "$@"
+exec python3 "$ROOT/scripts/environment/runtime_archives.py" load "$@"
