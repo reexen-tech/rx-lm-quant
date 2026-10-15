@@ -22,10 +22,10 @@ def _local_image(reference):
     return json.loads(result.stdout)[0]
 
 
-def verified_archive(role, variant, published, directory):
+def verified_archive(role, variant, published, directory, *, contract=common):
     """Return the archive and its actual file record, pinned to the published image."""
-    matrix = common.config()
-    filename = f"{common.NAME}-{role}-{matrix['environment_version']}-{variant}-linux-amd64.tar.gz"
+    matrix = contract.config()
+    filename = f"{contract.NAME}-{role}-{matrix['environment_version']}-{variant}-linux-amd64.tar.gz"
     archive = Path(directory) / filename
     sidecar = archive.with_name(filename + '.json')
     if not archive.is_file() or not sidecar.is_file():
@@ -33,9 +33,9 @@ def verified_archive(role, variant, published, directory):
     record = json.loads(sidecar.read_text())
     if not isinstance(record, dict):
         raise RuntimeError(f'{sidecar}: 无效的镜像身份记录')
-    expected = {'schema_version': 1, 'environment_name': common.NAME,
+    expected = {'schema_version': 1, 'environment_name': contract.NAME,
                 'environment_version': matrix['environment_version'], 'variant': variant,
-                'config_sha256': common.config_digest(), 'image_id': published[f'{role}_image_id'],
+                'config_sha256': contract.config_digest(), 'image_id': published[f'{role}_image_id'],
                 'filename': filename}
     if role == 'build' or 'role' in record:
         expected['role'] = role
@@ -81,7 +81,7 @@ def _save_runtime(image_id, destination):
     subprocess.run(['gzip', '-t', str(destination)], check=True)
 
 
-def runtime_archive(variant, published, directory, *, export=False):
+def runtime_archive(variant, published, directory, *, export=False, contract=common):
     """Reuse a checked archive, optionally exporting a missing one from the pinned ID."""
     directory = Path(directory)
     archive = directory / published['runtime']['filename']
@@ -89,7 +89,7 @@ def runtime_archive(variant, published, directory, *, export=False):
 
     def existing():
         if archive.exists() or sidecar.exists():
-            return verified_archive('runtime', variant, published, directory)
+            return verified_archive('runtime', variant, published, directory, contract=contract)
         return None
 
     if not export:
@@ -106,7 +106,7 @@ def runtime_archive(variant, published, directory, *, export=False):
         if found:
             return found
         image_id = published['runtime_image_id']
-        runtime = common.inspect(image_id, 'runtime', variant)
+        runtime = contract.inspect(image_id, 'runtime', variant)
         if runtime['Id'] != image_id:
             raise RuntimeError('待导出的 runtime 与公共环境发布记录不一致')
         print(f'自动导出 runtime 镜像: {image_id} -> {archive}', flush=True)
@@ -123,9 +123,9 @@ def runtime_archive(variant, published, directory, *, export=False):
         return archive, record
 
 
-def ensure_image(role, variant, published, directory=None):
+def ensure_image(role, variant, published, directory=None, *, contract=common):
     """Return the exact published image, restoring its tag when necessary."""
-    reference = common.image_ref(role, variant)
+    reference = contract.image_ref(role, variant)
     expected_id = published[f'{role}_image_id']
     local = _local_image(reference)
     if local is not None and local['Id'] != expected_id:
@@ -135,11 +135,11 @@ def ensure_image(role, variant, published, directory=None):
             option = f'--{role}-env-dir'
             if directory is None:
                 raise RuntimeError(f'缺少公共环境镜像 {reference}；使用 {option} 指定已归档镜像目录')
-            archive, _ = verified_archive(role, variant, published, directory)
+            archive, _ = verified_archive(role, variant, published, directory, contract=contract)
             print(f'导入 {role} 镜像: {archive}', flush=True)
             subprocess.run(['docker', 'load', '--input', str(archive)], check=True)
         # Archives saved by image ID may not carry a tag. Validate before tagging.
-        image = common.inspect(expected_id, role, variant)
+        image = contract.inspect(expected_id, role, variant)
         if image['Id'] != expected_id:
             raise RuntimeError(f'{reference}: 导入后的镜像身份与发布记录不一致')
         tagged = _local_image(reference)
@@ -147,7 +147,7 @@ def ensure_image(role, variant, published, directory=None):
             raise RuntimeError(f'{reference}: 导入后的标签与发布记录不一致')
         if tagged is None:
             subprocess.run(['docker', 'tag', expected_id, reference], check=True)
-    image = common.inspect(reference, role, variant)
+    image = contract.inspect(reference, role, variant)
     if image['Id'] != expected_id:
         raise RuntimeError(f'{reference}: 镜像身份与发布记录不一致')
     print(f'复用 {role} 镜像: {reference} ({expected_id})', flush=True)

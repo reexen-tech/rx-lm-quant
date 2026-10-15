@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "environment_name": "rx-lm-quant-env",
+  "environment_version": "deps-v2",
+  "config_sha256": "81d87d72da8b758b6d62a657408cd29c928a284b1a2503fe4d2b56af2d61662b",
+  "variants": {
+    "cpu": {
+      "build_image_id": "sha256:4911f25a7c50fb2fffc217286605441fe92c3fbb678deb270c4cd360d02971d7",
+      "runtime_image_id": "sha256:0281b57a01df941c813bb81d8e6e575a0a4135f1f15d88c8d19f3f59b86e167b",
+      "runtime": {
+        "schema_version": 1,
+        "environment_name": "rx-lm-quant-env",
+        "environment_version": "deps-v2",
+        "variant": "cpu",
+        "config_sha256": "81d87d72da8b758b6d62a657408cd29c928a284b1a2503fe4d2b56af2d61662b",
+        "image_id": "sha256:0281b57a01df941c813bb81d8e6e575a0a4135f1f15d88c8d19f3f59b86e167b",
+        "filename": "rx-lm-quant-env-runtime-deps-v2-cpu-linux-amd64.tar.gz",
+        "sha256": "d670fda5f74c17a6d44d6a6ce44ecee4924ff67f4cdba3ed7b217bd53189e932",
+        "size_bytes": 680619484,
+        "url": ""
+      }
+    }
+  }
+}

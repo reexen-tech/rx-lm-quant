@@ -94,3 +94,9 @@ images/
 环境验证检查精确包版本、pip check、Torch/ONNX Runtime 导入和可选 GPU 运算。
 环境检查不能替代产品验收：rx-met 运行 ONNX PTQ、GRU/LSTM；LM 运行真实模型转换、量化、imatrix/PPL
 及支持的算法路径。两个产品都需验证离线安装、非 root、只读挂载、重复安装和错误身份拒绝。
+
+## rx-lm-quant CPU 环境
+
+CPU 使用独立的 `rx-lm-quant-env` 环境和 `docker/cpu-environment-images.json` 身份记录，
+不改变两个工具共用的 GPU 环境定义。CPU 发布方式与 GPU 相同：固定 runtime、独立应用包、
+按镜像 ID 复用环境。CPU 构建与交付命令见 [应用包发布](Release_packaging.md#cpu-发布)。

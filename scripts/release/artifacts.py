@@ -20,7 +20,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import dependencies
-from environment import common
+from environment import common, cpu
 from release import environment_archives
 
 
@@ -42,7 +42,7 @@ def write_json(path, value):
 
 
 def image_info(reference, role, variant, env_version):
-    return common.inspect(reference, role, variant)
+    return (cpu if variant == 'cpu' else common).inspect(reference, role, variant)
 
 
 
@@ -73,10 +73,10 @@ def release_changelog(version):
     return '# Changelog\n\n' + document[heading.start():end].strip() + '\n'
 
 
-def delivery_digest(changelog):
+def delivery_digest(changelog, variant=None):
     digest = hashlib.sha256()
     digest.update(b'CHANGELOG.md' + hashlib.sha256(changelog.encode('utf-8')).digest())
-    paths = [ROOT / 'packaging/release-bundle/install.sh.in', ROOT / 'packaging/release-bundle/README.md.in', ROOT / 'scripts/release/verify_install.py', ROOT / 'scripts/release/verify_runtime_archive.py']
+    paths = [ROOT / 'packaging/release-bundle/install.sh.in', ROOT / ('packaging/release-bundle/README.cpu.md.in' if variant == 'cpu' else 'packaging/release-bundle/README.md.in'), ROOT / 'scripts/release/verify_install.py', ROOT / 'scripts/release/verify_runtime_archive.py']
     paths += sorted(p for p in (ROOT / 'examples').rglob('*') if p.is_file() and '__pycache__' not in p.parts and 'output' not in p.parts)
     for path in paths:
         digest.update(str(path.relative_to(ROOT)).encode() + bytes.fromhex(sha256(path)))
@@ -90,10 +90,10 @@ def runtime_compatibility(image_id, matrix, variant):
     for name, version in packages.items():
         if actual['packages'].get(name) != version:
             raise RuntimeError(f'{variant}: runtime {name}={actual["packages"].get(name)}, expected {version}')
-    spec = matrix['variants'][variant]
-    return {'python_abi': actual['python_abi'], 'python_version': spec['python_version'], 'cuda_version': spec['cuda_version'],
-            'platform': 'linux/amd64', 'packages': packages, 'cuda_architectures': spec['cuda_architectures'],
-            'minimum_driver_version': spec['minimum_driver_version']}
+    spec = matrix['cpu_variant'] if variant == 'cpu' else matrix['variants'][variant]
+    return {'python_abi': actual['python_abi'], 'python_version': spec['python_version'], 'cuda_version': spec.get('cuda_version'),
+            'platform': 'linux/amd64', 'packages': packages, 'cuda_architectures': spec.get('cuda_architectures', []),
+            'minimum_driver_version': spec.get('minimum_driver_version')}
 
 
 def inspect_wheels(directory, wheel_version, python_version):
@@ -119,8 +119,8 @@ def runtime_requirement(record, url=''):
 
 
 def assemble(args, matrix, variant, runtime, build, runtime_record, archive, wheel_dir, compatibility, *, version, changelog):
-    env_version = matrix['environment_version']
-    runtime_tag = common.image_ref('runtime', variant)
+    env_version = runtime_record['environment_version']
+    runtime_tag = (cpu if variant == 'cpu' else common).image_ref('runtime', variant)
     name = f'rx-lm-quant-v{version}-{env_version}-{variant}-linux-amd64'
     output = args.output_dir / name
     packed = args.output_dir / (name + '.tar.gz')
@@ -128,7 +128,8 @@ def assemble(args, matrix, variant, runtime, build, runtime_record, archive, whe
         raise RuntimeError(f'应用产物已存在: {output}；开发时可显式 --replace')
     wheel_version = version
     wheels = inspect_wheels(wheel_dir, wheel_version, compatibility['python_version'])
-    native_path, = list((wheel_dir.parent / 'native').glob(f'rx-lm-quant-native-{version}-cuda{compatibility["cuda_version"]}-linux_x86_64.tar.gz'))
+    native_variant = 'cpu' if variant == 'cpu' else f"cuda{compatibility['cuda_version']}"
+    native_path, = list((wheel_dir.parent / 'native').glob(f'rx-lm-quant-native-{version}-{native_variant}-linux_x86_64.tar.gz'))
     with tarfile.open(native_path) as native_tar:
         native_size = sum(member.size for member in native_tar.getmembers())
     native = {'filename': native_path.name, 'sha256': sha256(native_path), 'size_bytes': native_path.stat().st_size, 'unpacked_size_bytes': native_size}
@@ -136,11 +137,11 @@ def assemble(args, matrix, variant, runtime, build, runtime_record, archive, whe
     if subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT).strip():
         revision += '-dirty'
     manifest = {'schema_version': 1, 'bundle_name': name, 'version': version, 'wheel_version': wheel_version,
-                'environment_name': common.NAME, 'environment_version': env_version, 'variant': variant, 'source_revision': revision,
-                'wheel_source_sha256': source_digest(), 'delivery_sources_sha256': delivery_digest(changelog), 'build_image_id': build['Id'],
+                'environment_name': runtime_record['environment_name'], 'environment_version': env_version, 'variant': variant, 'source_revision': revision,
+                'wheel_source_sha256': source_digest(), 'delivery_sources_sha256': delivery_digest(changelog, variant), 'build_image_id': build['Id'],
                 'runtime': runtime_requirement(runtime_record, (args.runtime_base_url.rstrip('/') + '/' + archive.name) if args.runtime_base_url else ''),
                 'compatibility': compatibility, 'wheels': wheels, 'native': native,
-                'runtime_defaults': {'LLAMA_REEX_SAGE_A8W8': '1', 'LLAMA_REEX_SAGE_GROUP': '64'}}
+                'runtime_defaults': {} if variant == 'cpu' else {'LLAMA_REEX_SAGE_A8W8': '1', 'LLAMA_REEX_SAGE_GROUP': '64'}}
     with tempfile.TemporaryDirectory(prefix='.bundle-', dir=args.output_dir) as temporary:
         staged = Path(temporary) / name
         (staged / 'wheels').mkdir(parents=True)
@@ -151,7 +152,7 @@ def assemble(args, matrix, variant, runtime, build, runtime_record, archive, whe
         shutil.copytree(ROOT / 'examples', staged / 'examples', ignore=shutil.ignore_patterns('__pycache__', 'output', '*.pyc'))
         write_json(staged / 'manifest.json', manifest)
         bootstrap = {'BUNDLE_NAME': name, 'MANIFEST_SHA256': sha256(staged / 'manifest.json'),
-                     'RUNTIME_IMAGE_ID': runtime['Id'], 'RUNTIME_IMAGE_TAG': runtime_tag, 'RUNTIME_ARCHIVE': archive.name,
+                     'RUNTIME_VARIANT': variant, 'RUNTIME_IMAGE_ID': runtime['Id'], 'RUNTIME_IMAGE_TAG': runtime_tag, 'RUNTIME_ARCHIVE': archive.name,
                      'RUNTIME_URL': manifest['runtime']['url'], 'RUNTIME_CHECKSUM_URL': manifest['runtime']['checksum_url'],
                      'APP_INSTALL_BYTES': str(max(512 * 1024**2, (sum(w['unpacked_size_bytes'] for w in wheels) + native_size) * 2))}
         script = (ROOT / 'packaging/release-bundle/install.sh.in').read_text()
@@ -160,7 +161,7 @@ def assemble(args, matrix, variant, runtime, build, runtime_record, archive, whe
         script = script.replace('@VERIFY_INSTALL@', (ROOT / 'scripts/release/verify_install.py').read_text())
         (staged / 'install.sh').write_text(script)
         (staged / 'install.sh').chmod(0o755)
-        readme = (ROOT / 'packaging/release-bundle/README.md.in').read_text()
+        readme = (ROOT / ('packaging/release-bundle/README.cpu.md.in' if variant == 'cpu' else 'packaging/release-bundle/README.md.in')).read_text()
         for key, value in {'VERSION': version, 'ENV_VERSION': env_version, 'VARIANT': variant, 'BUNDLE_NAME': name, 'RUNTIME_IMAGE_TAG': runtime_tag}.items():
             readme = readme.replace('@' + key + '@', value)
         (staged / 'README.md').write_text(readme)
@@ -183,7 +184,7 @@ def write_release_index(directory, changelog):
     lines = ["# rx-lm-quant 离线交付", "",
              "首次部署请提供应用包和 images/ 中对应的 runtime 归档；后续版本更新只需分发应用包。",
              "将所选应用包解压到与 images/ 同级的位置，然后运行包内 ./install.sh。",
-             "运行时的 GPU、应用挂载、工作目录和数据目录参数见应用包 README。", "",
+             "运行参数、应用挂载、工作目录和数据目录见应用包 README。", "",
              "| 变体 | 应用包 | 应用大小（MiB） | runtime 归档 |", "| --- | --- | ---: | --- |"]
     for archive in archives:
         manifest_path = directory / archive.name[:-7] / 'manifest.json'
@@ -207,7 +208,7 @@ def write_release_index(directory, changelog):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['build', 'export-runtime'])
-    parser.add_argument('variants', nargs='*', choices=['cu118', 'cu126', 'cu130'])
+    parser.add_argument('variants', nargs='*', choices=['cu118', 'cu126', 'cu130', 'cpu'])
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--build-env-dir', type=Path, help='本地缺少 build 镜像时，从此目录校验并导入归档')
     parser.add_argument('--runtime-env-dir', type=Path, help='runtime 镜像导入及交付归档目录；默认 .release/runtime-images/<环境版本>')
@@ -234,25 +235,30 @@ def main():
             if option == '--runtime-env-dir' and args.with_images and not directory.exists():
                 continue
             parser.error(f'{option} 目录不存在: {directory}')
-    env_version = matrix['environment_version']
     version = (ROOT / 'VERSION').read_text().strip()
-    args.output_dir = (args.output_dir or ROOT / '.release/export' / f'rx-quant-env-{env_version}' / f'v{version}').resolve()
-    args.runtime_env_dir = (args.runtime_env_dir or ROOT / '.release/runtime-images' / env_version).resolve()
+    changelog = release_changelog(version)
+    custom_output = args.output_dir.resolve() if args.output_dir else None
+    custom_runtime = args.runtime_env_dir.resolve() if args.runtime_env_dir else None
     if args.build_env_dir is not None:
         args.build_env_dir = args.build_env_dir.resolve()
     args.install_prefix = args.install_prefix.resolve()
-    if args.action == 'build':
-        changelog = release_changelog(version)
-        args.output_dir.mkdir(parents=True, exist_ok=True)
+    output_directories = set()
     for variant in targets:
-        published = common.load_record(variant)
-        build_ref = common.image_ref('build', variant)
-        runtime = environment_archives.ensure_image('runtime', variant, published, args.runtime_env_dir)
-        build = environment_archives.ensure_image('build', variant, published, args.build_env_dir)
+        contract = cpu if variant == 'cpu' else common
+        contract_args = {'contract': contract} if variant == 'cpu' else {}
+        env_version = contract.config()['environment_version']
+        args.output_dir = custom_output or (ROOT / '.release/export' / f'{contract.NAME}-{env_version}' / f'v{version}').resolve()
+        args.runtime_env_dir = custom_runtime or (ROOT / '.release/runtime-images' / env_version).resolve()
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        output_directories.add(args.output_dir)
+        published = contract.load_record(variant)
+        build_ref = contract.image_ref('build', variant)
+        runtime = environment_archives.ensure_image('runtime', variant, published, args.runtime_env_dir, **contract_args)
+        build = environment_archives.ensure_image('build', variant, published, args.build_env_dir, **contract_args)
         if runtime['Id'] != published['runtime_image_id'] or build['Id'] != published['build_image_id']:
-            raise RuntimeError('公共环境标签与已发布镜像身份不一致')
+            raise RuntimeError('环境标签与已发布镜像身份不一致')
         archive, record = environment_archives.runtime_archive(
-            variant, published, args.runtime_env_dir, export=args.with_images)
+            variant, published, args.runtime_env_dir, export=args.with_images, **contract_args)
         if args.with_images:
             images = args.output_dir / 'images'
             images.mkdir(exist_ok=True)
@@ -282,9 +288,9 @@ def main():
         elif not build_record.is_file() or json.loads(build_record.read_text()) != fingerprint:
             raise RuntimeError('--skip-build 的源码或环境身份与已有 wheels 不匹配')
         assemble(args, matrix, variant, runtime, build, record, archive, wheel_output / 'wheels', compatibility, version=version, changelog=changelog)
-    if args.action == 'build':
-        write_release_index(args.output_dir, changelog)
-        print('Offline delivery:', args.output_dir)
+    for directory in sorted(output_directories):
+        write_release_index(directory, changelog)
+        print('Offline delivery:', directory)
 
 
 if __name__ == '__main__':

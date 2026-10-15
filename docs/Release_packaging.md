@@ -114,5 +114,45 @@ Docker/OCI 配置、清单和层摘要；不会执行归档中的其他镜像。
 构建时自检使用非 root、断网、只读应用挂载；GPU 验证单独运行。发布前还需运行真实 examples，
 检查默认 runtime 复用、归档导入、重复安装、失败恢复、目录迁移、升级和回滚。
 
-CPU 发布继续使用 `scripts/release/build_cpu.sh cpu` 和 `scripts/environment/*_cpu.sh`，
-保持独立的 rx-lm-quant CPU 环境与依赖。
+## CPU 发布
+
+CPU 和 GPU 使用同一套应用包构建、install.sh、manifest、当前版本 CHANGELOG 和校验规则。
+默认不指定变体时仍构建三个 CUDA 包；CPU 需要显式指定 `cpu`：
+
+```bash
+./scripts/release/build.sh cpu --with-images
+```
+
+CPU 使用独立环境 `rx-lm-quant-env`，当前版本为 `deps-v2`，依赖 Python 3.10 和 PyTorch 2.9.1+cpu。
+环境镜像标签为 `rx-lm-quant-build-env:deps-v2-cpu` 和 `rx-lm-quant-runtime-env:deps-v2-cpu`。
+首次准备 CPU 环境时执行：
+
+```bash
+./scripts/environment/build.sh cpu
+./scripts/environment/export_runtime.sh cpu
+```
+
+环境构建使用独立上下文，不包含产品 VERSION、应用源码或 GPU 配置。构建不自动导出，
+导出时记录固定镜像 ID 到 `docker/cpu-environment-images.json`；后续产品版本复用这批镜像。
+`--wheelhouse-dir DIR` 可指定已有 CPU 依赖 wheel，缺少的依赖在环境构建时下载。
+已发布环境不以重新构建的同名镜像覆盖；升级依赖时使用新的 CPU 环境版本与发布记录。
+
+CPU 发布支持与 GPU 相同的 `--build-env-dir`、`--runtime-env-dir`、`--output-dir`、`--install-prefix`、
+`--jobs`、`--skip-build`、`--replace`、`--with-images` 和下载地址参数。
+需要在其他构建机器复用 build 镜像时，可执行 `scripts/environment/export_runtime.sh cpu --with-build`，
+build 和 runtime 分别输出独立 `.tar.gz`、`.json` 和 `.sha256` 文件；应用交付只附带 runtime。
+
+默认 CPU 编译产物位于 `.release/artifacts/<产品版本>/deps-v2/cpu/`，
+交付目录为 `.release/export/rx-lm-quant-env-deps-v2/v<产品版本>/`。
+应用包名为 `rx-lm-quant-v<产品版本>-deps-v2-cpu-linux-amd64.tar.gz`，包含一个 Python wheel 和 CPU native 包，
+不再生成预装应用的 CPU 产品镜像。日志统一从根 CHANGELOG 提取，旧 CHANGELOG 模板已移除。
+
+用户执行 `install.sh` 后，按包内 CPU README 挂载应用和数据运行；无需 NVIDIA 驱动、CUDA 或 `--gpus`，
+不启用 Sage CUDA 默认值。安装验收使用非 root、断网、只读挂载，并检查 CPU native 工具不依赖 CUDA 库：
+
+```bash
+./scripts/release/verify_bundle.sh cpu
+```
+
+`build_cpu.sh` 和 `verify_cpu.sh` 保留为 CPU 入口别名，参数与统一入口一致。
+旧的完整产品镜像参数（例如 `--image-repository`、`--no-export`、`--skip-gpu-verify`）不再用于应用发布。

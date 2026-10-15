@@ -267,13 +267,13 @@ PY
     STAGING=""
 fi
 log "安装完成: $DESTINATION"
-printf '\n按 README 选择 GPU、工作目录及数据目录。最小交互启动示例：\n\n'
+printf '\n按 README 设置工作目录及数据目录。最小交互启动示例：\n\n'
 printf 'docker run --rm -it --pull=never --shm-size=2g \\\n'
 printf '  --user %q \\\n' "$(id -u):$(id -g)"
 printf '  -e HOME=/tmp \\\n'
 printf '  -e USER=%q -e LOGNAME=%q \\\n' "$(id -un)" "$(id -un)"
 printf '  -w /workspace \\\n'
-printf '  --gpus device=0 \\\n'
+if [[ "$RUNTIME_VARIANT" != cpu ]]; then printf '  --gpus device=0 \\\n'; fi
 printf '  --env-file %q \\\n' "$DESTINATION/docker.env"
 printf '  -v %q \\\n' "${DESTINATION}:/opt/rx-lm-quant:ro"
 printf '  -v "/path/to/models:/models:ro" \\\n'

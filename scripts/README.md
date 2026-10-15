@@ -10,5 +10,5 @@
 
 详见 [发布说明](../docs/Release_packaging.md) 和 [公共环境](../docs/Shared_environment.md)。
 
-CPU 发布继续使用 `scripts/release/build_cpu.sh cpu` 和 `scripts/environment/*_cpu.sh`，
-保持独立的 rx-lm-quant CPU 环境与依赖。
+CPU 使用 `scripts/release/build.sh cpu` 输出相同布局的应用包，支持 `--with-images`。
+CPU 环境由 `scripts/environment/cpu.py` 独立构建和发布，身份记录位于 `docker/cpu-environment-images.json`。

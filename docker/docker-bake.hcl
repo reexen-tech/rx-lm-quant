@@ -13,8 +13,6 @@ group "default" { targets = ["cu118", "cu126", "cu130"] }
 group "all" { targets = ["cu118", "cu126", "cu130", "cpu"] }
 group "environments" {
   targets = [
-    "environment-build-cpu",
-    "environment-runtime-cpu",
   ]
 }
 
@@ -71,26 +69,6 @@ target "variant-cpu" {
 
 
 
-target "environment-build-cpu" {
-  context = "."
-  dockerfile = "docker/Dockerfile.environment.cpu"
-  target = "build-env"
-  platforms = ["linux/amd64"]
-  pull = false
-  inherits = ["variant-cpu"]
-  tags = ["rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"]
-  args = { ENV_VERSION = CPU_ENV_VERSION }
-}
-target "environment-runtime-cpu" {
-  context = "."
-  dockerfile = "docker/Dockerfile.environment.cpu"
-  target = "runtime-env"
-  platforms = ["linux/amd64"]
-  pull = false
-  inherits = ["variant-cpu"]
-  tags = ["rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"]
-  args = { ENV_VERSION = CPU_ENV_VERSION }
-}
 
 target "release" {
   context = "."
@@ -136,11 +114,11 @@ target "cu130" {
 target "cpu" {
   context = "."
   dockerfile = "docker/Dockerfile.cpu"
-  target = "runtime"
+  target = "artifacts"
   platforms = ["linux/amd64"]
   pull = false
   inherits = ["variant-cpu"]
-  tags = ["${IMAGE_REPOSITORY}:${IMAGE_TAG}-cpu"]
+  output = ["type=local,dest=.release/artifacts/${VERSION}/${CPU_ENV_VERSION}/cpu"]
   args = {
     BUILD_ENV_IMAGE = "rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"
     RUNTIME_ENV_IMAGE = "rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"

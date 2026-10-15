@@ -2,147 +2,56 @@ ARG CPU_BUILD_IMAGE=ubuntu:22.04
 ARG CPU_BASE_IMAGE=ubuntu:22.04
 
 FROM ${CPU_BUILD_IMAGE} AS build-env
-
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
 ARG DEBIAN_FRONTEND=noninteractive
-ARG TORCH_VERSION
-ARG PYTHON_VERSION
 ARG ENV_VERSION
-
-ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DEFAULT_TIMEOUT=120 \
-    PIP_RETRIES=10
-
+ARG ENV_CONFIG_SHA256
+ENV PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=5
 WORKDIR /opt/rx-lm-quant-env
-
 RUN apt-get -o Acquire::Retries=5 update \
     && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-        build-essential \
-        ca-certificates \
-        cmake \
-        libgomp1 \
-        ninja-build \
-        python3-dev \
-        python3-pip \
+        build-essential ca-certificates cmake libgomp1 ninja-build python3-dev python3-pip \
     && rm -rf /var/lib/apt/lists/*
-
-COPY docker/variants.json docker/docker-bake.hcl /opt/rx-lm-quant-env/docker/
-COPY docker/requirements /opt/rx-lm-quant-env/docker/requirements
-COPY VERSION pyproject.toml /opt/rx-lm-quant-env/
-COPY scripts/dependencies.py /opt/rx-lm-quant-env/scripts/dependencies.py
-COPY scripts/internal/verify_dependency_wheelhouse.py /opt/rx-lm-quant-env/scripts/internal/verify_dependency_wheelhouse.py
-
-RUN python3 scripts/dependencies.py check \
-    && python3 -m pip install \
-        --ignore-installed \
-        -r docker/requirements/cpu-build.lock \
-    && python3 scripts/dependencies.py download \
-        --variant cpu \
-        --output /opt/rx-lm-quant-env/wheelhouse \
-    && cd /opt/rx-lm-quant-env/wheelhouse \
-    && sha256sum --check --strict SHA256SUMS \
-    && python3 -m pip install --no-index --no-deps ./*.whl \
+COPY docker/variants.json docker/variants.json
+COPY requirements requirements
+COPY scripts/environment/cpu.py scripts/environment/common.py scripts/environment/
+COPY scripts/internal/verify_dependency_wheelhouse.py scripts/internal/verify_dependency_wheelhouse.py
+COPY wheelhouse wheelhouse
+RUN python3 scripts/environment/cpu.py download --output-dir /opt/rx-lm-quant-env/wheelhouse \
+    && python3 -m pip install --no-index --no-deps --find-links wheelhouse -r requirements/build.lock -r requirements/runtime.lock \
     && python3 -m pip check
-
-RUN EXPECTED_TORCH="${TORCH_VERSION}" EXPECTED_PYTHON="${PYTHON_VERSION}" python3 - <<'PY'
-import importlib.metadata
-import os
-import sys
-
-import gguf
-import torch
-import transformers
-
-assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPECTED_TORCH"]
-assert torch.version.cuda is None
-assert not torch.cuda.is_available()
-assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
-PY
-
 RUN printf '%s\n' \
-        "environment_role=build" \
-        "environment_version=${ENV_VERSION}" \
-        "platform_variant=cpu" \
-        "torch_version=${TORCH_VERSION}" \
-        "python_version=${PYTHON_VERSION}" \
-        > /opt/rx-lm-quant-env/environment.env
-
-LABEL org.opencontainers.image.vendor="Reexen" \
-      org.opencontainers.image.description="rx-lm-quant stable CPU build environment" \
+        'environment_name=rx-lm-quant-env' 'environment_role=build' 'platform_variant=cpu' \
+        "environment_version=${ENV_VERSION}" "config_sha256=${ENV_CONFIG_SHA256}" \
+        > environment.env
+LABEL com.reexen.rx-lm-quant.environment.name="rx-lm-quant-env" \
       com.reexen.rx-lm-quant.environment.role="build" \
       com.reexen.rx-lm-quant.environment.version="${ENV_VERSION}" \
-      com.reexen.rx-lm-quant.platform.variant="cpu" \
-      com.reexen.rx-lm-quant.torch.version="${TORCH_VERSION}" \
-      com.reexen.rx-lm-quant.python.version="${PYTHON_VERSION}"
-
+      com.reexen.rx-lm-quant.environment.config-sha256="${ENV_CONFIG_SHA256}" \
+      com.reexen.rx-lm-quant.platform.variant="cpu"
 
 FROM ${CPU_BASE_IMAGE} AS runtime-env
-
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-
 ARG DEBIAN_FRONTEND=noninteractive
-ARG TORCH_VERSION
-ARG PYTHON_VERSION
 ARG ENV_VERSION
-
-ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1
-
+ARG ENV_CONFIG_SHA256
+ENV PIP_BREAK_SYSTEM_PACKAGES=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 WORKDIR /workspace
-
 RUN apt-get -o Acquire::Retries=5 update \
-    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-        ca-certificates \
-        libgomp1 \
-        python3 \
-        python3-pip \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates libgomp1 python3 python3-pip \
     && rm -rf /var/lib/apt/lists/*
-
 COPY --from=build-env /opt/rx-lm-quant-env/wheelhouse /tmp/wheelhouse
-COPY --from=build-env /opt/rx-lm-quant-env/docker/requirements /opt/rx-lm-quant-env/requirements
-
-RUN cd /tmp/wheelhouse \
-    && sha256sum --check --strict SHA256SUMS \
-    && python3 -m pip install --no-index --no-deps ./*.whl \
+COPY --from=build-env /opt/rx-lm-quant-env/requirements /opt/rx-lm-quant-env/requirements
+RUN python3 -m pip install --no-index --no-deps --find-links /tmp/wheelhouse -r /opt/rx-lm-quant-env/requirements/runtime.lock \
     && python3 -m pip check \
     && rm -rf /tmp/wheelhouse
-
-RUN EXPECTED_TORCH="${TORCH_VERSION}" EXPECTED_PYTHON="${PYTHON_VERSION}" python3 - <<'PY'
-import importlib.metadata
-import os
-import sys
-
-import gguf
-import torch
-import transformers
-
-assert importlib.metadata.version("torch").split("+", 1)[0] == os.environ["EXPECTED_TORCH"]
-assert torch.version.cuda is None
-assert not torch.cuda.is_available()
-assert f"{sys.version_info.major}.{sys.version_info.minor}" == os.environ["EXPECTED_PYTHON"]
-PY
-
-RUN mkdir -p /opt/rx-lm-quant-env \
-    && printf '%s\n' \
-        "environment_role=runtime" \
-        "environment_version=${ENV_VERSION}" \
-        "platform_variant=cpu" \
-        "torch_version=${TORCH_VERSION}" \
-        "python_version=${PYTHON_VERSION}" \
-        > /opt/rx-lm-quant-env/environment.env \
-    && python3 -m pip freeze --all > /opt/rx-lm-quant-env/pip-freeze.txt \
-    && dpkg-query --show > /opt/rx-lm-quant-env/dpkg-packages.txt
-
-LABEL org.opencontainers.image.vendor="Reexen" \
-      org.opencontainers.image.description="rx-lm-quant stable CPU runtime environment" \
+RUN printf '%s\n' \
+        'environment_name=rx-lm-quant-env' 'environment_role=runtime' 'platform_variant=cpu' \
+        "environment_version=${ENV_VERSION}" "config_sha256=${ENV_CONFIG_SHA256}" \
+        > /opt/rx-lm-quant-env/environment.env
+LABEL com.reexen.rx-lm-quant.environment.name="rx-lm-quant-env" \
       com.reexen.rx-lm-quant.environment.role="runtime" \
       com.reexen.rx-lm-quant.environment.version="${ENV_VERSION}" \
-      com.reexen.rx-lm-quant.platform.variant="cpu" \
-      com.reexen.rx-lm-quant.torch.version="${TORCH_VERSION}" \
-      com.reexen.rx-lm-quant.python.version="${PYTHON_VERSION}"
-
+      com.reexen.rx-lm-quant.environment.config-sha256="${ENV_CONFIG_SHA256}" \
+      com.reexen.rx-lm-quant.platform.variant="cpu"
 CMD ["bash"]

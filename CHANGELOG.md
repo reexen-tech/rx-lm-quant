@@ -19,6 +19,7 @@
 
 ### Changed
 
+- CPU 发布对齐 GPU：固定 CPU build/runtime 环境，默认交付 wheel 与 native 应用包，统一 install.sh、环境归档复用和当前版本日志提取；移除旧日志模板。
 - 执行目录使用 UTC 微秒时间戳，移除固定随机 UUID 后缀；重名时通过独占创建目录依次追加序号，避免覆盖已有运行记录。
 - 基础量化统一命名为 `basic-quantization`，用于配置、默认目录、流程标识及回退报告；不再接受旧方法名，不迁移旧产物目录。
 - Vision 权重量化元数据同步使用 `basic-quantization`，生产端和读取器均拒绝旧名称；旧标识的 vision 产物需重新导出。
@@ -67,5 +68,5 @@
 ### Upgrade notes
 
 - SpinQuant 旧检查点与修正后的共享权重预处理不兼容；已有 SpinQuant 输出使用 `--force` 重建。
-- GPU 应用包需要公共 rx-quant-env v1；旧产品镜像和独立 CPU 发布继续保留。
+- GPU 应用包需要公共 rx-quant-env v1；CPU 应用包使用独立 rx-lm-quant-env deps-v2。旧完整产品镜像可继续运行，新的 CPU 发布采用应用包安装方式。
 - 安装目录按产品、环境和 CUDA 变体区分，升级或回滚选择相应目录及固定 runtime。

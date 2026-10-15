@@ -147,7 +147,7 @@ else:
         manifest = self.bundle / 'manifest.json'
         manifest.write_text(json.dumps({'version': '1.1.0'}))
         bootstrap = {'BUNDLE_NAME': 'rx-met-test', 'MANIFEST_SHA256': hashlib.sha256(manifest.read_bytes()).hexdigest(),
-                     'RUNTIME_IMAGE_ID': self.runtime_id, 'RUNTIME_IMAGE_TAG': self.env['FAKE_RUNTIME_TAG'],
+                     'RUNTIME_VARIANT': 'cu126', 'RUNTIME_IMAGE_ID': self.runtime_id, 'RUNTIME_IMAGE_TAG': self.env['FAKE_RUNTIME_TAG'],
                      'RUNTIME_ARCHIVE': 'runtime.tar.gz',
                      'RUNTIME_URL': url, 'RUNTIME_CHECKSUM_URL': url + '.sha256' if url else '', 'APP_INSTALL_BYTES': '1'}
         script = (ROOT / 'packaging/release-bundle/install.sh.in').read_text()

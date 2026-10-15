@@ -377,11 +377,11 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
             'target "cpu" {',
             '  context = "."',
             '  dockerfile = "docker/Dockerfile.cpu"',
-            '  target = "runtime"',
+            '  target = "artifacts"',
             '  platforms = ["linux/amd64"]',
             "  pull = false",
             '  inherits = ["variant-cpu"]',
-            '  tags = ["${IMAGE_REPOSITORY}:${IMAGE_TAG}-cpu"]',
+            '  output = ["type=local,dest=.release/artifacts/${VERSION}/${CPU_ENV_VERSION}/cpu"]',
             "  args = {",
             '    BUILD_ENV_IMAGE = "rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"',
             '    RUNTIME_ENV_IMAGE = "rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"',
@@ -398,6 +398,8 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
     text = "\n".join(lines) + "\n"
     text = re.sub(r'(?ms)^target "environment-(?:build|runtime)(?:-cu[0-9]+)?" \{.*?^\}\n?', '', text)
     text = re.sub(r'^    "environment-(?:build|runtime)-cu[0-9]+",\n', '', text, flags=re.MULTILINE)
+    text = re.sub(r'(?ms)^target "environment-(?:build|runtime)-cpu" \{.*?^\}\n?', '', text)
+    text = re.sub(r'^    "environment-(?:build|runtime)-cpu",\n', '', text, flags=re.MULTILINE)
     return text.rstrip() + "\n"
 
 
