@@ -8,7 +8,7 @@
 
 先搜索，再向人索取资源。优先查用户给定路径、`MODEL_ROOT` / `DATASET_ROOT` / `HF_HOME` / `HF_HUB_CACHE`、用户模型目录和 Hugging Face 缓存，再查服务器公开的模型库与数据集目录。先列共享盘顶层目录，使用 `rg --files --hidden --no-ignore` 在模型/数据目录内按 GGUF、HF config/权重、WikiText/CCI2 文本筛选；记录权限不足和未搜索范围，不扫描无关服务数据或把无权限当成不存在。不自动下载模型或数据。
 
-此服务器可优先检查 `/mnt/data2/reexen_modelzoo/LargeModel`、`/mnt/data2/reexen_datasets/llm-evaluation`、`/data/share/models`、`/home/zcx/models` 和 `/mnt/data8t/zcx`。这些仅是发现线索，不能在另一台机器假定存在。
+项目内可检查相对于 `llama.cpp/` 的 `./models/` 和 `./datasets/`；外部共享目录通过用户提供的路径或上述环境变量定位，不假定任何服务器目录存在。
 
 - 选当前冻结 L 已支持、资源足够的小型文本生成模型，优先约 0.5–3B 的 F16/BF16 GGUF。核对 GGUF 元数据、词表与 tensor 类型，不能把 `mmproj` 或仅有名字相似的文件当语言模型。已有完整 HF 权重可在基线阶段用冻结 L 的转换器转一次 F16/BF16 GGUF，并固定该输入供前后共用。
 - 只有 Q4/Q8 等旧量化模型不够建立原始模型与量化流程基线，不能从旧低精度模型再量化代替。Q8_0 与 Q8_0_64 是不同类型。

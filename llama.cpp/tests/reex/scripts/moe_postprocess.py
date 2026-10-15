@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -221,7 +222,7 @@ def process_case(case_dir, n_expert, keep_raw):
 
 def main():
     ap = argparse.ArgumentParser(description="MoE dump post-process (raw .bin -> .npy)")
-    ap.add_argument("--root", default="/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output",
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parents[3] / "output"),
                     help="output root containing case_XX dirs and run_metadata.json")
     ap.add_argument("--delete-raw", action="store_true",
                     help="delete raw .bin intermediates after a successful conversion")

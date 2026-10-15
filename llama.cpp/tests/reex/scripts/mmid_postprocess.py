@@ -26,8 +26,8 @@ from pathlib import Path
 import numpy as np
 
 
-ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(
-    "/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output/case_00"
+ROOT = Path(sys.argv[1]) if len(sys.argv) > 1 else (
+    Path(__file__).resolve().parents[3] / "output/case_00"
 )
 MMID_DIR = ROOT / "mmid_raw"
 FINAL_FIELDS = (

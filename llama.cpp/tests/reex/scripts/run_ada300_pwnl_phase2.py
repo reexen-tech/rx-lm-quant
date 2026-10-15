@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Run the fixed ADA300 PWNL Qwen3.5 end-to-end experiment matrix.
 
-This is a host-side orchestrator. Model evaluation runs inside rx-met-zcx,
-while GPU occupancy is sampled from the host so unrelated processes cannot be
-hidden by the container PID namespace.
+This is a host-side orchestrator. Model evaluation runs inside the container
+selected by REEX_EVAL_CONTAINER (default: llq-eval), while GPU occupancy is
+sampled from the host so unrelated processes cannot be hidden by the container
+PID namespace.
+
+Repository paths are anchored to this script. The metadata-only abc_lut checkout
+is expected at ../../abc_lut relative to the llama.cpp checkout, alongside
+rx-lm-quant.
 """
 
 from __future__ import annotations
@@ -27,10 +32,10 @@ from pathlib import Path
 from typing import Any
 
 
-REPO = Path("/home/chengxing.zou.srv/projects/rx-lm-quant/llama.cpp")
+REPO = Path(__file__).resolve().parents[3]
 RESULT_ROOT = REPO / "tests/reex/results/ada300_pwnl_lut_qwen35"
 GGUF_MANIFEST = RESULT_ROOT / "artifacts/gguf-manifest.json"
-CONTAINER = "rx-met-zcx"
+CONTAINER = os.environ.get("REEX_EVAL_CONTAINER", "llq-eval")
 BUILDS = {
     "nolut": REPO / "build_cuda_q64_nolut",
     "lut": REPO / "build_cuda_q64_lut",
@@ -646,7 +651,7 @@ def collect_metadata(preflight_result: dict[str, Any]) -> Path:
     metadata_dir.mkdir(parents=True, exist_ok=True)
     git_head = run_checked(["git", "-C", str(REPO), "rev-parse", "HEAD"]).stdout.strip()
     git_status = run_checked(["git", "-C", str(REPO), "status", "--short"]).stdout.splitlines()
-    abc_root = Path("/home/chengxing.zou.srv/projects/abc_lut")
+    abc_root = (REPO / "../../abc_lut").resolve()
     abc_head = run_checked(["git", "-C", str(abc_root), "rev-parse", "HEAD"]).stdout.strip()
     abc_status = run_checked(["git", "-C", str(abc_root), "status", "--short"]).stdout.splitlines()
     versions = {

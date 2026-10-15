@@ -3,8 +3,8 @@
 # Qwen3.5-35B-A3B MoE SmoothQuant + Q64 评测报告
 
 **模型**：Qwen3.5-35B-A3B  
-**实现基线**：llama.cpp `2ba9773d040e5605adae97e1d0139f712659fd26`，分支 `zcx`  
-**环境**：`rx-met-zcx` 容器，NVIDIA H200 NVL  
+**实现基线**：llama.cpp `2ba9773d040e5605adae97e1d0139f712659fd26`\
+**环境**：rx-met 容器，NVIDIA H200 NVL\
 **评测日期**：2026-08-06 至 2026-08-07  
 **评测阶段**：暂停审核点 2 后用户授权的 alpha 扩展，固定 `ctx=512, chunks=8`
 
@@ -52,7 +52,6 @@
 
 | 项目 | 值 |
 | --- | --- |
-| Host | `gpu05` |
 | Kernel | Linux `6.8.0-136-generic` x86_64 |
 | Python | `3.14.6` |
 | PyTorch | `2.9.1+cu128` |
@@ -329,6 +328,9 @@ exec 重跑成功，正式数值来自 `-rerun.log`，不使用失败日志。
 
 ## 6. 可复现命令
 
+以下命令在 rx-lm-quant 仓库下的 `llama.cpp/` 目录执行；相对路径均以该目录为基准。
+示例产物保存在 `./output/qwen35-smoothquant/formal/`，该目录位于 Git 忽略的 `output/` 下。
+
 ### 6.1 Formal calibration 与 HF 导出
 
 alpha 0.80 首次生成 formal cache；其余档位均使用 `--reuse_act_scales`，且每次
@@ -337,20 +339,20 @@ exporter 都重新加载原始 checkpoint：
 ```bash
 python llm_quant/smoothquant/scripts/export_smoothquant_hf.py \
   --model_path /mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B \
-  --output_dir /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/alpha0.80/hf \
+  --output_dir ./output/qwen35-smoothquant/formal/alpha0.80/hf \
   --alpha 0.80 --calibration-mode formal \
   --calib_data /mnt/data1/share/datasets/model_evaluation/pile_val/pile_val_backup.jsonl \
   --device cuda:0 \
-  --act_scales_cache /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/calibration/act_scales.pt
+  --act_scales_cache ./output/qwen35-smoothquant/formal/calibration/act_scales.pt
 
 for SQ_ALPHA in 0.50 0.60 0.70 0.75 0.85; do
   python llm_quant/smoothquant/scripts/export_smoothquant_hf.py \
     --model_path /mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B \
-    --output_dir /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/alpha$SQ_ALPHA/hf \
+    --output_dir ./output/qwen35-smoothquant/formal/alpha$SQ_ALPHA/hf \
     --alpha "$SQ_ALPHA" --calibration-mode formal \
     --calib_data /mnt/data1/share/datasets/model_evaluation/pile_val/pile_val_backup.jsonl \
     --device cuda:0 \
-    --act_scales_cache /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/calibration/act_scales.pt \
+    --act_scales_cache ./output/qwen35-smoothquant/formal/calibration/act_scales.pt \
     --reuse_act_scales
 done
 ```
@@ -395,10 +397,10 @@ python convert_hf_to_gguf.py <HF_DIR> \
 
 ## 7. Artifact 与验证状态
 
-正式 artifact 根目录：
-`/home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal`。
+复现实验的 artifact 根目录（相对于 `llama.cpp/`）：
+`./output/qwen35-smoothquant/formal`。
 
-完整 SHA-256 清单位于 `formal/SHA256SUMS`：
+完整 SHA-256 清单位于 `./output/qwen35-smoothquant/formal/SHA256SUMS`：
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -540,9 +542,9 @@ KLD 不能线性相减，但这组配对可区分误差阶段：
 
 ### 8.5 可复现命令
 
-    python llm_quant/smoothquant/scripts/prototype_qwen35_nonpo2_gguf.py --model-path /mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B --act-scales-cache /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/calibration/act_scales.pt --alpha 0.50 --scale-manifest /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/nonpo2-fp32-direct/alpha0.50/requested-scales.pt --prepare-scales-only --device cuda:0
+    python llm_quant/smoothquant/scripts/prototype_qwen35_nonpo2_gguf.py --model-path /mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B --act-scales-cache ./output/qwen35-smoothquant/formal/calibration/act_scales.pt --alpha 0.50 --scale-manifest ./output/qwen35-smoothquant/formal/nonpo2-fp32-direct/alpha0.50/requested-scales.pt --prepare-scales-only --device cuda:0
 
-    python llm_quant/smoothquant/scripts/prototype_qwen35_nonpo2_gguf.py --model-path /mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B --act-scales-cache /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/calibration/act_scales.pt --alpha 0.50 --scale-manifest /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/nonpo2-fp32-direct/alpha0.50/requested-scales.pt --outfile /home/chengxing.zou.srv/sq_exp/qwen35-smoothquant/formal/nonpo2-fp32-direct/alpha0.50/model-mixed-f32.gguf
+    python llm_quant/smoothquant/scripts/prototype_qwen35_nonpo2_gguf.py --model-path /mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B --act-scales-cache ./output/qwen35-smoothquant/formal/calibration/act_scales.pt --alpha 0.50 --scale-manifest ./output/qwen35-smoothquant/formal/nonpo2-fp32-direct/alpha0.50/requested-scales.pt --outfile ./output/qwen35-smoothquant/formal/nonpo2-fp32-direct/alpha0.50/model-mixed-f32.gguf
 
     ./build_cuda_q64/bin/llama-quantize --token-embedding-type f16 --output-tensor-type f16 --leave-output-tensor model-mixed-f32.gguf model-Q8_0_64.gguf Q8_0_64
 

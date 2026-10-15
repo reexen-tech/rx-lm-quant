@@ -23,7 +23,6 @@ Qwen3.5-9B-f16、Qwen3.5-9B QoQ W4（QSERVE_G64）、Qwen3.5-35B-A3B-Q8_0_64、*
 
 | 项 | 取值 |
 | --- | --- |
-| 机器 | gpu05，`192.168.40.60` |
 | GPU | 1× NVIDIA H200 NVL，sm_90，约 140 GB；评测时卡上常有 vLLM，剩余约 66 GB |
 | 运行 | Docker `nvidia/cuda:12.8.1-devel-ubuntu22.04`，`Release`，`CMAKE_CUDA_ARCHITECTURES=90` |
 | 工具 | 容器内 `/build/bin/llama-perplexity`、`llama-bench`（宿主机 `reex_sage_build_h200`） |
@@ -445,7 +444,7 @@ llama-bench 对 `qserve_g64` 会打印 `unknown, may not work`，类型名没进
 
 | 项 | 取值 |
 | --- | --- |
-| 机器 / GPU | gpu05，1× H200 NVL；**空卡**（评测时 `memory.used=0`，约 143 GB free） |
+| GPU | 1× H200 NVL；**空卡**（评测时 `memory.used=0`，约 143 GB free） |
 | 权重 | `/mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B/GGUF/Qwen3.5-35B-A3B-F16.gguf`（约 65 GiB） |
 | 二进制 | `reex_sage_build_h200`（含 A8W8 + 1a 符号；Docker `nvidia/cuda:12.8.1-runtime-ubuntu22.04`） |
 | 数据 | Wiki / CCI2，同第 0 节：PPL **32×4096**；分布 **64×256** |
