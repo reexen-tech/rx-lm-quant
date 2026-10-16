@@ -2712,6 +2712,9 @@ llm_graph_params llama_context::graph_params(
         /*.n_outputs   =*/ n_outputs,
         /*.cb          =*/ graph_get_cb(),
         /*.res         =*/ res,
+#ifdef REEX_SAGE_A8W8
+        /*.reex_sage_epoch =*/ reex_sage_epoch_for_graph(mctx),
+#endif
     };
 }
 

@@ -8,6 +8,10 @@
 bool reex_sage_fused_decode_supported(const ggml_tensor * dst);
 void reex_sage_fused_decode(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 
+// Q8 decode that Sage owns, but head_dim is outside the supported set.
+// Caller must abort instead of running official Flash Attention.
+bool reex_sage_fused_decode_head_refused(const ggml_tensor * dst);
+
 inline bool reex_sage_try_fused_decode(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     if (!reex_sage_fused_decode_supported(dst)) {
         return false;

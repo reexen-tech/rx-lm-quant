@@ -33,6 +33,22 @@ ggml_tensor * reex_sage_mul_mat_a8w8(
 
 void reex_sage_tag_mm(ggml_tensor * tensor, reex_sage_mm_kind kind, float q_scale_input = 1.0f);
 
+// KV-cache generation. CUDA reuses a packed prefix only while this value is unchanged.
+// FLASH_ATTN_EXT stores it in op_params[6..7], MUL_MAT in op_params[4..5]. 0 means "do not reuse".
+void reex_sage_stamp_epoch(ggml_tensor * node, uint64_t epoch);
+
+// V layout is written by the graph. CUDA does not infer it from strides.
+// 0 unset, 1 FA (token on ne[1]), 2 transposed.
+enum reex_sage_v_layout : int32_t {
+    REEX_SAGE_V_UNSET = 0,
+    REEX_SAGE_V_FA    = 1,
+    REEX_SAGE_V_TRANS = 2,
+};
+
+// FLASH_ATTN_EXT: op_params[8]=layout [9]=layer+1 [10]=swa
+// MUL_MAT:        op_params[6]=layout [7]=layer+1 [8]=swa
+void reex_sage_stamp_meta(ggml_tensor * node, int layout, int il, bool swa);
+
 void reex_sage_attach_mask(ggml_tensor * tensor, ggml_tensor * mask);
 
 // Returns 1.0 only when the CUDA QK kernel will apply kq_scale itself.

@@ -1,5 +1,6 @@
 #include "reex_sage_fused_prefill.cuh"
 #include "reex_sage_quant.cuh"
+#include "reex_sage_registry.cuh"
 
 #include <mma.h>
 
@@ -11,13 +12,14 @@
 namespace {
 
 constexpr int REEX_SAGE_MAX_D = 256;
-constexpr int REEX_SAGE_MAX_K = 4096;
 constexpr int REEX_SAGE_VISION_MAX_K = 16384;
 constexpr int REEX_SAGE_TC_TILE = 16;
 constexpr int REEX_SAGE_TC_BM = 64;
 constexpr int REEX_SAGE_TC_BN = 64;
 constexpr int REEX_SAGE_TC_THREADS = 128;
-constexpr int REEX_SAGE_K_SPLIT = REEX_SAGE_MAX_K;
+// Split-K group. Prefill walks the full KV length in these groups; the
+// group size is not a context cap.
+constexpr int REEX_SAGE_K_SPLIT = 4096;
 constexpr float REEX_SAGE_NEG = -1.0e30f;
 
 static __device__ __forceinline__ size_t reex_sage_head_row(
@@ -548,43 +550,100 @@ __global__ void reex_sage_prefill_combine_kernel(
     }
 }
 
-constexpr int REEX_SAGE_PREFILL_SLOTS = 48;
+// Fingerprint of a packed prefix. Four channels per token, K and V both mixed in.
+__global__ void reex_sage_prefill_prefix_hash(
+        const char * data, unsigned long long * out,
+        const ggml_type type, const int dim, const int n_tok, const unsigned long long salt,
+        const size_t nb0, const size_t nb1, const size_t nb2, const size_t nb3) {
+    const int kv_head = (int) blockIdx.x;
+    const int batch = (int) blockIdx.y;
+    const char * ptr = data + batch * nb3 + kv_head * nb2;
+    const int cs[4] = {
+        0,
+        dim > 1 ? dim / 2 : 0,
+        dim > 1 ? dim - 1 : 0,
+        dim > 32 ? 32 : 0,
+    };
+    unsigned long long h = 1469598103934665603ull ^ salt;
+    for (int t = (int) threadIdx.x; t < n_tok; t += (int) blockDim.x) {
+        for (int k = 0; k < 4; ++k) {
+            const int c = cs[k];
+            const float v = reex_sage_load_channel(ptr, type, nb0, nb1, t, c);
+            h ^= (unsigned long long) __float_as_uint(v) + (unsigned long long) (t * 131 + c + 1);
+            h *= 1099511628211ull;
+        }
+    }
+    __shared__ unsigned long long buf[128];
+    buf[threadIdx.x] = h;
+    __syncthreads();
+    for (int stride = 64; stride > 0; stride >>= 1) {
+        if ((int) threadIdx.x < stride) {
+            buf[threadIdx.x] ^= buf[threadIdx.x + stride];
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        atomicXor(out, buf[0] ^ (salt * 0x9e3779b97f4a7c15ull * (unsigned long long) (kv_head + 1 + batch * 17)));
+    }
+}
 
-struct reex_sage_prefill_slot {
-    const void * k_ptr = nullptr;
-    int d = 0;
-    int dv = 0;
-    int n_kv = 0;
-    int batch = 0;
-    int cap_nk = 0;
-    int packed_nk = 0;
-    int p_block = 0;
-    int8_t * k8 = nullptr;
-    float * k_scale = nullptr;
-    float * k_mean = nullptr;
-    int * k_count = nullptr;
-    int8_t * v8 = nullptr;
-    float * v_scale = nullptr;
-};
-
-static reex_sage_prefill_slot g_reex_sage_prefill_slots[REEX_SAGE_PREFILL_SLOTS];
+using reex_sage_prefill_slot = reex_sage_reg_slot;
 
 static int reex_sage_next_cap(int nk) {
     int cap = 256;
-    while (cap < nk) {
+    // 2^30 is the last power of two that fits in a signed int. Stop before doubling past it.
+    while (cap < nk && cap <= (1 << 29)) {
         cap *= 2;
     }
-    return cap > REEX_SAGE_MAX_K ? REEX_SAGE_MAX_K : cap;
+    if (cap >= nk) {
+        return cap;
+    }
+    const int rounded = nk > 2147483584 ? nk : ((nk + 63) & ~63);
+    return rounded > 0 ? rounded : nk;
 }
 
 static void reex_sage_prefill_slot_release(reex_sage_prefill_slot & slot) {
-    cudaFree(slot.k8);
-    cudaFree(slot.k_scale);
-    cudaFree(slot.k_mean);
-    cudaFree(slot.k_count);
-    cudaFree(slot.v8);
-    cudaFree(slot.v_scale);
-    slot = {};
+    reex_sage_reg_release(slot);
+}
+
+static void reex_sage_prefill_hash_prepare(reex_sage_prefill_slot & slot) {
+    if (slot.d_hash == nullptr) {
+        CUDA_CHECK(cudaMalloc(&slot.d_hash, sizeof(unsigned long long)));
+    }
+    if (slot.h_hash == nullptr) {
+        CUDA_CHECK(cudaHostAlloc((void **) &slot.h_hash, sizeof(unsigned long long), cudaHostAllocPortable));
+    }
+    if (slot.hash_ev == nullptr) {
+        CUDA_CHECK(cudaEventCreateWithFlags(&slot.hash_ev, cudaEventDisableTiming));
+    }
+}
+
+static unsigned long long reex_sage_prefill_hash_collect(reex_sage_prefill_slot & slot) {
+    if (!slot.hash_pending) {
+        return 0;
+    }
+    CUDA_CHECK(cudaEventSynchronize(slot.hash_ev));
+    slot.hash_pending = false;
+    return *slot.h_hash;
+}
+
+static void reex_sage_prefill_hash_queue(
+        cudaStream_t stream, reex_sage_prefill_slot & slot,
+        const char * k_data, const ggml_type k_type, const int D,
+        const char * v_data, const ggml_type v_type, const int DV,
+        const int n_tok, const int n_kv_head, const int n_batch,
+        const size_t k_nb0, const size_t k_nb1, const size_t k_nb2, const size_t k_nb3,
+        const size_t v_nb0, const size_t v_nb1, const size_t v_nb2, const size_t v_nb3) {
+    CUDA_CHECK(cudaMemsetAsync(slot.d_hash, 0, sizeof(unsigned long long), stream));
+    reex_sage_prefill_prefix_hash<<<dim3((unsigned) n_kv_head, (unsigned) n_batch), 128, 0, stream>>>(
+        k_data, slot.d_hash, k_type, D, n_tok, 0x10001ull,
+        k_nb0, k_nb1, k_nb2, k_nb3);
+    reex_sage_prefill_prefix_hash<<<dim3((unsigned) n_kv_head, (unsigned) n_batch), 128, 0, stream>>>(
+        v_data, slot.d_hash, v_type, DV, n_tok, 0x20002ull,
+        v_nb0, v_nb1, v_nb2, v_nb3);
+    CUDA_CHECK(cudaMemcpyAsync(slot.h_hash, slot.d_hash, sizeof(unsigned long long), cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaEventRecord(slot.hash_ev, stream));
+    slot.hash_pending = true;
 }
 
 static void reex_sage_prefill_slot_ensure(
@@ -613,19 +672,8 @@ static void reex_sage_prefill_slot_ensure(
     slot.packed_nk = 0;
 }
 
-static reex_sage_prefill_slot & reex_sage_prefill_slot_for(const void * k_ptr) {
-    for (int i = 0; i < REEX_SAGE_PREFILL_SLOTS; ++i) {
-        if (g_reex_sage_prefill_slots[i].k_ptr == k_ptr) {
-            return g_reex_sage_prefill_slots[i];
-        }
-    }
-    for (int i = 0; i < REEX_SAGE_PREFILL_SLOTS; ++i) {
-        if (g_reex_sage_prefill_slots[i].k_ptr == nullptr) {
-            return g_reex_sage_prefill_slots[i];
-        }
-    }
-    reex_sage_prefill_slot_release(g_reex_sage_prefill_slots[0]);
-    return g_reex_sage_prefill_slots[0];
+static reex_sage_prefill_slot & reex_sage_prefill_slot_for(const void * k_ptr, int layer) {
+    return reex_sage_reg_acquire(REEX_SAGE_SLOT_PREFILL, k_ptr, layer);
 }
 
 static size_t reex_sage_prefill_smem(const int dv) {
@@ -856,16 +904,26 @@ void reex_sage_vision(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
 #ifdef REEX_SAGE_A8W8
 bool reex_sage_fused_prefill_required(const ggml_tensor * dst) {
-    if (!reex_sage_a8w8_cuda() || !reex_sage_fused_prefill_enabled() || dst == nullptr ||
-        dst->op != GGML_OP_FLASH_ATTN_EXT) {
+    if (!reex_sage_a8w8_cuda() || dst == nullptr || dst->op != GGML_OP_FLASH_ATTN_EXT) {
         return false;
     }
     const ggml_tensor * q = dst->src[0];
     const ggml_tensor * k = dst->src[1];
     const ggml_tensor * v = dst->src[2];
-    return q != nullptr && k != nullptr && v != nullptr &&
-        k->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0 &&
-        q->ne[1] >= 64;
+    if (q == nullptr || k == nullptr || v == nullptr ||
+        k->type != GGML_TYPE_Q8_0 || v->type != GGML_TYPE_Q8_0 ||
+        q->ne[1] < 64) {
+        return false;
+    }
+    // try_fused_prefill already returned false. Q8 long prefill must not enter official FA.
+    const int d = (int) q->ne[0];
+    const int dv = (int) v->ne[0];
+    if (d > REEX_SAGE_MAX_D || dv > REEX_SAGE_MAX_D) {
+        GGML_ABORT("reex_sage: prefill head_dim D=%d DV=%d exceeds supported %d; refusing official FA fallback\n",
+                   d, dv, REEX_SAGE_MAX_D);
+    }
+    GGML_ABORT("reex_sage: Q8 long prefill must stay on Sage; refusing official FA fallback\n");
+    return false;
 }
 
 bool reex_sage_fused_prefill_supported(const ggml_tensor * dst) {
@@ -891,12 +949,15 @@ bool reex_sage_fused_prefill_supported(const ggml_tensor * dst) {
         q->ne[0] <= REEX_SAGE_MAX_D && v->ne[0] <= REEX_SAGE_MAX_D &&
         q->ne[0] == v->ne[0] &&
         (q->ne[0] % REEX_SAGE_QK) == 0 && (v->ne[0] % REEX_SAGE_QK) == 0 &&
-        k->ne[1] <= REEX_SAGE_MAX_K &&
+        k->ne[1] > 0 &&
         q->ne[2] % k->ne[2] == 0 &&
         max_bias == 0.0f && logit_softcap == 0.0f;
 }
 
 void reex_sage_fused_prefill(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    if (reex_sage_node_layout(dst) != REEX_SAGE_V_FA) {
+        GGML_ABORT("reex_sage: fused prefill requires the graph to stamp FA V layout\n");
+    }
     const ggml_tensor * q = dst->src[0];
     const ggml_tensor * k = dst->src[1];
     const ggml_tensor * v = dst->src[2];
@@ -928,16 +989,55 @@ void reex_sage_fused_prefill(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
     ggml_cuda_pool_alloc<float> qdot_alloc(ctx.pool(), heads_q * NQ);
 
     const int cap_nk = reex_sage_next_cap(NK);
-    reex_sage_prefill_slot & slot = reex_sage_prefill_slot_for(k->data);
-    reex_sage_prefill_slot_ensure(slot, cap_nk, D, DV, n_kv_head, n_batch, p_block);
-    slot.k_ptr = k->data;
-    int old_nk = slot.packed_nk;
-    if (old_nk > NK || old_nk < 0) {
-        old_nk = 0;
-        CUDA_CHECK(cudaMemsetAsync(slot.k_count, 0, size_t(n_kv_head) * n_batch * sizeof(int), ctx.stream()));
+    cudaStreamCaptureStatus capture = cudaStreamCaptureStatusNone;
+    CUDA_CHECK(cudaStreamIsCapturing(ctx.stream(), &capture));
+    const int sage_layer = reex_sage_node_layer(dst);
+    const int sage_swa = reex_sage_node_swa(dst);
+    reex_sage_prefill_slot & slot = reex_sage_prefill_slot_for(k->data, sage_layer);
+    const uint64_t node_epoch = reex_sage_node_epoch(dst);
+    const bool epoch_ok = node_epoch != 0 && slot.epoch == node_epoch;
+    int force = (reex_sage_recompute_enabled() || !epoch_ok || n_batch > 1 || sage_swa) ? 1 : 0;
+    if (force) {
+        slot.packed_nk = 0;
     }
-    const int n_pack = NK - old_nk;
-    const int blk0 = old_nk / p_block;
+    unsigned long long saved_hash = 0;
+    int saved_nk = 0;
+    if (reex_sage_prefix_hash_enabled() && capture != cudaStreamCaptureStatusActive && slot.hash_pending) {
+        saved_hash = reex_sage_prefill_hash_collect(slot);
+        saved_nk = slot.packed_nk;
+    }
+    reex_sage_prefill_slot_ensure(slot, cap_nk, D, DV, n_kv_head, n_batch, p_block);
+    reex_sage_reg_bind(slot, REEX_SAGE_SLOT_PREFILL, k->data, sage_layer, node_epoch);
+    if (reex_sage_prefix_hash_enabled() && capture != cudaStreamCaptureStatusActive) {
+        reex_sage_prefill_hash_prepare(slot);
+        if (slot.packed_nk > 0 && NK > slot.packed_nk && saved_nk == slot.packed_nk) {
+            reex_sage_prefill_hash_queue(
+                ctx.stream(), slot,
+                (const char *) k->data, k->type, D,
+                (const char *) v->data, v->type, DV,
+                slot.packed_nk, n_kv_head, n_batch,
+                k->nb[0], k->nb[1], k->nb[2], k->nb[3],
+                v->nb[0], v->nb[1], v->nb[2], v->nb[3]);
+            const unsigned long long now = reex_sage_prefill_hash_collect(slot);
+            if (now != saved_hash) {
+                slot.packed_nk = 0;
+                force = 1;
+            }
+        }
+    }
+    // Mean is always a full scan. Growth of more than one token rebuilds.
+    const int prev_last = (!force && slot.packed_nk > 0) ? slot.packed_nk - 1 : -1;
+    const int length_act = reex_sage_pack_act(
+        force, prev_last, NK > 0 ? NK - 1 : -1, 1, n_batch, sage_swa);
+    const int causal = length_act == REEX_SAGE_PACK_REBUILD || capture == cudaStreamCaptureStatusActive
+        ? 1
+        : reex_sage_prefix_causal(
+            ctx.stream(), mask_ptr, (int) mask_type, mask_nb0, mask_nb1, n_q_mask, NK);
+    const int k_from = reex_sage_t_off(slot.packed_nk, NK, force, n_batch, sage_swa, causal, 1);
+    const int v_from = reex_sage_t_off(slot.packed_nk, NK, force, n_batch, sage_swa, causal, p_block);
+    const int n_k_pack = NK - k_from;
+    const int n_v_pack = NK - v_from;
+    const int blk0 = v_from / p_block;
     const int n_v_stride = (slot.cap_nk + p_block - 1) / p_block;
     const int n_blk_launch = n_v_blocks - blk0;
 
@@ -954,25 +1054,36 @@ void reex_sage_fused_prefill(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
     reex_sage_prefill_k_mean_kernel<<<dim3((unsigned) n_kv_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
         (const char *) k->data, slot.k_mean, slot.k_count,
         mask_ptr, mask_type, mask_nb0, mask_nb1, n_q_mask,
-        k->type, D, NK, old_nk, n_kv_head, k->nb[0], k->nb[1], k->nb[2], k->nb[3]);
+        k->type, D, NK, 0, n_kv_head, k->nb[0], k->nb[1], k->nb[2], k->nb[3]);
     reex_sage_prefill_pack_q_kernel<<<dim3((unsigned) NQ, (unsigned) n_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
         (const char *) q->data, slot.k_mean, q8_alloc.get(), qsc_alloc.get(), qdot_alloc.get(),
         scale, D, NQ, n_head, gqa, n_kv_head, q->nb[0], q->nb[1], q->nb[2], q->nb[3]);
-    if (n_pack > 0) {
-        reex_sage_prefill_pack_k_kernel<<<dim3((unsigned) n_pack, (unsigned) n_kv_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
+    if (n_k_pack > 0) {
+        reex_sage_prefill_pack_k_kernel<<<dim3((unsigned) n_k_pack, (unsigned) n_kv_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
             (const char *) k->data, slot.k8, slot.k_scale,
-            k->type, D, NK, slot.cap_nk, old_nk, n_kv_head,
+            k->type, D, NK, slot.cap_nk, k_from, n_kv_head,
             k->nb[0], k->nb[1], k->nb[2], k->nb[3]);
-        if (n_blk_launch > 0) {
-            reex_sage_prefill_v_scale_kernel<<<dim3((unsigned) n_blk_launch, (unsigned) n_kv_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
-                (const char *) v->data, slot.v_scale,
-                mask_ptr, mask_type, mask_nb0, mask_nb1, n_q_mask,
-                v->type, DV, NK, n_kv_head, n_v_stride, blk0, p_block,
-                v->nb[0], v->nb[1], v->nb[2], v->nb[3]);
-        }
-        reex_sage_prefill_pack_v_kernel<<<dim3((unsigned) n_pack, (unsigned) n_kv_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
+    }
+    if (n_blk_launch > 0) {
+        reex_sage_prefill_v_scale_kernel<<<dim3((unsigned) n_blk_launch, (unsigned) n_kv_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
+            (const char *) v->data, slot.v_scale,
+            mask_ptr, mask_type, mask_nb0, mask_nb1, n_q_mask,
+            v->type, DV, NK, n_kv_head, n_v_stride, blk0, p_block,
+            v->nb[0], v->nb[1], v->nb[2], v->nb[3]);
+    }
+    if (n_v_pack > 0) {
+        reex_sage_prefill_pack_v_kernel<<<dim3((unsigned) n_v_pack, (unsigned) n_kv_head, (unsigned) n_batch), 256, 0, ctx.stream()>>>(
             (const char *) v->data, slot.v_scale, slot.v8,
-            v->type, DV, NK, slot.cap_nk, n_kv_head, n_v_stride, old_nk, p_block,
+            v->type, DV, NK, slot.cap_nk, n_kv_head, n_v_stride, v_from, p_block,
+            v->nb[0], v->nb[1], v->nb[2], v->nb[3]);
+    }
+    if (reex_sage_prefix_hash_enabled() && capture != cudaStreamCaptureStatusActive) {
+        reex_sage_prefill_hash_queue(
+            ctx.stream(), slot,
+            (const char *) k->data, k->type, D,
+            (const char *) v->data, v->type, DV,
+            NK, n_kv_head, n_batch,
+            k->nb[0], k->nb[1], k->nb[2], k->nb[3],
             v->nb[0], v->nb[1], v->nb[2], v->nb[3]);
     }
     slot.packed_nk = NK;

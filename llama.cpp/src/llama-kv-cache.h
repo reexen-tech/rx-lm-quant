@@ -142,6 +142,12 @@ public:
 
     void clear(bool data) override;
 
+#ifdef REEX_SAGE_A8W8
+    // Changes when this cache is cleared, trimmed, shifted, or overwritten.
+    // Sage reuses a packed prefix only while the value stays the same. 0 is unused.
+    uint64_t reex_sage_epoch() const;
+#endif
+
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
     void seq_cp  (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) override;
     void seq_keep(llama_seq_id seq_id)                                                          override;
@@ -352,6 +358,11 @@ public:
     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
 
 private:
+#ifdef REEX_SAGE_A8W8
+    uint64_t reex_sage_epoch_ = 0;
+    void reex_sage_epoch_bump();
+#endif
+
     const llama_model & model;
     const llama_hparams & hparams;
 
@@ -517,6 +528,10 @@ public:
     //
 
     uint32_t get_n_kv() const;
+
+#ifdef REEX_SAGE_A8W8
+    uint64_t reex_sage_epoch() const { return kv ? kv->reex_sage_epoch() : 0; }
+#endif
 
     ggml_type type_k() const;
     ggml_type type_v() const;

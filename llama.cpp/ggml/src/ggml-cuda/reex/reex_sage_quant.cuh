@@ -201,6 +201,25 @@ static inline bool reex_sage_env_on(const char * value) {
                                 std::strcmp(value, "true") == 0);
 }
 
+// Same slots as reex_sage_stamp_epoch. 0 means the graph did not name a KV-cache generation.
+static inline uint64_t reex_sage_node_epoch(const ggml_tensor * node) {
+    if (node == nullptr) {
+        return 0;
+    }
+    int idx = -1;
+    if (node->op == GGML_OP_FLASH_ATTN_EXT) {
+        idx = 6;
+    } else if (node->op == GGML_OP_MUL_MAT) {
+        idx = 4;
+    }
+    if (idx < 0) {
+        return 0;
+    }
+    const uint32_t lo = (uint32_t) node->op_params[idx];
+    const uint32_t hi = (uint32_t) node->op_params[idx + 1];
+    return (uint64_t) lo | ((uint64_t) hi << 32);
+}
+
 // Runtime default is OFF. Enable with LLAMA_REEX_SAGE_A8W8=1.
 static inline bool reex_sage_a8w8_cuda() {
     static const bool on = []() {

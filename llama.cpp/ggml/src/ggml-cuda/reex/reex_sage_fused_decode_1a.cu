@@ -18,7 +18,6 @@
 namespace {
 
 constexpr int REEX_1A_MAX_D = 256;
-constexpr int REEX_1A_MAX_K = 4096;
 constexpr int REEX_1A_QK = 32;
 
 // QK: INT8×INT8 → INT32 MAC per Q8_0 block along head_dim, then × k_d.
@@ -44,6 +43,7 @@ __global__ void reex_sage_decode_i8v_kernel(
         const char * q_data, const char * k_data,
         const int8_t * v_payload, const float * v_scale,
         const char * mask_data, float * dst_data,
+        float * logits_all, int8_t * p8_all, float * pscale_all,
         const int D, const int DV, const int NK, const int GQA,
         const int n_embd_gqa,
         const size_t q_nb2, const size_t q_nb3,
@@ -59,10 +59,14 @@ __global__ void reex_sage_decode_i8v_kernel(
 
     __shared__ float q[REEX_1A_MAX_D];
     __shared__ int8_t q8[REEX_1A_MAX_D];
-    __shared__ float logits[REEX_1A_MAX_K];
-    __shared__ int8_t p8[REEX_1A_MAX_K];
-    __shared__ float pscale[REEX_1A_MAX_K / REEX_1A_QK];
     __shared__ float reduce;
+
+    const int n_head = int(gridDim.x);
+    const size_t qrow = size_t(batch) * n_head + head;
+    const int n_ps = (NK + REEX_1A_QK - 1) / REEX_1A_QK;
+    float * logits = logits_all + qrow * NK;
+    int8_t * p8 = p8_all + qrow * NK;
+    float * pscale = pscale_all + qrow * n_ps;
 
     const char * q_ptr = q_data + batch*q_nb3 + head*q_nb2;
     const int kv_head = head / GQA;
@@ -157,7 +161,7 @@ bool reex_sage_fused_decode_per_channel_v_supported(
         int nk, int dv) {
     return q != nullptr && k != nullptr && v_payload != nullptr && v_scale != nullptr &&
         q->ne[1] == 1 && q->ne[0] <= REEX_1A_MAX_D && dv <= REEX_1A_MAX_D &&
-        nk > 0 && nk <= REEX_1A_MAX_K &&
+        nk > 0 &&
         k->type == GGML_TYPE_Q8_0 && q->type == GGML_TYPE_F32;
 }
 
@@ -174,11 +178,18 @@ void reex_sage_fused_decode_per_channel_v(
     const int gqa = int(q->ne[2] / k->ne[2]);
     float scale = 1.0f;
     memcpy(&scale, dst->op_params, sizeof(float));
-    const dim3 grid((unsigned) q->ne[2], (unsigned) q->ne[3], 1);
+    const int n_head = int(q->ne[2]);
+    const int n_batch = int(q->ne[3]);
+    const int n_ps = (NK + REEX_1A_QK - 1) / REEX_1A_QK;
+    ggml_cuda_pool_alloc<float> logits_alloc(ctx.pool(), size_t(n_head) * n_batch * NK);
+    ggml_cuda_pool_alloc<int8_t> p8_alloc(ctx.pool(), size_t(n_head) * n_batch * NK);
+    ggml_cuda_pool_alloc<float> ps_alloc(ctx.pool(), size_t(n_head) * n_batch * n_ps);
+    const dim3 grid((unsigned) n_head, (unsigned) n_batch, 1);
     reex_sage_decode_i8v_kernel<false><<<grid, 256, 0, ctx.stream()>>>(
         (const char *) q->data, (const char *) k->data,
         v_payload, v_scale,
         mask ? (const char *) mask->data : nullptr, (float *) dst->data,
+        logits_alloc.get(), p8_alloc.get(), ps_alloc.get(),
         D, DV, NK, gqa, n_embd_gqa, q->nb[2], q->nb[3], k->nb[1], k->nb[2], k->nb[3],
         mask ? mask->nb[0] : 0,
         dst->nb[0], dst->nb[1], dst->nb[3], scale);
