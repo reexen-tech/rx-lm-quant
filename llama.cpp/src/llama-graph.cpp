@@ -2935,6 +2935,22 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
     return pos_bias;
 }
 
+#ifdef REEX_SAGE_A8W8
+uint64_t reex_sage_epoch_for_graph(const llama_memory_context_i * mctx) {
+    if (mctx == nullptr) {
+        return 0;
+    }
+    if (const auto * kv = dynamic_cast<const llama_kv_cache_context *>(mctx)) {
+        return kv->reex_sage_epoch();
+    }
+    if (const auto * hybrid = dynamic_cast<const llama_memory_hybrid_context *>(mctx)) {
+        const llama_kv_cache_context * attn = hybrid->get_attn();
+        return attn ? attn->reex_sage_epoch() : 0;
+    }
+    return 0;
+}
+#endif
+
 ggml_tensor * llm_graph_context::build_attn_mha(
          ggml_tensor * q,
          ggml_tensor * k,
@@ -2948,6 +2964,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
                  int   il,
          ggml_tensor * tq_q_scale_inv) const {
     const bool v_trans = v->nb[1] > v->nb[2];
+#ifdef REEX_SAGE_A8W8
+    // Sampled before permute. FA transpose and the non-FA cont(transpose) update it.
+    int sage_v_layout = v_trans ? REEX_SAGE_V_TRANS : REEX_SAGE_V_FA;
+#endif
 
     // split the batch into streams if needed
     const auto n_stream = k->ne[3];
@@ -3017,6 +3037,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         if (v_trans) {
             v = ggml_transpose(ctx0, v);
         }
+#ifdef REEX_SAGE_A8W8
+        sage_v_layout = REEX_SAGE_V_FA;
+#endif
 
         // this can happen when KV cache is not used (e.g. an embedding model with non-causal attn)
         if (k->type == GGML_TYPE_F32) {
@@ -3055,6 +3078,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         GGML_ASSERT(n_kv_max >= 0 && n_kv_max <= INT32_MAX);
         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
         ggml_prec_set_acc(cur, GGML_PREC_F32);
+#ifdef REEX_SAGE_A8W8
+        reex_sage_stamp_epoch(cur, reex_sage_epoch_for_graph(mctx));
+        reex_sage_stamp_meta(cur, sage_v_layout, il, hparams.is_swa(il));
+#endif
 
         if (v_mla) {
 #if 0
@@ -3141,6 +3168,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         // === REEX_SAGE BEGIN ===
         reex_sage_tag_mm(kq, REEX_SAGE_MM_QK, kq_scale);
         reex_sage_attach_mask(kq, kq_mask);
+        reex_sage_stamp_epoch(kq, reex_sage_epoch_for_graph(mctx));
+        reex_sage_stamp_meta(kq, REEX_SAGE_V_UNSET, il, hparams.is_swa(il));
         // === REEX_SAGE END ===
 #endif
         kq = reex_cast_bf16(kq);
@@ -3189,6 +3218,9 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             if (!(reex_sage_a8w8_enabled() && ggml_is_quantized(v->type))) {
 #endif
                 v = ggml_cont(ctx0, ggml_transpose(ctx0, v));
+#ifdef REEX_SAGE_A8W8
+                sage_v_layout = REEX_SAGE_V_TRANS;
+#endif
                 cb(v, "v_cont", il);
 #ifdef REEX_SAGE_A8W8
             }
@@ -3199,6 +3231,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         // === REEX_SAGE BEGIN ===
         ggml_tensor * kqv = reex_sage_mul_mat_a8w8(ctx0, v, kq, REEX_SAGE_MM_PV);
         reex_sage_attach_mask(kqv, kq_mask);
+        reex_sage_stamp_epoch(kqv, reex_sage_epoch_for_graph(mctx));
+        reex_sage_stamp_meta(kqv, sage_v_layout, il, hparams.is_swa(il));
         // === REEX_SAGE END ===
 #else
         ggml_tensor * kqv = ggml_mul_mat(ctx0, v, kq);

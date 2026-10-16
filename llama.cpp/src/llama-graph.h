@@ -778,6 +778,10 @@ using llm_graph_cb = std::function<void(const llama_ubatch & ubatch, ggml_tensor
 
 class llm_graph_result;
 
+#ifdef REEX_SAGE_A8W8
+uint64_t reex_sage_epoch_for_graph(const llama_memory_context_i * mctx);
+#endif
+
 struct llm_graph_params {
     llm_arch arch = LLM_ARCH_UNKNOWN;
 
@@ -821,6 +825,11 @@ struct llm_graph_params {
     llm_graph_cb cb;
 
     llm_graph_result * res;
+
+#ifdef REEX_SAGE_A8W8
+    // Sage packed prefixes are valid only for this KV-cache generation.
+    uint64_t reex_sage_epoch = 0;
+#endif
 
     // return true if the "other" params would result in a graph with the same topology as with the current params
     //   having the same topology allows us to reuse the graph in some cases
@@ -883,6 +892,12 @@ struct llm_graph_params {
         if (cparams.nextn_layer_offset != other.cparams.nextn_layer_offset) {
             return false;
         }
+
+#ifdef REEX_SAGE_A8W8
+        if (reex_sage_epoch != other.reex_sage_epoch) {
+            return false;
+        }
+#endif
 
         return
             cparams.embeddings              == other.cparams.embeddings              &&

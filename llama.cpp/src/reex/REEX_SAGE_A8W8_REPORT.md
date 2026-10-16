@@ -556,7 +556,7 @@ Decode 相对 FA 的 KLD 从 0.000785 降到 **0.000132**（约 **1/6**），不
 | Wiki | `/mnt/data1/share/datasets/model_evaluation/wikitext-103-v1/test-00000-of-00001.raw` |
 | CCI2 | `/mnt/data1/share/datasets/model_evaluation/CCI2-Data/data/cci2-00000-of-00178.ppl32x4096.raw` |
 | 35B-F16 日志 | `reex_sage_e2e/ppl_35b_f16/` |
-| 实现限制 | `head_dim ≤ 256`，`NK ≤ 4096` |
+| 实现限制 | `head_dim ≤ 256`（超出拒绝）。Prefill K 分组 4096，上下文跟随模型 |
 | 未做 | CCI2 全集、thu-ml 数值对齐、Softmax 定点 |
 
 ## 附录 B：第 7 节命令模板

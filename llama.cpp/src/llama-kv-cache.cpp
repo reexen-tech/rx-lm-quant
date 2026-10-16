@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -24,6 +25,25 @@
 static bool ggml_is_power_of_2(int n) {
     return (n & (n - 1)) == 0;
 }
+
+#ifdef REEX_SAGE_A8W8
+static uint64_t reex_sage_kv_epoch_new() {
+    static std::atomic<uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
+uint64_t llama_kv_cache::reex_sage_epoch() const {
+    return other ? other->reex_sage_epoch() : reex_sage_epoch_;
+}
+
+void llama_kv_cache::reex_sage_epoch_bump() {
+    if (other) {
+        other->reex_sage_epoch_bump();
+        return;
+    }
+    reex_sage_epoch_ = reex_sage_kv_epoch_new();
+}
+#endif
 
 // orthonormal Walsh-Hadamard rotation matrix
 // note: res^2 == I
@@ -106,6 +126,11 @@ llama_kv_cache::llama_kv_cache(
     other(static_cast<llama_kv_cache *>(mem_other)),
     v_cells_impl(other ? other->v_cells_impl : std::make_shared<llama_kv_cells_vec>()),
     v_cells(*v_cells_impl) {
+#ifdef REEX_SAGE_A8W8
+    if (!other) {
+        reex_sage_epoch_bump();
+    }
+#endif
 
     // shared cells view the source cache's K/V tensors, so the cell count
     // follows the source allocation: a fitted target can be smaller than the
@@ -605,6 +630,9 @@ void llama_kv_cache::clear(bool data) {
         }
 #endif
     }
+#ifdef REEX_SAGE_A8W8
+    reex_sage_epoch_bump();
+#endif
 }
 
 bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
@@ -624,6 +652,8 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
         p1 = std::numeric_limits<llama_pos>::max();
     }
 
+    bool removed = false;
+
     if (seq_id >= 0) {
         auto & cells = v_cells[seq_to_stream[seq_id]];
         auto & head  = v_heads[seq_to_stream[seq_id]];
@@ -636,6 +666,7 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
             }
 
             if (cells.seq_has(i, seq_id) && cells.seq_rm(i, seq_id)) {
+                removed = true;
                 if (new_head == cells.size()) {
                     new_head = i;
                 }
@@ -659,7 +690,10 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
                     continue;
                 }
 
-                cells.rm(i);
+                if (!cells.is_empty(i)) {
+                    removed = true;
+                    cells.rm(i);
+                }
 
                 if (new_head == cells.size()) {
                     new_head = i;
@@ -673,6 +707,11 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
         }
     }
 
+#ifdef REEX_SAGE_A8W8
+    if (removed) {
+        reex_sage_epoch_bump();
+    }
+#endif
     return true;
 }
 
@@ -716,6 +755,9 @@ void llama_kv_cache::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, ll
             }
         }
 
+#ifdef REEX_SAGE_A8W8
+        reex_sage_epoch_bump();
+#endif
         return;
     }
 
@@ -763,6 +805,10 @@ void llama_kv_cache::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, ll
 
     v_heads[s1] = v_heads[s0];
 
+#ifdef REEX_SAGE_A8W8
+    reex_sage_epoch_bump();
+#endif
+
     //for (uint32_t s = 0; s < n_stream; ++s) {
     //    LLAMA_LOG_WARN("%s: seq %d: min = %d, max = %d\n", __func__, s, v_cells[s].seq_pos_min(s), v_cells[s].seq_pos_max(s));
     //}
@@ -780,9 +826,11 @@ void llama_kv_cache::seq_keep(llama_seq_id seq_id) {
     auto & head  = v_heads[seq_to_stream[seq_id]];
 
     uint32_t new_head = cells.size();
+    bool removed = false;
 
     for (uint32_t i = 0; i < cells.size(); ++i) {
         if (cells.seq_keep(i, seq_id)) {
+            removed = true;
             if (new_head == cells.size()) {
                 new_head = i;
             }
@@ -793,6 +841,11 @@ void llama_kv_cache::seq_keep(llama_seq_id seq_id) {
     if (new_head != cells.size() && new_head < head) {
         head = new_head;
     }
+#ifdef REEX_SAGE_A8W8
+    if (removed) {
+        reex_sage_epoch_bump();
+    }
+#endif
 }
 
 void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
@@ -812,6 +865,7 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
     }
 
     uint32_t new_head = cells.size();
+    bool shifted = false;
 
     if (p0 < 0) {
         p0 = 0;
@@ -833,6 +887,7 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
 
         if (cells.seq_has(i, seq_id)) {
             if (cells.pos_add(i, shift)) {
+                shifted = true;
                 if (new_head == cells.size()) {
                     new_head = i;
                 }
@@ -843,6 +898,11 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
     // If we freed up a slot, set head to it so searching can start there.
     // Otherwise we just start the next search from the beginning.
     head = new_head != cells.size() ? new_head : 0;
+#ifdef REEX_SAGE_A8W8
+    if (shifted) {
+        reex_sage_epoch_bump();
+    }
+#endif
 }
 
 void llama_kv_cache::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, int d) {
@@ -873,6 +933,7 @@ void llama_kv_cache::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, in
         return;
     }
 
+    bool changed = false;
     for (uint32_t i = 0; i < cells.size(); ++i) {
         if (!cells.pos_in(i, p0, p1)) {
             continue;
@@ -880,8 +941,14 @@ void llama_kv_cache::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, in
 
         if (cells.seq_has(i, seq_id)) {
             cells.pos_div(i, d);
+            changed = true;
         }
     }
+#ifdef REEX_SAGE_A8W8
+    if (changed) {
+        reex_sage_epoch_bump();
+    }
+#endif
 }
 
 llama_pos llama_kv_cache::seq_pos_min(llama_seq_id seq_id) const {
@@ -1337,6 +1404,9 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
 
     assert(ubatch.n_tokens == sinfo.n_stream()*sinfo.size());
 
+#ifdef REEX_SAGE_A8W8
+    bool reex_overwrote = false;
+#endif
     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
         for (uint32_t ii = 0; ii < sinfo.size(); ++ii) {
             const uint32_t i = s*sinfo.size() + ii;
@@ -1347,6 +1417,9 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
 
             if (!cells.is_empty(idx)) {
                 assert(cells.seq_count(idx) == 1);
+#ifdef REEX_SAGE_A8W8
+                reex_overwrote = true;
+#endif
 
                 const llama_seq_id seq_id = cells.seq_get(idx);
                 const llama_pos    pos    = cells.pos_get(idx);
@@ -1406,6 +1479,11 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
             seq_rm(s, cells.seq_pos_min(s), seq_pos_max_rm[s] + 1);
         }
     }
+#ifdef REEX_SAGE_A8W8
+    if (reex_overwrote) {
+        reex_sage_epoch_bump();
+    }
+#endif
 
     // move the head at the end of the slot
     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {

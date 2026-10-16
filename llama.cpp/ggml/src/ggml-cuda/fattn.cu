@@ -848,10 +848,24 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     if (reex_sage_try_fused_decode(ctx, dst)) {
         return;
     }
+    if (reex_sage_fused_decode_head_refused(dst)) {
+        const ggml_tensor * q = dst->src[0];
+        const ggml_tensor * v = dst->src[2];
+        GGML_ABORT("reex_sage: decode head_dim D=%d DV=%d exceeds supported %d; refusing official FA fallback\n",
+                   q ? (int) q->ne[0] : 0, v ? (int) v->ne[0] : 0, 256);
+    }
     if (reex_sage_try_fused_prefill(ctx, dst)) {
         return;
     }
     if (reex_sage_fused_prefill_required(dst)) {
+        const ggml_tensor * q = dst->src[0];
+        const ggml_tensor * v = dst->src[2];
+        const int d = q ? (int) q->ne[0] : 0;
+        const int dv = v ? (int) v->ne[0] : 0;
+        if (d > 256 || dv > 256) {
+            GGML_ABORT("reex_sage: prefill head_dim D=%d DV=%d exceeds supported 256; refusing official FA fallback\n",
+                       d, dv);
+        }
         GGML_ABORT("reex_sage: Q8 long prefill must use fused Sage kernel, not official FA");
     }
 #endif

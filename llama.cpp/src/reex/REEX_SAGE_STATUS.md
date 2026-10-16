@@ -13,7 +13,7 @@
 | 图标记 / CUDA 拦截 | ✅ `reex_sage_mul_mat_a8w8` + `try_full_mm` / `try_fused_decode` |
 | **一宏全开** | ✅ `-DREEX_SAGE_A8W8=ON`（默认）→ 编译+运行时全开；无需再设 env |
 | 默认 | ✅ group=64；自动升 Q8 KV（FA on 时） |
-| 限制 | `head_dim≤256`，`NK≤4096` |
+| 限制 | `head_dim≤256`（超出拒绝，不回退）。Prefill 的 K 按 4096 分组计算，上下文长度跟随模型 |
 
 对照：`LLAMA_REEX_SAGE_A8W8=0`。用法见 [`REEX_SAGE_A8W8_TECH_IMPL.md`](REEX_SAGE_A8W8_TECH_IMPL.md) 文首。
 
