@@ -46,7 +46,7 @@ subprocess.run(['rx-lm-quant', '--help'], check=True, stdout=subprocess.DEVNULL)
 for name in ('convert_hf_to_gguf.py', 'export_awq_hf.py', 'export_gptq_hf.py', 'export_smoothquant_hf.py', 'export_spinquant_hf.py', 'validate_gptq_gguf.py'):
     subprocess.run([sys.executable, str(root / 'bin' / name), '--help'], check=True, stdout=subprocess.DEVNULL)
 env = {**os.environ, 'LD_LIBRARY_PATH': binaries['ld_library_path'] + ':' + os.environ.get('LD_LIBRARY_PATH', '')}
-for library in [*(root / 'lib').glob('*.so*'), *[root / 'bin' / name for name in ('llama-quantize', 'llama-imatrix', 'llama-perplexity', 'reex-hw-convert')]]:
+for library in [*(root / 'lib').glob('*.so*'), *[root / 'bin' / name for name in ('llama-quantize', 'llama-imatrix', 'llama-perplexity', 'llama-completion', 'llama-bench', 'reex-hw-convert')]]:
     output = subprocess.check_output(['ldd', str(library)], text=True, env=env)
     missing = [line for line in output.splitlines() if 'not found' in line
                and (manifest['variant'] == 'cpu' or 'libcuda.so.1' not in line)]

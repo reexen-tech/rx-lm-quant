@@ -139,7 +139,8 @@ if (CUDAToolkit_FOUND)
     if (GGML_USE_REEX_Q64)
         list(APPEND GGML_SOURCES_CUDA
             reex/reex_q64_hw_dump.cu
-            reex/reex_cuda_trace.cu)
+            reex/reex_cuda_trace.cu
+            reex/reex_a16w4g64.cu)
     endif()
     # === REEX BEGIN: connect optional Sage text and vision kernels ===
     if (REEX_SAGE_A8W8)

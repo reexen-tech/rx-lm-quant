@@ -30,7 +30,7 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
     if variant == 'cpu':
         code += '''
 assert (torch.tensor([2.]) * 3).item() == 6
-for name in ('llama-quantize', 'llama-imatrix', 'llama-perplexity', 'reex-hw-convert'):
+for name in ('llama-quantize', 'llama-imatrix', 'llama-perplexity', 'llama-completion', 'llama-bench', 'reex-hw-convert'):
     result = subprocess.run([str(root / 'bin' / name), '--help'], env=env, capture_output=True, text=True)
     assert result.returncode in (0, 1), (name, result.returncode, result.stderr)
 print('CPU and native tool smoke checks passed')
@@ -39,7 +39,7 @@ print('CPU and native tool smoke checks passed')
         code += '''
 assert torch.cuda.is_available()
 assert (torch.tensor([2.], device='cuda') * 3).item() == 6
-for name in ('llama-quantize', 'llama-imatrix', 'llama-perplexity', 'reex-hw-convert'):
+for name in ('llama-quantize', 'llama-imatrix', 'llama-perplexity', 'llama-completion', 'llama-bench', 'reex-hw-convert'):
     result = subprocess.run([str(root / 'bin' / name), '--help'], env=env, capture_output=True, text=True)
     assert result.returncode in (0, 1), (name, result.returncode, result.stderr)
 print('GPU and native tool smoke checks passed')

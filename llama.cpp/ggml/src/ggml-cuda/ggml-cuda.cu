@@ -44,6 +44,9 @@
 #include "ggml-cuda/pool1d.cuh"
 #include "ggml-cuda/quantize.cuh"
 #include "ggml-cuda/reex/reex_q16_0.cuh"
+#ifdef GGML_USE_REEX_Q64
+#include "ggml-cuda/reex/reex_a16w4g64.cuh"
+#endif
 #include "ggml-cuda/rope.cuh"
 #include "ggml-cuda/roll.cuh"
 #include "ggml-cuda/scale.cuh"
@@ -297,6 +300,11 @@ static ggml_cuda_device_info ggml_cuda_init() {
     }
     GGML_LOG_INFO("%s: found %d " GGML_CUDA_NAME " devices (Total VRAM: %zu MiB):\n",
                   __func__, info.physical_device_count, (size_t)(total_vram / (1024 * 1024)));
+#ifdef GGML_USE_REEX_Q64
+    if (ggml_reex_a16w4g64_enabled()) {
+        GGML_LOG_INFO("reex: A16W4G64 requested (INT16 x INT4, group 64)\n");
+    }
+#endif
     if (info.device_count != info.physical_device_count) {
         GGML_LOG_INFO("%s: emulating %d virtual device(s) on %d physical device(s) (GGML_CUDA_DEVICES)\n",
                       __func__, info.device_count, info.physical_device_count);
@@ -1848,6 +1856,13 @@ static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
         return false;
     }
 
+#ifdef GGML_USE_REEX_Q64
+    // Fused gate/up stays on int8 MMVQ. The integer kernel is entered from ggml_cuda_mul_mat.
+    if (ffn_up->src[0]->type == GGML_TYPE_Q4_0_64 && ggml_reex_a16w4g64_enabled()) {
+        return false;
+    }
+#endif
+
     return true;
 }
 
@@ -2093,6 +2108,22 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_q16_0(ctx, src0, src1, nullptr, dst);
         return;
     }
+
+#ifdef GGML_USE_REEX_Q64
+    // A16W4G64: int16 activation x int4 weight, group 64. Before the F32 MMVQ shortcut.
+    // Shapes the integer kernel does not cover fall back to FP16 dequant + cuBLAS.
+    if (src0->type == GGML_TYPE_Q4_0_64 && ggml_reex_a16w4g64_enabled()) {
+        if (!ggml_cuda_reex_a16w4_try(ctx, src0, src1, dst)) {
+            static int warned = 0;
+            if (!warned) {
+                warned = 1;
+                fprintf(stderr, "reex: A16W4G64 integer kernel skipped one shape, FP16 cuBLAS used\n");
+            }
+            ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+        }
+        return;
+    }
+#endif
 
     // If src0 is a temporary compute buffer it may have some padding that needs to be cleared for mul_mat_vec_q or mul_mat_q.
     // But if src0 is also a view of another tensor then this cannot be done safely because it may overwrite valid tensor data.
@@ -2552,7 +2583,13 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         static_assert(MMVQ_MAX_BATCH_SIZE == MMVF_MAX_BATCH_SIZE);
         // === REEX_QOQ BEGIN ===
         // QSERVE_G64 has no MMVQ vec_dot; use sorted expert path then per-expert W4A8.
-        if (src0->type != GGML_TYPE_QSERVE_G64 && ne2 <= MMVQ_MAX_BATCH_SIZE) {
+        // A16W4G64 has no int8 MMVQ; the sorted expert loop calls ggml_cuda_mul_mat.
+#ifdef GGML_USE_REEX_Q64
+        const bool reex_a16w4_q4 = src0->type == GGML_TYPE_Q4_0_64 && ggml_reex_a16w4g64_enabled();
+#else
+        const bool reex_a16w4_q4 = false;
+#endif
+        if (src0->type != GGML_TYPE_QSERVE_G64 && !reex_a16w4_q4 && ne2 <= MMVQ_MAX_BATCH_SIZE) {
             if (ggml_is_quantized(src0->type)) {
                 const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
                 if (ne2 <= mmvq_mmid_max) {

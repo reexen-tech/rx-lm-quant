@@ -56,6 +56,8 @@ REQUIRED_BIN=(
     llama-quantize
     llama-imatrix
     llama-perplexity
+    llama-completion
+    llama-bench
     reex-hw-convert
     convert_hf_to_gguf.py
     export_awq_hf.py
@@ -69,6 +71,8 @@ NATIVE_TARGETS=(
     llama-quantize
     llama-imatrix
     llama-perplexity
+    llama-completion
+    llama-bench
     reex-hw-convert
 )
 
@@ -219,7 +223,7 @@ if ((${#missing[@]} > 0)); then
     exit 1
 fi
 
-for name in llama-quantize llama-imatrix llama-perplexity reex-hw-convert; do
+for name in llama-quantize llama-imatrix llama-perplexity llama-completion llama-bench reex-hw-convert; do
     if LD_LIBRARY_PATH="${LIB}:${LD_LIBRARY_PATH:-}" \
         ldd "${BIN}/${name}" | grep -q 'not found'; then
         log "ERROR: unresolved shared libraries for ${BIN}/${name}:"
