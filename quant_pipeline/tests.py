@@ -22,6 +22,7 @@ from quant_pipeline.artifacts import OutputLayout
 from quant_pipeline.cache import PipelineCache
 from quant_pipeline.schema import (
     ConfigError,
+    QUANTIZATION_RECIPE_IDS,
     RESOLVED_CONFIG_SCHEMA_VERSION,
     SUPPORTED_QUANT_TYPES,
     resolve_config,
@@ -167,8 +168,13 @@ def test_manifest_fingerprints_hf_model_directory():
         (model / "config.json").write_text("{}", encoding="utf-8")
         (model / "model.safetensors").write_bytes(b"weights")
         pipeline = LLMQuantPipeline(
-            {"model": str(model), "quant": "Q4_0_64"}
+            {
+                "model": str(model),
+                "quant": "Q4_0_64",
+                "output": str(root / "run"),
+            }
         )
+        pipeline._setup_output_dir()
         pipeline._build_manifest()
         identity = pipeline.manifest["inputs"]["hf_model"]
         expect(identity["kind"] == "directory", "HF model identity kind")
@@ -210,6 +216,47 @@ def test_user_v1_output_name():
         resolved["quantization"]["output_quantized"].endswith("-Q4_0_64.gguf"),
         "output name",
     )
+    model_name = model.stem
+    expect(
+        Path(resolved["experiment"]["output_dir"])
+        == Path("runs") / model_name / "Q4_0_64" / "basic-quantization",
+        "default task hierarchy",
+    )
+    expect(resolved["quantization"]["recipe"] == "basic-quantization", "recipe id")
+
+
+def test_explicit_output_is_task_root():
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        model = root / "model.gguf"
+        model.touch()
+        custom_output = root / "custom-output"
+        resolved = resolve_config(
+            {
+                "model": str(model),
+                "quant": "Q4_0_64",
+                "output": str(custom_output),
+            }
+        )
+
+        expect(
+            Path(resolved["experiment"]["output_dir"]) == custom_output,
+            "explicit output is used directly as the task root",
+        )
+
+
+def test_quantization_recipe_ids_are_stable():
+    expect(
+        QUANTIZATION_RECIPE_IDS
+        == {
+            "basic-quantization": "basic-quantization",
+            "gptq": "gptq",
+            "awq": "awq-block64",
+            "smoothquant": "smoothquant-block64",
+            "spinquant": "spinquant-gptq",
+        },
+        "quantization recipe ids",
+    )
 
 
 def test_output_layout_groups_artifacts():
@@ -224,7 +271,7 @@ def test_output_layout_groups_artifacts():
         raw = _base_config(model, evaluation)
         raw["output"] = str(root / "run")
         raw["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calibration),
         }
@@ -241,10 +288,12 @@ def test_output_layout_groups_artifacts():
             layout.gguf,
             layout.calibration,
             layout.staging,
-            layout.logs,
-            layout.reports,
+            layout.executions,
         ):
             expect(directory.is_dir(), f"missing output directory: {directory.name}")
+        execution = layout.create_execution()
+        expect(execution.logs.is_dir(), "execution logs dir")
+        expect(execution.reports.is_dir(), "execution reports dir")
 
 
 def test_unknown_top_level_field_rejected():
@@ -348,7 +397,9 @@ def test_hf_plan_uses_conversion_output():
         expected = str(
             Path.cwd()
             / "runs"
-            / f"{Path(model_dir).name}-Q4_0_64"
+            / Path(model_dir).name
+            / "Q4_0_64"
+            / "basic-quantization"
             / "gguf"
             / f"{Path(model_dir).name}-bf16.gguf"
         )
@@ -377,7 +428,9 @@ def test_hf_intermediate_type_is_configurable():
             expected = str(
                 Path.cwd()
                 / "runs"
-                / f"{Path(model_dir).name}-Q4_0_64"
+                / Path(model_dir).name
+                / "Q4_0_64"
+                / "basic-quantization"
                 / "gguf"
                 / f"{Path(model_dir).name}-{outtype}.gguf"
             )
@@ -415,7 +468,10 @@ def test_gptq_method_plan_uses_direct_packed_conversion():
         )
         expect("--reex-outtype-all" in plan["quantize"], "packed converter")
         expect("--no-mtp" in plan["quantize"], "Qwen3.5 excludes MTP")
-        expect("--pure" not in plan["quantize"], "no RTN quantizer")
+        expect(
+            "--pure" not in plan["quantize"],
+            "packed recipe does not invoke llama-quantize",
+        )
         expect("hf_convert" in plan, "GPTQ creates a float baseline GGUF")
         expect(
             "perplexity_baseline" in plan and "perplexity_quantized" in plan,
@@ -467,7 +523,7 @@ def test_method_config_rejects_unknown_fields():
         raise AssertionError("unknown method field accepted")
 
 
-def test_awq_and_smoothquant_method_plans_feed_rtn():
+def test_awq_and_smoothquant_method_plans_feed_basic_quantization():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         model = root / "model"
@@ -483,7 +539,7 @@ def test_awq_and_smoothquant_method_plans_feed_rtn():
         ).plan()
         expect("awq" in awq, "AWQ stage")
         expect("--no_zero_point" in awq["awq"], "symmetric AWQ search")
-        expect("hf_convert" in awq and "quantize" in awq, "AWQ feeds RTN")
+        expect("hf_convert" in awq and "quantize" in awq, "AWQ feeds basic-quantization")
 
         smooth_output = root / "smooth"
         smooth_config = _preprocess_config(
@@ -503,7 +559,7 @@ def test_awq_and_smoothquant_method_plans_feed_rtn():
             "--resume_act_scales" not in smooth_command,
             "first SmoothQuant run must not resume a missing cache",
         )
-        expect("hf_convert" in smooth and "quantize" in smooth, "SQ feeds RTN")
+        expect("hf_convert" in smooth and "quantize" in smooth, "SQ feeds basic-quantization")
 
         layout = OutputLayout(smooth_output.resolve())
         layout.calibration.mkdir(parents=True)
@@ -553,7 +609,7 @@ def test_imatrix_from_calib_dataset():
     calib_ds = _tmp_file(".txt")
     cfg = _base_config(model, ppl)
     cfg["quant"] = {
-        "method": "rtn",
+        "method": "basic-quantization",
         "format": "Q4_0_64",
         "calibration": str(calib_ds),
     }
@@ -668,17 +724,20 @@ def test_pipeline_reruns_evaluation_but_not_quantization():
             comparison["ppl_relative_change_percent"] == 12.5,
             "relative PPL change",
         )
-        output = root / "run"
-        layout = OutputLayout(output.resolve())
         expect(
-            (layout.logs / "perplexity_baseline.log").is_file(),
+            summaries[0]["execution_dir"] != summaries[1]["execution_dir"],
+            "each invocation keeps a distinct execution record",
+        )
+        execution = Path(summaries[-1]["execution_dir"])
+        expect(
+            (execution / "logs" / "perplexity_baseline.log").is_file(),
             "baseline PPL log",
         )
         expect(
-            (layout.logs / "perplexity_quantized.log").is_file(),
+            (execution / "logs" / "perplexity_quantized.log").is_file(),
             "quantized PPL log",
         )
-        report = (layout.reports / "experiment_report.md").read_text(
+        report = (execution / "reports" / "experiment_report.md").read_text(
             encoding="utf-8"
         )
         for expected in (
@@ -722,6 +781,7 @@ def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
         eval_a.write_text("first", encoding="utf-8")
         eval_b.write_text("second", encoding="utf-8")
         counts = {"gptq": 0, "convert": 0, "validate": 0, "perplexity": 0}
+        summaries = []
 
         def fake_run(cmd, *, stdout, stderr, env, check):
             if "--model_path" in cmd:
@@ -755,7 +815,7 @@ def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
                 config = _gptq_config(
                     model, calibration, dataset, root / "run"
                 )
-                LLMQuantPipeline(config).run()
+                summaries.append(LLMQuantPipeline(config).run())
         finally:
             pipeline_mod.subprocess.run = original_run
 
@@ -769,9 +829,7 @@ def test_gptq_pipeline_reuses_packed_gguf_across_evaluations():
             counts["perplexity"] == 4,
             "both evaluations run for each dataset",
         )
-        manifest_path = (
-            OutputLayout((root / "run").resolve()).reports / "manifest.json"
-        )
+        manifest_path = Path(summaries[-1]["reports_dir"]) / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         expect(
             "intermediate_gguf" in manifest["outputs"],
@@ -898,7 +956,7 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         raw_a = _base_config(model, evaluation)
         raw_a["output"] = str(root / "run")
         raw_a["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calib_a),
         }
@@ -917,7 +975,7 @@ def test_calibration_change_invalidates_imatrix_and_quant():
         raw_b = _base_config(model, evaluation)
         raw_b["output"] = str(root / "run")
         raw_b["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calib_b),
         }
@@ -942,7 +1000,7 @@ def test_sage_runtime_change_invalidates_imatrix():
         raw = _base_config(model, evaluation)
         raw["output"] = str(root / "run")
         raw["quant"] = {
-            "method": "rtn",
+            "method": "basic-quantization",
             "format": "Q4_0_64",
             "calibration": str(calibration),
         }
@@ -994,21 +1052,6 @@ def test_cli_help_is_chinese():
         "show this help message" not in help_text,
         "default argparse help is still English",
     )
-    expect("--dry-run" not in help_text, "CLI still advertises --dry-run")
-
-
-def test_cli_rejects_dry_run():
-    stderr = io.StringIO()
-    with contextlib.redirect_stderr(stderr):
-        try:
-            pipeline_mod._build_cli_parser().parse_args(
-                ["--dry-run", "config.json"]
-            )
-        except SystemExit as exc:
-            expect(exc.code == 2, "unknown --dry-run exit code")
-        else:
-            raise AssertionError("--dry-run was accepted")
-    expect("错误" in stderr.getvalue(), "unknown --dry-run error is not Chinese")
 
 
 def test_cli_argument_error_is_chinese():

@@ -142,6 +142,12 @@ public:
 
     void clear(bool data) override;
 
+#ifdef REEX_SAGE_A8W8
+    // Changes when this cache is cleared, trimmed, shifted, or overwritten.
+    // Sage reuses a packed prefix only while the value stays the same. 0 is unused.
+    uint64_t reex_sage_epoch() const;
+#endif
+
     bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
     void seq_cp  (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) override;
     void seq_keep(llama_seq_id seq_id)                                                          override;
@@ -163,6 +169,7 @@ public:
     //
 
     uint32_t get_size()     const;
+    uint32_t get_n_seq_max() const;
     uint32_t get_n_stream() const;
 
     bool get_has_shift() const;
@@ -175,6 +182,9 @@ public:
 
     const llama_kv_cells & get_cells(llama_seq_id seq_id) const;
 
+    // The stream holding seq_id's cells.
+    uint32_t get_stream(llama_seq_id seq_id) const;
+
     // state_read, plus the cells the restored tokens were placed in
     // a cache that mirrors another one (the qwen4exp indexer) must not search for its own cells: two searches agree only by luck
     //   sinfos_out: if set, filled with the layout used; a stream with no cells leaves an empty entry
@@ -185,6 +195,9 @@ public:
       llama_state_seq_flags   flags,
           slot_info_vec_t *   sinfos_out,
     const slot_info_vec_t *   sinfos_in);
+
+    // undo a state_read() of seq_id (-1 for the whole cache) that another memory module failed to complete
+    void state_clear(llama_seq_id seq_id);
 
     //
     // graph_build API
@@ -345,6 +358,11 @@ public:
     void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
 
 private:
+#ifdef REEX_SAGE_A8W8
+    uint64_t reex_sage_epoch_ = 0;
+    void reex_sage_epoch_bump();
+#endif
+
     const llama_model & model;
     const llama_hparams & hparams;
 
@@ -372,8 +390,8 @@ private:
     const uint32_t n_swa = 0;
 
     // env: LLAMA_ATTN_ROT_DISABLE
-    bool attn_rot_k = false;
-    bool attn_rot_v = false;
+    uint32_t n_rot_k = 0;
+    uint32_t n_rot_v = 0;
 
     // if all layers participating in the cache have constant head size, the value is stored here
     // otherwise the value is -1
@@ -463,6 +481,8 @@ private:
     // sinfo_in, when set, replaces the find_slot call: the cells are given by the caller
     bool state_read_meta(llama_io_read_i & io, uint32_t strm, uint32_t cell_count,       slot_info & sinfo, llama_seq_id dest_seq_id = -1, const slot_info * sinfo_in = nullptr);
     bool state_read_data(llama_io_read_i & io, uint32_t strm, uint32_t cell_count, const slot_info & sinfo);
+
+    void state_clear(llama_seq_id seq_id, uint32_t strm, const slot_info & sinfo);
 };
 
 class llama_kv_cache_context : public llama_memory_context_i {
@@ -508,6 +528,10 @@ public:
     //
 
     uint32_t get_n_kv() const;
+
+#ifdef REEX_SAGE_A8W8
+    uint64_t reex_sage_epoch() const { return kv ? kv->reex_sage_epoch() : 0; }
+#endif
 
     ggml_type type_k() const;
     ggml_type type_v() const;

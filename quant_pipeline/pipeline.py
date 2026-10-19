@@ -2,15 +2,14 @@
 
 Stage order:
 
-    1. Resolve config + write ``reports/resolved_config.json``.
+    1. Resolve config + create one execution record.
     2. Hash all input artifacts (model, dataset, binaries) for the manifest.
     3. Convert Hugging Face weights to an all-BF16 GGUF by default when needed.
     4. (optional) Evaluate the intermediate GGUF as the PPL baseline.
     5. (optional) Run ``llama-imatrix`` to produce the importance matrix.
     6. Run ``llama-quantize`` with translated CLI flags.
     7. (optional) Evaluate the quantized GGUF and compare it with the baseline.
-    8. Write a Markdown report under ``reports/`` capturing every command,
-       log path, artifact hash and elapsed time.
+    8. Write logs and reports under ``executions/<execution-id>/``.
 
 The whole stage graph is deterministic given the JSON: re-running it
 always produces the same command lines, and the manifest captures the
@@ -35,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .artifacts import OutputLayout
+from .artifacts import ExecutionLayout, OutputLayout
 from .cache import CacheDecision, PipelineCache, sage_runtime_settings
 from .cli import (
     build_imatrix_cmd,
@@ -229,6 +228,7 @@ class LLMQuantPipeline:
         self._finished_at: Optional[str] = None
         self._total_elapsed: float = 0.0
         self._baseline_gguf: Optional[Path] = None
+        self.execution: Optional[ExecutionLayout] = None
 
     # --- construction --------------------------------------------------
 
@@ -252,7 +252,7 @@ class LLMQuantPipeline:
         self._started_at = datetime.datetime.now().isoformat(timespec="seconds")
         t0 = time.time()
 
-        if self.method_plan.finalizer == "rtn":
+        if self.method_plan.finalizer == "basic-quantization":
             self._run_method_preprocess()
             self._activate_prepared_hf()
             self._run_hf_convert()
@@ -350,6 +350,20 @@ class LLMQuantPipeline:
             return Path(gguf_path).resolve()
         return hf_intermediate_gguf_path(config)
 
+    def print_plan(self, *, verbose: bool = False) -> None:
+        plan = self.plan()
+        cfg = self.config
+        print("[rx-lm-quant] 执行计划")
+        print(f"  模型：     {cfg['model'].get('hf_path') or cfg['model'].get('gguf_path')}")
+        print(f"  量化流程： {cfg['quantization']['recipe']}")
+        print(f"  量化格式： {cfg['quantization']['default_type']}")
+        print(f"  输出文件： {quantized_path(cfg)}")
+        print(f"  执行阶段： {', '.join(plan) if plan else '无'}")
+        if verbose:
+            for name, cmd in plan.items():
+                print(f"\n# 阶段：{name}")
+                print(format_cmd(cmd))
+
     # --- helpers -------------------------------------------------------
 
     def _setup_output_dir(self) -> None:
@@ -359,6 +373,12 @@ class LLMQuantPipeline:
                     f"输出路径已存在，但不是目录：{self.output_dir}"
                 )
         self.layout.ensure()
+        self.execution = self.layout.create_execution()
+
+    def _active_execution(self) -> ExecutionLayout:
+        if self.execution is None:
+            raise RuntimeError("执行目录尚未初始化")
+        return self.execution
 
     def _reuse_cached_stage(
         self, stage: str, artifact: Path, decision: CacheDecision
@@ -402,7 +422,7 @@ class LLMQuantPipeline:
     def _save_resolved_config(self) -> None:
         if not self.config["report"]["save_resolved_config"]:
             return
-        path = self.layout.reports / "resolved_config.json"
+        path = self._active_execution().reports / "resolved_config.json"
         with path.open("w", encoding="utf-8") as fh:
             json.dump(self.config, fh, indent=2, ensure_ascii=False)
 
@@ -412,6 +432,8 @@ class LLMQuantPipeline:
         self.manifest = {
             "schema_version": MANIFEST_SCHEMA_VERSION,
             "experiment": cfg["experiment"]["name"],
+            "recipe": cfg["quantization"]["recipe"],
+            "execution_id": self._active_execution().execution_id,
             "host": {
                 "hostname": os.uname().nodename,
                 "python": sys.version.split()[0],
@@ -483,7 +505,7 @@ class LLMQuantPipeline:
         }
 
     def _write_manifest(self) -> None:
-        path = self.layout.reports / "manifest.json"
+        path = self._active_execution().reports / "manifest.json"
         with path.open("w", encoding="utf-8") as fh:
             json.dump(self.manifest, fh, indent=2, ensure_ascii=False)
 
@@ -503,8 +525,9 @@ class LLMQuantPipeline:
             self.results.append(res)
             return res
 
-        log_file = self.layout.logs / f"{name}.log"
+        log_file = self._active_execution().logs / f"{name}.log"
         env = os.environ.copy()
+        env.update({key: value for key, value in sage_runtime_settings().items() if value is not None})
         ld = self.config["binaries"].get("ld_library_path")
         if ld:
             prev = env.get("LD_LIBRARY_PATH", "")
@@ -760,6 +783,11 @@ class LLMQuantPipeline:
             }
         return {
             "output_dir": str(self.output_dir),
+            "recipe": self.config["quantization"]["recipe"],
+            "execution_id": self._active_execution().execution_id,
+            "execution_dir": str(self._active_execution().root),
+            "logs_dir": str(self._active_execution().logs),
+            "reports_dir": str(self._active_execution().reports),
             "intermediate_gguf": (
                 str(self._baseline_gguf) if self._baseline_gguf else None
             ),
@@ -774,7 +802,8 @@ class LLMQuantPipeline:
     def _write_markdown_report(self) -> None:
         cfg = self.config
         exp = cfg["experiment"]
-        report = self.layout.reports / cfg["report"]["markdown_name"]
+        execution = self._active_execution()
+        report = execution.reports / cfg["report"]["markdown_name"]
         lines: List[str] = []
 
         lines.append(f"# rx-lm-quant 实验报告：`{exp['name']}`")
@@ -790,13 +819,18 @@ class LLMQuantPipeline:
         lines.append(f"- 开始时间：`{self._started_at}`")
         lines.append(f"- 结束时间：`{self._finished_at}`")
         lines.append(f"- 总耗时：`{round(self._total_elapsed, 3)}` 秒")
+        lines.append(f"- 执行 ID：`{execution.execution_id}`")
         lines.append(f"- 主机：`{self.manifest['host']['hostname']}` "
                      f"（Python {self.manifest['host']['python']}）")
 
         lines.append("\n## 配置摘要\n")
         lines.append(
             f"- 量化方法（`method`）："
-            f"**{cfg['quantization'].get('method', 'rtn')}**"
+            f"**{cfg['quantization'].get('method', 'basic-quantization')}**"
+        )
+        lines.append(
+            f"- 量化流程（`recipe`）："
+            f"**{cfg['quantization']['recipe']}**"
         )
         lines.append(
             f"- 默认类型（`default_type`）："
@@ -900,7 +934,7 @@ class LLMQuantPipeline:
             lines.append("```\n")
             if r.log_file:
                 lines.append(
-                    f"日志：`{r.log_file.relative_to(self.output_dir)}`\n"
+                    f"日志：`{r.log_file.relative_to(execution.root)}`\n"
                 )
             if r.extra:
                 lines.append(
@@ -928,6 +962,11 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     p.add_argument("-h", "--help", action="help", help="显示帮助信息并退出")
     p.add_argument("config", type=Path, metavar="CONFIG", help="JSON 配置文件路径")
     p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="显示解析后的执行计划并退出，不调用量化工具",
+    )
+    p.add_argument(
         "--force",
         action="store_true",
         help="忽略已有产物缓存，重新执行全部流程阶段",
@@ -950,6 +989,9 @@ def _cli() -> None:
             force=args.force,
             verbose=args.verbose,
         )
+        if args.dry_run:
+            pipe.print_plan(verbose=args.verbose)
+            return
         summary = pipe.run()
     except (ConfigError, FileNotFoundError, RuntimeError, ValueError) as exc:
         p.exit(2, f"rx-lm-quant: 错误：{exc}\n")
@@ -979,6 +1021,7 @@ def _cli() -> None:
             )
             print(f"  PPL 变化：{delta:+}（{relative_text}）")
     print(f"  输出目录：{summary['output_dir']}")
+    print(f"  执行记录：{summary['execution_dir']}")
     print(f"  总耗时：  {summary['total_elapsed_s']} 秒")
     if args.verbose:
         print("\n[rx-lm-quant] 完整结果摘要：")

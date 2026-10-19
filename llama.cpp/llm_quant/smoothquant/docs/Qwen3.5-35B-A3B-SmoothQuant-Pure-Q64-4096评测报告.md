@@ -15,7 +15,7 @@
 | 量化格式     | Q8_0_64、Q4_0_64（block=64），`llama-quantize --pure` |
 | 评测上下文    | n_ctx=4096，chunks=32（共 131072 token/chunk 组）      |
 | 批大小      | batch=512，n_seq=1，-ngl 99                         |
-| 容器       | rx-met-zcx                                        |
+| 容器       | rx-met                                        |
 | 完成时间     | 2026-08-13（66/66 项全部 valid）                       |
 
 

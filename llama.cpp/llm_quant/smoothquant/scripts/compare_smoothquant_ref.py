@@ -38,7 +38,8 @@ from llm_quant.smoothquant import (  # noqa: E402
     smooth_lm,
 )
 
-DEFAULT_REF_REPO = os.environ.get("SMOOTHQUANT_REF_REPO", "/mnt/data8t/zcx/smoothquant")
+# 默认参考实现与 rx-lm-quant 仓库同级；可通过 --ref_repo 或环境变量覆盖。
+DEFAULT_REF_REPO = os.environ.get("SMOOTHQUANT_REF_REPO", str(_ROOT.parent.parent / "smoothquant"))
 
 
 def load_model(model_path: str, dtype: torch.dtype, device: str):

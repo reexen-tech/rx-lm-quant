@@ -11,6 +11,7 @@
     <root>/case_XX/input_token_ids.npy                  [n_tokens]            int32
     <root>/case_XX/layer_YY/router_expert_ids.npy       [n_tokens, topk]      int32
     <root>/case_XX/layer_YY/router_expert_weights.npy   [n_tokens, topk]      runtime dtype
+    <root>/case_XX/layer_YY/moe_hidden_states.npy       [n_tokens, hidden]    runtime dtype
     <root>/case_XX/layer_YY/expert_outputs_unweighted.npy [n_tokens, topk, hidden]
     <root>/case_XX/layer_YY/expert_outputs_weighted.npy   [n_tokens, topk, hidden]
     <root>/case_XX/layer_YY/moe_out.npy                 [n_tokens, hidden]    (sanity check)
@@ -25,6 +26,7 @@ import json
 import os
 import shutil
 import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -38,7 +40,12 @@ GGML_TO_NP = {
     "i8":  np.int8,
 }
 
-ROUTER_WEIGHT_PREFERENCE = ["ffn_moe_weights_norm", "ffn_moe_weights"]
+ROUTER_WEIGHT_PREFERENCE = [
+    "ffn_moe_weights_scaled",
+    "ffn_moe_weights_norm",
+    "ffn_moe_weights_softmax",
+    "ffn_moe_weights",
+]
 
 
 def load_sidecar(json_path):
@@ -145,6 +152,12 @@ def process_layer(out_dir, tensors, n_expert):
         np.save(os.path.join(out_dir, "router_expert_weights.npy"), weights)
         produced.append("router_expert_weights.npy (%s)" % wkey)
 
+    # Input hidden states before duplication into top-k expert slots.
+    if "ffn_moe_hidden_states" in tensors:
+        harr, _ = load_tensor(*tensors["ffn_moe_hidden_states"])
+        np.save(os.path.join(out_dir, "moe_hidden_states.npy"), normalize_moe_out(harr))
+        produced.append("moe_hidden_states.npy")
+
     # expert_outputs_unweighted
     if "ffn_moe_down" in tensors:
         darr, _ = load_tensor(*tensors["ffn_moe_down"])
@@ -209,10 +222,11 @@ def process_case(case_dir, n_expert, keep_raw):
 
 def main():
     ap = argparse.ArgumentParser(description="MoE dump post-process (raw .bin -> .npy)")
-    ap.add_argument("--root", default="/mnt/data8t/zcx/rx-lm-quant/llama.cpp/output",
+    ap.add_argument("--root", default=str(Path(__file__).resolve().parents[3] / "output"),
                     help="output root containing case_XX dirs and run_metadata.json")
-    ap.add_argument("--keep-raw", action="store_true",
-                    help="keep raw .bin intermediates (default: delete after conversion)")
+    ap.add_argument("--delete-raw", action="store_true",
+                    help="delete raw .bin intermediates after a successful conversion")
+    ap.add_argument("--keep-raw", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--n-expert", type=int, default=None,
                     help="override n_expert (default: read run_metadata.json)")
     args = ap.parse_args()
@@ -235,7 +249,7 @@ def main():
     for c in cases:
         case_dir = os.path.join(args.root, c)
         print("[%s] processing (n_expert=%d)" % (c, n_expert))
-        process_case(case_dir, n_expert, args.keep_raw)
+        process_case(case_dir, n_expert, not args.delete_raw)
 
     print("post-process done.")
     return 0

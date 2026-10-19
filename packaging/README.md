@@ -1,7 +1,5 @@
-# 发布模板目录
+# 应用发布模板
 
-本目录保存发布制品中的文档模板。`scripts/release/build.sh` 会替换模板中的版本、
-环境和 target 占位符，并将结果写入 `.release/export/`。
-
-模板内容面向 runtime 镜像使用者。发布流程和制品校验规则由
-[构建与发布](../docs/Release_packaging.md)统一维护。
+release-bundle/install.sh.in 是唯一用户安装入口。打包时内嵌镜像身份和自检代码。
+README.md.in 提供安装、数据准备和原生 Docker 挂载运行流程；CHANGELOG 从根目录提取当前版本。
+公共 runtime 可由本地镜像、离线 images/ 或配置的固定 HTTPS 地址提供。

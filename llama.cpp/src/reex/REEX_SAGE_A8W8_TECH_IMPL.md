@@ -27,7 +27,7 @@ cmake --build build -j
 | `LLAMA_REEX_SAGE_A8W8=0` | 同一二进制运行时关掉，对照官方 FA |
 | `LLAMA_REEX_SAGE_GROUP=16` | 可选；P/V 块从默认 64 改为 16 |
 
-限制：`head_dim≤256`，`NK≤4096`。可选旁路（1a / fused prefill 等）见 [`README.md`](README.md)，**不是**主路径必开项。
+限制：`head_dim≤256`，超出直接拒绝，不回退到其他 Attention。Prefill 的 K 按 4096 一组计算，上下文长度跟随模型，不再把 4096 当作上限。可选旁路（1a / fused prefill 等）见 [`README.md`](README.md)，**不是**主路径必开项。
 
 ## 0. 两阶段的 NPU 合同入口
 

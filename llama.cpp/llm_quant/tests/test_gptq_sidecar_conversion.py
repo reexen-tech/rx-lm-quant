@@ -24,6 +24,7 @@ def _qwen35_model() -> converter.Qwen3_5MoeTextModel:
     }
     model._is_nvfp4 = False
     model.fuse_gate_up_exps = False
+    model.fuse_qkv = False
     model.map_tensor_name = lambda name: name
     return model
 
@@ -173,3 +174,30 @@ def test_layout_hparams_prefers_qwen35_text_config() -> None:
         },
     }
     assert layout_hparams(dense_root)["linear_num_key_heads"] == 8
+
+
+def test_validator_accepts_text_only_qwen35_projection_names(tmp_path: Path, monkeypatch) -> None:
+    codes = (torch.arange(2 * 64).reshape(2, 64) % 16 - 8).to(torch.int8)
+    scales = torch.ones((2, 1), dtype=torch.float16)
+    packed = pack_q4_0_64(codes, scales)
+    projections = {
+        "in_proj_a": "ssm_alpha", "in_proj_b": "ssm_beta",
+        "in_proj_qkv": "attn_qkv", "in_proj_z": "attn_gate", "out_proj": "ssm_out",
+    }
+    for prefix in ("model.layers", "model.language_model.layers"):
+        for source, target in projections.items():
+            source_name = f"{prefix}.0.linear_attn.{source}.weight"
+            tensor = SimpleNamespace(name=f"blk.0.{target}.weight",
+                                     tensor_type=validator.gguf.GGMLQuantizationType.Q4_0_64,
+                                     data=np.asarray(packed))
+            monkeypatch.setattr(validator.gguf, "GGUFReader", lambda _: SimpleNamespace(tensors=[tensor]))
+            entries = {source_name: {"packed": packed}}
+            validator.validate_gguf(entries, tmp_path / "text-only.gguf")
+            tensor.data = np.asarray(packed).copy()
+            tensor.data.flat[0] ^= 1
+            try:
+                validator.validate_gguf(entries, tmp_path / "corrupt.gguf")
+            except ValueError as error:
+                assert "differs from GPTQ sidecar" in str(error)
+            else:
+                raise AssertionError("corrupted packed bytes were accepted")

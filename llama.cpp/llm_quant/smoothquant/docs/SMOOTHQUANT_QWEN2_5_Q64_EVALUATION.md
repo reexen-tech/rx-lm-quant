@@ -28,14 +28,15 @@ MATH500 exact-match 准确率。三份文件都由 `llama-perplexity` 连续 tok
 512 token 切分，所有模型复用完全相同的文本和 chunk 范围。
 
 SmoothQuant 使用 pile-val 校准集，取 512 条样本，每条独立 tokenize 并截断到
-512 token，测试 `alpha=0.85` 和 `alpha=0.80`。标准实验入口和关键参数为：
+512 token，测试 `alpha=0.85` 和 `alpha=0.80`。以下命令在 `llama.cpp/` 目录执行，
+模型和数据集放在相对路径对应位置，产物写入 `./output/smoothquant/`：
 
 ```bash
 python llm_quant/smoothquant/scripts/run_smoothquant_experiment.py \
-  --model_path /home/zcx/sq_exp/models/Qwen2.5-7B-Instruct \
-  --output_dir /home/zcx/sq_exp/runs/pileval-alpha0.85 \
-  --calib_data /mnt/data8t/share/datasets/model_evaluation/pile_val_backup.jsonl \
-  --ppl_dataset /home/zcx/sq_exp/data/wiki.test.raw \
+  --model_path ./models/Qwen2.5-7B-Instruct \
+  --output_dir ./output/smoothquant/pileval-alpha0.85 \
+  --calib_data ./datasets/pile_val_backup.jsonl \
+  --ppl_dataset ./datasets/wiki.test.raw \
   --alpha 0.85 --n_samples 512 --seqlen 512 --device cuda:0 \
   --quant-type Q4_K_64
 ```

@@ -1,6 +1,6 @@
 # 与官方 llama.cpp 同步
 
-更新日期：2026-09-16。改本文时改这一行。
+更新日期：2026-10-09。改本文时改这一行。
 
 只讲**怎么把官方代码合进来**。当前树相对官方多了什么见 [OUR_CHANGES.md](OUR_CHANGES.md)；某一次合入发生了什么见 [official-merge-log/](official-merge-log/README.md)。已审核政策见 [MERGE_CONSTRAINTS.md](MERGE_CONSTRAINTS.md)；产品门禁评测见 [MERGE_QUALITY.md](MERGE_QUALITY.md)。专用 skill 源码见 [reex-upstream-sync/SKILL.md](../../scripts/reex/skills/reex-upstream-sync/SKILL.md)，安装后可用 `$reex-upstream-sync` 编排这些脚本，完成冲突迁移、验证及修订。skill 不包含定时调度，也不自动授权正式合入。
 
@@ -14,7 +14,7 @@
 
 本 skill 的默认运行门禁已按用户要求收窄为**一个本机已有小模型、一份固定数据、原始 F16/BF16 与唯一量化项 Q8_0_64（--pure）**。同步前先搜索模型/数据，缺失时请人工提供；先从冻结 L 全新编译 cli/perplexity/quantize，完成量化、冒烟、两组 PPL 及对应模型的参考 logits（不计算基线自身 KL），全部成功后才开始 plan/trial 与源码同步。同步后从同一原始模型重新量化并复跑，保持输入、参数和后端一致，KL 只在同步后计算：BF16 新版本对 BF16 基线 logits，Q8_0_64 新版本对 Q8_0_64 基线 logits。两组均须 PPL 相对增幅 ≤ 1%、候选对对应基线的 Mean KL ≤ 0.001；缓存近似产生的小负值保留原值并按回归文档检查容差，结束时报告前后 PPL、PPL 变化、候选对对应基线的 KL、编译/运行状态和日志。流程及比较器见 [小模型回归](../../scripts/reex/skills/reex-upstream-sync/references/model-regression.md)。这取代历史全量矩阵作为此 skill 的默认验收范围，也取代“已有失败仍可开始同步”的旧规则；不代表其他功能矩阵已验证。
 
-本期交付与例外见 [20260916 合并日志](official-merge-log/20260916-e13469a.md)：用户授权经正确性判断后，仅放行该候选两项 GDN 修正引起的 KL 超限。原始自动验证仍记为 failed，默认阈值不变；后续同步不能自动复用本次例外。
+当前交付见 [20261009 合并日志](official-merge-log/20261009-5e1d740.md)：18 项 required 检查全部通过，无质量例外。上一期 [20260916 合并日志](official-merge-log/20260916-e13469a.md) 的 GDN KL 单次例外仍仅适用于当期候选，后续同步不能复用。
 
 `scripts/reex/skills/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。官方仓库只读；脚本不 fetch、不创建提交、不 push。baseline/validate 显式运行检查；accept 记录接纳，deliver 交付已核验候选，finalize 在最终提交前更新正式基线和文档，status 读取当前 Git 与证据状态。统一执行器及交付 schema 见 [生命周期命令](../../scripts/reex/skills/reex-upstream-sync/references/lifecycle.md)。
 

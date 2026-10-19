@@ -1,4 +1,4 @@
-"""Feature-level comparison for FP, RTN Q8_0 and calibrated Q8_0 weights."""
+"""Feature-level comparison for FP, basic-quantization Q8_0 and calibrated Q8_0 weights."""
 
 from __future__ import annotations
 
@@ -128,13 +128,13 @@ def compare_weight_sets(
     teacher = torch.cat(teachers, dim=0)
     targets = method.target_modules(model)
     suffix = "q8_0_64" if method.config.block_size == 64 else "q8_0"
-    rtn = {}
+    basic_quantization = {}
     for name, module in targets.items():
         weight_name = f"{name}.weight"
         deployment_weight = method._deployment_weight(
             weight_name, module.weight.float()
         )
-        rtn[name] = _fit_model_weight(
+        basic_quantization[name] = _fit_model_weight(
             method,
             name,
             module,
@@ -167,7 +167,7 @@ def compare_weight_sets(
         }
     }
     for label, replacements in (
-        (f"rtn_{suffix}", rtn),
+        (f"basic_quantization_{suffix}", basic_quantization),
         (f"{calibrated_label}_{suffix}", ptq),
     ):
         with temporary_weights(model, replacements):

@@ -3,8 +3,9 @@
 Each ``build_*_cmd`` function returns a ``list[str]`` ready for
 ``subprocess.run``. The translators are **pure functions** of the
 resolved config dict; they do not touch the filesystem and have no
-side effects. This makes them unit-testable and lets the pipeline
-inspect the exact commands that will be executed.
+side effects. This makes them trivially unit-testable and lets the
+caller dry-run a config to inspect the exact commands that will be
+executed (audit trail).
 """
 
 from __future__ import annotations

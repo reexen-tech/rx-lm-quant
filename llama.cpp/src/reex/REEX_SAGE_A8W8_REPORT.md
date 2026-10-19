@@ -23,7 +23,6 @@ Qwen3.5-9B-f16、Qwen3.5-9B QoQ W4（QSERVE_G64）、Qwen3.5-35B-A3B-Q8_0_64、*
 
 | 项 | 取值 |
 | --- | --- |
-| 机器 | gpu05，`192.168.40.60` |
 | GPU | 1× NVIDIA H200 NVL，sm_90，约 140 GB；评测时卡上常有 vLLM，剩余约 66 GB |
 | 运行 | Docker `nvidia/cuda:12.8.1-devel-ubuntu22.04`，`Release`，`CMAKE_CUDA_ARCHITECTURES=90` |
 | 工具 | 容器内 `/build/bin/llama-perplexity`、`llama-bench`（宿主机 `reex_sage_build_h200`） |
@@ -445,7 +444,7 @@ llama-bench 对 `qserve_g64` 会打印 `unknown, may not work`，类型名没进
 
 | 项 | 取值 |
 | --- | --- |
-| 机器 / GPU | gpu05，1× H200 NVL；**空卡**（评测时 `memory.used=0`，约 143 GB free） |
+| GPU | 1× H200 NVL；**空卡**（评测时 `memory.used=0`，约 143 GB free） |
 | 权重 | `/mnt/data1/share/models/Qwen/Qwen3.5-35B-A3B/GGUF/Qwen3.5-35B-A3B-F16.gguf`（约 65 GiB） |
 | 二进制 | `reex_sage_build_h200`（含 A8W8 + 1a 符号；Docker `nvidia/cuda:12.8.1-runtime-ubuntu22.04`） |
 | 数据 | Wiki / CCI2，同第 0 节：PPL **32×4096**；分布 **64×256** |
@@ -557,7 +556,7 @@ Decode 相对 FA 的 KLD 从 0.000785 降到 **0.000132**（约 **1/6**），不
 | Wiki | `/mnt/data1/share/datasets/model_evaluation/wikitext-103-v1/test-00000-of-00001.raw` |
 | CCI2 | `/mnt/data1/share/datasets/model_evaluation/CCI2-Data/data/cci2-00000-of-00178.ppl32x4096.raw` |
 | 35B-F16 日志 | `reex_sage_e2e/ppl_35b_f16/` |
-| 实现限制 | `head_dim ≤ 256`，`NK ≤ 4096` |
+| 实现限制 | `head_dim ≤ 256`（超出拒绝）。Prefill K 分组 4096，上下文跟随模型 |
 | 未做 | CCI2 全集、thu-ml 数值对齐、Softmax 定点 |
 
 ## 附录 B：第 7 节命令模板
