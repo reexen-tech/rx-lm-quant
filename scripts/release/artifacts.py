@@ -118,14 +118,22 @@ def runtime_requirement(record, url=''):
             'checksum_url': url + '.sha256' if url else ''}
 
 
+def bundle_destination(output_dir, variant, version, env_version, *, replace):
+    name = f'rx-lm-quant-v{version}-{env_version}-{variant}-linux-amd64'
+    output = output_dir / name
+    packed = output_dir / (name + '.tar.gz')
+    if not replace:
+        for path in (output, packed):
+            if path.exists():
+                raise RuntimeError(f'应用产物已存在: {path}；开发时可显式 --replace')
+    return output, packed
+
+
 def assemble(args, matrix, variant, runtime, build, runtime_record, archive, wheel_dir, compatibility, *, version, changelog):
     env_version = runtime_record['environment_version']
     runtime_tag = (cpu if variant == 'cpu' else common).image_ref('runtime', variant)
-    name = f'rx-lm-quant-v{version}-{env_version}-{variant}-linux-amd64'
-    output = args.output_dir / name
-    packed = args.output_dir / (name + '.tar.gz')
-    if (output.exists() or packed.exists()) and not args.replace:
-        raise RuntimeError(f'应用产物已存在: {output}；开发时可显式 --replace')
+    output, packed = bundle_destination(args.output_dir, variant, version, env_version, replace=args.replace)
+    name = output.name
     wheel_version = version
     wheels = inspect_wheels(wheel_dir, wheel_version, compatibility['python_version'])
     native_variant = 'cpu' if variant == 'cpu' else f"cuda{compatibility['cuda_version']}"
@@ -169,7 +177,8 @@ def assemble(args, matrix, variant, runtime, build, runtime_record, archive, whe
         checksums = ''.join(f'{sha256(path)}  {path.relative_to(staged).as_posix()}\n' for path in sorted(staged.rglob('*')) if path.is_file())
         (staged / 'SHA256SUMS').write_text(checksums)
         run('bash', '-n', staged / 'install.sh')
-        run(staged / 'install.sh', '--offline', '--prefix', args.install_prefix)
+        install_prefix = args.install_prefix if args.install_prefix is not None else Path(temporary) / 'install'
+        run(staged / 'install.sh', '--offline', '--prefix', install_prefix)
         with tarfile.open(packed.with_name(packed.name + '.partial'), 'w:gz', compresslevel=1) as tar:
             tar.add(staged, arcname=name)
         if output.exists():
@@ -213,7 +222,7 @@ def main():
     parser.add_argument('--build-env-dir', type=Path, help='本地缺少 build 镜像时，从此目录校验并导入归档')
     parser.add_argument('--runtime-env-dir', type=Path, help='runtime 镜像导入及交付归档目录；默认 .release/runtime-images/<环境版本>')
     parser.add_argument('--runtime-base-url', default=os.environ.get('RX_MET_RUNTIME_BASE_URL', ''))
-    parser.add_argument('--install-prefix', type=Path, default=ROOT / '.release/installed')
+    parser.add_argument('--install-prefix', type=Path, help='保留安装验收结果的根目录；默认使用临时目录并自动清理')
     parser.add_argument('--with-images', action='store_true', help='附带 runtime 归档到交付目录 images/；归档缺失时从本机匹配镜像自动导出')
     parser.add_argument('--skip-build', action='store_true', help='只重新组装源码和环境身份未变的已有 wheels')
     parser.add_argument('--replace', action='store_true', help='替换本机尚未发布的应用产物；不覆盖安装目录和 runtime')
@@ -236,18 +245,24 @@ def main():
                 continue
             parser.error(f'{option} 目录不存在: {directory}')
     version = (ROOT / 'VERSION').read_text().strip()
-    changelog = release_changelog(version)
     custom_output = args.output_dir.resolve() if args.output_dir else None
     custom_runtime = args.runtime_env_dir.resolve() if args.runtime_env_dir else None
     if args.build_env_dir is not None:
         args.build_env_dir = args.build_env_dir.resolve()
-    args.install_prefix = args.install_prefix.resolve()
-    output_directories = set()
+    if args.install_prefix is not None:
+        args.install_prefix = args.install_prefix.resolve()
+    planned_targets = []
     for variant in targets:
         contract = cpu if variant == 'cpu' else common
-        contract_args = {'contract': contract} if variant == 'cpu' else {}
         env_version = contract.config()['environment_version']
-        args.output_dir = custom_output or (ROOT / '.release/export' / f'{contract.NAME}-{env_version}' / f'v{version}').resolve()
+        output_dir = custom_output or (ROOT / '.release/export' / f'{contract.NAME}-{env_version}' / f'v{version}').resolve()
+        bundle_destination(output_dir, variant, version, env_version, replace=args.replace)
+        planned_targets.append((variant, contract, env_version, output_dir))
+    changelog = release_changelog(version)
+    output_directories = set()
+    for variant, contract, env_version, output_dir in planned_targets:
+        contract_args = {'contract': contract} if variant == 'cpu' else {}
+        args.output_dir = output_dir
         args.runtime_env_dir = custom_runtime or (ROOT / '.release/runtime-images' / env_version).resolve()
         args.output_dir.mkdir(parents=True, exist_ok=True)
         output_directories.add(args.output_dir)
