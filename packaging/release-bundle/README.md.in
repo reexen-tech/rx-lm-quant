@@ -25,7 +25,9 @@
 
 > 或指定镜像文件 `--runtime-image /path/to/runtime.tar.gz`。
 
-默认安装目录为 `~/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
+默认安装目录为 `$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
+同版本重新安装或修复损坏的安装时，执行 `./install.sh --replace`：新安装自检通过后
+替换同名目录，替换失败时恢复原安装；其他版本和用户工作目录保留。
 
 ## 步骤 2：准备输入和配置
 
@@ -46,11 +48,11 @@ imatrix。PPL 评测使用普通文本文件。
 在发布包目录中执行以下命令，在个人目录创建 workspace，并复制示例：
 
 ```bash
-mkdir -p ~/rx-lm-quant-user
-cp -a examples ~/rx-lm-quant-user/
+mkdir -p "$HOME/rx-lm-quant-user"
+cp -a examples "$HOME/rx-lm-quant-user/"
 ```
 
-默认配置位于 `~/rx-lm-quant-user/examples/config/llm_quant.json`。JSON 使用
+默认配置位于 `$HOME/rx-lm-quant-user/examples/config/llm_quant.json`。JSON 使用
 容器内路径；下文把宿主机模型、数据和 workspace 分别挂载为 `/models`、
 `/datasets` 和 `/workspace`。
 配置详见 [examples/config/README.md](examples/config/README.md)。

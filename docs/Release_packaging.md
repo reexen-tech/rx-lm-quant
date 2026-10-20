@@ -32,6 +32,8 @@
 
 应用包包含 install.sh、README、当前版本 CHANGELOG、manifest、SHA256SUMS、wheels、examples 和 native。
 用户运行 install.sh 后按 README 使用原生 Docker 命令，不提供 run.sh。
+同版本重新安装或修复安装内容时，使用 `./install.sh --replace`；先安装自检，再替换同名目录，
+替换失败时恢复原安装，其他版本保留。
 每个变体的应用包只生成对应的一套启动命令；安装器核对镜像 ID 并准备可读的版本标签，用户无需填写长 SHA-256。
 
 LM 的安装布局包含 python/、bin/、lib/、examples/ 和安装时生成的 docker.env。
