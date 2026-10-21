@@ -132,18 +132,23 @@ class CpuBundleTest(unittest.TestCase):
                 artifacts.assemble(args, artifacts.dependencies.load_matrix(), 'cpu', runtime, {'Id': 'cpu-build'}, record,
                                    root / record['filename'], wheels, compatibility, version=version,
                                    changelog='# Changelog\n\n## [1.0.0]\n\n- CPU release.\n')
-            name = 'rx-lm-quant-v1.0.0-deps-v2-cpu-linux-amd64'
-            bundle = directory / name
-            manifest = json.loads((bundle / 'manifest.json').read_text())
+            name = 'rx-lm-quant-v1.0.0-cpu-linux-amd64'
+            with tarfile.open(directory / (name + '.tar.gz')) as packed:
+                files = {item: packed.extractfile(name + '/' + item).read().decode()
+                         for item in ('manifest.json', 'README.md', 'install.sh', 'CHANGELOG.md')}
+            manifest = json.loads(files['manifest.json'])
             self.assertEqual(manifest['environment_name'], cpu.NAME)
             self.assertEqual(manifest['environment_version'], 'deps-v2')
             self.assertEqual(manifest['runtime_defaults'], {})
             self.assertIsNone(manifest['compatibility']['cuda_version'])
             self.assertNotIn('sha256', manifest['runtime'])
             self.assertIn('-cpu-linux_x86_64.tar.gz', manifest['native']['filename'])
-            self.assertNotIn('--gpus', (bundle / 'README.md').read_text())
-            self.assertIn('readonly RUNTIME_VARIANT=cpu', (bundle / 'install.sh').read_text())
-            self.assertIn('## [1.0.0]', (bundle / 'CHANGELOG.md').read_text())
+            self.assertNotIn('--gpus', files['README.md'])
+            self.assertIn('rx-lm-quant-env-deps-v2/', files['README.md'])
+            self.assertIn('readonly RUNTIME_VARIANT=cpu', files['install.sh'])
+            self.assertIn('readonly RUNTIME_ENV_DIR=rx-lm-quant-env-deps-v2', files['install.sh'])
+            self.assertIn('## [1.0.0]', files['CHANGELOG.md'])
+            self.assertEqual(list(directory.iterdir()), [directory / (name + '.tar.gz')])
             self.assertTrue((directory / (name + '.tar.gz')).is_file())
             self.assertTrue(any('--offline' in command for command in calls))
 

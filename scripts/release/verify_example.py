@@ -24,15 +24,13 @@ parser.add_argument('--chunks', type=int, default=1)
 parser.add_argument('--max-ppl-ratio', type=float, default=10.0, help='拒绝超过基线此倍数的灾难性 PPL 退化；非正式精度门槛')
 args = parser.parse_intermixed_args()
 version = (ROOT / 'VERSION').read_text().strip()
-matrix = json.loads((ROOT / 'docker/variants.json').read_text())
 model = args.model.resolve(strict=True)
 calibration = args.calibration.resolve(strict=True)
 evaluation = args.evaluation.resolve(strict=True)
 for variant in args.variants or ['cu118', 'cu126', 'cu130']:
-    env_version = matrix['cpu_environment_version'] if variant == 'cpu' else matrix['environment_version']
     if variant == 'cpu' and any(method != 'basic-quantization' for method in args.methods):
         parser.error('CPU 示例验收请指定 --methods basic-quantization')
-    install = (args.install_prefix / f'rx-lm-quant-v{version}-{env_version}-{variant}-linux-amd64').resolve(strict=True)
+    install = (args.install_prefix / f'rx-lm-quant-v{version}-{variant}-linux-amd64').resolve(strict=True)
     manifest = json.loads((install / 'manifest.json').read_text())
     for method in args.methods:
         output = (args.output_dir / variant / method).resolve()

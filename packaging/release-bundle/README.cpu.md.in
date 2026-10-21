@@ -8,7 +8,8 @@
 ## 步骤 1：安装
 
 宿主机需要 Linux x86_64、Docker、Bash、gzip、flock 等常用工具，无需安装 Python、CUDA 或 NVIDIA 驱动。
-首次离线使用，将对应 runtime 镜像归档放入应用包同级的 `images/` 目录，在应用包目录执行：
+首次离线使用，将公共运行环境目录 `@ENV_DIRECTORY@/` 与产品目录 `rx-lm-quant-v@VERSION@/` 平级放置。
+在产品目录内解压 CPU 应用包，再进入解压后的应用包目录执行：
 
 ```bash
 ./install.sh

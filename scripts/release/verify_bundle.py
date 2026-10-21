@@ -14,12 +14,10 @@ parser.add_argument('--gpu', action='store_true')
 parser.add_argument('--gpu-device', default='0')
 args = parser.parse_intermixed_args()
 version = (ROOT / 'VERSION').read_text().strip()
-matrix = json.loads((ROOT / 'docker/variants.json').read_text())
 if args.gpu and 'cpu' in args.variants:
     parser.error('CPU 验收不支持 --gpu')
 for variant in args.variants or ['cu118', 'cu126', 'cu130']:
-    env_version = matrix['cpu_environment_version'] if variant == 'cpu' else matrix['environment_version']
-    installation = (args.install_prefix / f'rx-lm-quant-v{version}-{env_version}-{variant}-linux-amd64').resolve(strict=True)
+    installation = (args.install_prefix / f'rx-lm-quant-v{version}-{variant}-linux-amd64').resolve(strict=True)
     manifest = json.loads((installation / 'manifest.json').read_text())
     command = ['docker', 'run', '--rm', '-i', '--network', 'none', '--read-only', '--tmpfs', '/tmp:rw,exec,size=2g',
                '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp', '-e', 'USER=rx-quant-validator', '-e', 'LOGNAME=rx-quant-validator', '-e', 'PYTHONDONTWRITEBYTECODE=1',
