@@ -32,12 +32,16 @@ class RuntimeBundleTest(unittest.TestCase):
             output = quantized_path(config)
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b'quantized')
-            original = {'native': {'sha256': 'native-a'}, 'runtime': {'image_id': 'runtime-a', 'config_sha256': 'config-a'}}
+            original = {'native': {'sha256': 'native-a'}, 'runtime': {'image_tag': 'runtime:v1'}}
             with patch.object(cache, 'installed_manifest', return_value=original):
                 before = cache.PipelineCache(config, version='1.0.0')
                 before.record('quantize', output)
                 self.assertTrue(cache.PipelineCache(config, version='1.0.0').lookup('quantize', output).hit)
-            for section, key in [('native', 'sha256'), ('runtime', 'image_id'), ('runtime', 'config_sha256')]:
+            changed_build = copy.deepcopy(original)
+            changed_build['runtime'].update(image_id='another-local-build', config_sha256='new-build-scripts')
+            with patch.object(cache, 'installed_manifest', return_value=changed_build):
+                self.assertTrue(cache.PipelineCache(config, version='1.0.0').lookup('quantize', output).hit)
+            for section, key in [('native', 'sha256'), ('runtime', 'image_tag')]:
                 changed = copy.deepcopy(original); changed[section][key] += '-new'
                 with self.subTest(section=section, key=key), patch.object(cache, 'installed_manifest', return_value=changed):
                     self.assertFalse(cache.PipelineCache(config, version='1.0.0').lookup('quantize', output).hit)

@@ -19,7 +19,6 @@ from environment import common
 
 NAME = 'rx-lm-quant-env'
 LABEL = 'com.reexen.rx-lm-quant.'
-RECORD_FILENAME = 'cpu-environment-images.json'
 
 
 def config():
@@ -49,26 +48,13 @@ def inspect(reference, role, variant='cpu'):
     info = json.loads(subprocess.check_output(['docker', 'image', 'inspect', reference]))[0]
     labels = info['Config'].get('Labels') or {}
     expected = {'environment.name': NAME, 'environment.version': config()['environment_version'],
-                'environment.role': role, 'environment.config-sha256': config_digest(), 'platform.variant': 'cpu'}
+                'environment.role': role, 'platform.variant': 'cpu'}
     for key, value in expected.items():
         if labels.get(LABEL + key) != value:
             raise RuntimeError(f'{reference}: {key} does not match the CPU environment definition')
     if (info['Os'], info['Architecture']) != ('linux', 'amd64'):
         raise RuntimeError(f'{reference}: expected linux/amd64')
     return info
-
-
-def load_record(variant='cpu', record_path=None):
-    if variant != 'cpu':
-        raise ValueError('CPU environment only supports cpu')
-    path = Path(record_path or ROOT / 'docker' / RECORD_FILENAME)
-    if not path.is_file():
-        raise RuntimeError('CPU 环境尚未发布；先运行 scripts/environment/build.sh cpu 和 scripts/environment/export_runtime.sh cpu')
-    document = json.loads(path.read_text())
-    expected = (NAME, config()['environment_version'], config_digest())
-    if tuple(document[key] for key in ('environment_name', 'environment_version', 'config_sha256')) != expected:
-        raise RuntimeError('Published CPU environment record does not match local configuration')
-    return document['variants'][variant]
 
 
 def runtime_packages():
@@ -130,14 +116,15 @@ def download(directory):
 
 
 def build(wheelhouse=None, builder=None):
-    record_path = ROOT / 'docker' / RECORD_FILENAME
-    if record_path.is_file():
-        published = load_record()
-        for role in ('build', 'runtime'):
-            info = inspect(published[role + '_image_id'], role)
-            if info['Id'] != published[role + '_image_id']:
-                raise RuntimeError('Published CPU image identity mismatch')
-        print('Reuse published CPU environment', flush=True)
+    missing = []
+    for role in ('build', 'runtime'):
+        reference = image_ref(role)
+        if subprocess.run(['docker', 'image', 'inspect', reference], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            inspect(reference, role)
+        else:
+            missing.append(role)
+    if not missing:
+        print('Reuse CPU environment tags', flush=True)
         return
     matrix = config()
     context = ROOT / '.release/environment-context' / matrix['environment_version'] / 'cpu'
@@ -161,11 +148,8 @@ def build(wheelhouse=None, builder=None):
             target = cache / source.name
             if not target.exists():
                 shutil.copy2(source, target)
-    for role in ('build', 'runtime'):
+    for role in missing:
         reference = image_ref(role)
-        if subprocess.run(['docker', 'image', 'inspect', reference], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-            inspect(reference, role)
-            continue
         args = {'CPU_BUILD_IMAGE': matrix['variants']['cpu']['build_image'], 'CPU_BASE_IMAGE': matrix['variants']['cpu']['base_image'],
                 'ENV_VERSION': matrix['environment_version'], 'ENV_CONFIG_SHA256': config_digest()}
         command = ['docker', 'buildx', 'build', '--load', '--progress=plain', '--network=host', '--target', role + '-env',
@@ -181,45 +165,10 @@ def build(wheelhouse=None, builder=None):
         inspect(reference, role)
 
 
-def export(variant, directory):
-    """First publication; subsequent exports use runtime_archives.export_runtime."""
-    from release import environment_archives
-    matrix = config()
-    images = {role: inspect(image_ref(role), role, variant) for role in ('build', 'runtime')}
-    record = {'schema_version': 1, 'environment_name': NAME, 'environment_version': matrix['environment_version'],
-              'variant': variant, 'config_sha256': config_digest(), 'image_id': images['runtime']['Id'],
-              'filename': f"{NAME}-runtime-{matrix['environment_version']}-cpu-linux-amd64.tar.gz",
-              'sha256': '', 'size_bytes': 0, 'url': ''}
-    published = {'build_image_id': images['build']['Id'], 'runtime_image_id': images['runtime']['Id'], 'runtime': record}
-    _, record = environment_archives.runtime_archive(variant, published, directory, export=True, contract=sys.modules[__name__])
-    published['runtime'] = record
-    common.write_json(ROOT / 'docker' / RECORD_FILENAME,
-                      {'schema_version': 1, 'environment_name': NAME, 'environment_version': matrix['environment_version'],
-                       'config_sha256': config_digest(), 'variants': {'cpu': published}})
-
-
 def export_build(directory):
-    """Optionally archive the pinned CPU build image for another build host."""
     from release import environment_archives
-    published = load_record()
-    contract = sys.modules[__name__]
-    filename = f"{NAME}-build-{config()['environment_version']}-cpu-linux-amd64.tar.gz"
-    archive = directory / filename
-    sidecar = archive.with_name(filename + '.json')
-    if archive.exists() or sidecar.exists():
-        archive, record = environment_archives.verified_archive('build', 'cpu', published, directory, contract=contract)
-    else:
-        image = inspect(published['build_image_id'], 'build')
-        with tempfile.TemporaryDirectory(prefix='.cpu-build-export-', dir=directory) as temporary:
-            staged = Path(temporary) / filename
-            environment_archives._save_runtime(image['Id'], staged)
-            environment_archives.verify_runtime_payload(staged, image['Id'])
-            record = {**published['runtime'], 'role': 'build', 'image_id': image['Id'], 'filename': filename,
-                      'sha256': common.sha256(staged), 'size_bytes': staged.stat().st_size, 'url': ''}
-            staged_sidecar = staged.with_name(staged.name + '.json')
-            common.write_json(staged_sidecar, record)
-            staged.replace(archive)
-            staged_sidecar.replace(sidecar)
+    archive, record = environment_archives.image_archive(
+        'build', 'cpu', directory, export=True, contract=sys.modules[__name__])
     environment_archives.write_checksum(archive, record)
     files = sorted(path for path in directory.iterdir() if path.is_file() and not path.name.startswith('.') and path.name != 'SHA256SUMS')
     (directory / 'SHA256SUMS').write_text(''.join(f'{common.sha256(path)}  {path.name}\n' for path in files))

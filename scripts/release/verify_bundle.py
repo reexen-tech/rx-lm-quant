@@ -23,7 +23,7 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
                '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp', '-e', 'USER=rx-quant-validator', '-e', 'LOGNAME=rx-quant-validator', '-e', 'PYTHONDONTWRITEBYTECODE=1',
                '--env-file', str(installation / 'docker.env'), '--mount', f'type=bind,src={installation},dst=/opt/rx-lm-quant,readonly']
     if args.gpu: command += ['--gpus', 'device=' + args.gpu_device]
-    command += ['--entrypoint', 'python3', manifest['runtime']['image_id'], '-B', '-']
+    command += ['--entrypoint', 'python3', manifest['runtime']['image_tag'], '-B', '-']
     code = (ROOT / 'scripts/release/verify_install.py').read_text()
     if variant == 'cpu':
         code += '''

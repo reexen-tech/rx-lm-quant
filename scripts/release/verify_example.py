@@ -49,7 +49,7 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
         for source, target, readonly in [(install, '/opt/rx-lm-quant', True), (model, '/model', True),
                                          (calibration, '/data/calibration.jsonl', True), (evaluation, '/data/eval.txt', True), (output, '/output', False)]:
             command += ['--mount', f'type=bind,src={source},dst={target}' + (',readonly' if readonly else '')]
-        command += ['--entrypoint', 'rx-lm-quant', manifest['runtime']['image_id'], '/output/config.json']
+        command += ['--entrypoint', 'rx-lm-quant', manifest['runtime']['image_tag'], '/output/config.json']
         print(f'Running {variant} {method}: {output}', flush=True)
         with (output / 'verify.log').open('w') as log:
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -70,7 +70,7 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
         if host_artifact.stat().st_size != artifact['size_bytes']:
             raise RuntimeError('Quantized GGUF does not match the output manifest')
         (output / 'verification.json').write_text(json.dumps({'variant': variant, 'method': method,
-             'runtime_image_id': manifest['runtime']['image_id'], 'application_source_sha256': manifest['wheel_source_sha256'],
+             'runtime_image_tag': manifest['runtime']['image_tag'], 'application_source_sha256': manifest['wheel_source_sha256'],
              'samples': args.samples if method != 'basic-quantization' else None, 'sequence_length': args.sequence_length,
              'ppl': evaluations, 'quantized_gguf': artifact, 'status': 'passed'}, indent=2) + '\n')
         print(f'Passed {variant} {method}: {reports[-1]}', flush=True)

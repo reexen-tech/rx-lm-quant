@@ -19,18 +19,20 @@
 
 ### Changed
 
+- 公共环境按版本标签复用兼容镜像，源码摘要和镜像 ID 仅供追踪；移除仓库身份记录依赖。ORT 构建材料统一迁入 `docker/environment/third_party/`。
+
 - CPU 发布对齐 GPU：固定 CPU build/runtime 环境，默认交付 wheel 与 native 应用包，统一 install.sh、环境归档复用和当前版本日志提取；移除旧日志模板。
 - 执行目录使用 UTC 微秒时间戳，移除固定随机 UUID 后缀；重名时通过独占创建目录依次追加序号，避免覆盖已有运行记录。
 - 基础量化统一命名为 `basic-quantization`，用于配置、默认目录、流程标识及回退报告；不再接受旧方法名，不迁移旧产物目录。
 - Vision 权重量化元数据同步使用 `basic-quantization`，生产端和读取器均拒绝旧名称；旧标识的 vision 产物需重新导出。
-- 发布包启动命令使用对应 CUDA 变体的可读 runtime 标签；安装器按镜像 ID 校验并补齐标签，拒绝覆盖冲突标签。
+- 发布包启动命令使用对应 CUDA 变体的可读 runtime 标签；安装器校验环境版本、角色、变体和平台并补齐标签。
 - 安装器指定镜像文件的参数由 `--runtime-archive` 更名为 `--runtime-image`。
 - 公共构建环境使用带来源、许可证和校验清单的 ONNX Runtime 离线头文件。
 - 应用 manifest 提供 GPU Sage 默认值，并将应用源码、native 内容与公共 runtime 身份纳入缓存校验。
 - GPU 环境改为公共 `rx-quant-env` v1；两个产品独立安装和更新，复用同一批固定 runtime 镜像。
 - 发布构建支持 `--build-env-dir` 复用离线 build 镜像归档，`--runtime-dir` 更名为 `--runtime-env-dir`；本地缺少环境时校验并导入对应归档。
 - 默认发布只生成应用包；镜像附件统一使用 `--with-images`，缺少归档时从本机固定 runtime 自动导出到交付目录 `images/`，移除 `--with-runtime`。
-- 应用包只固定 runtime 镜像 ID，取消对归档文件 SHA256 的绑定；同一镜像重新导出的归档可跨应用包复用。归档独立提供 `.sha256` 文件校验。
+- 应用包声明 runtime 版本标签，归档文件 SHA256 独立校验；同一镜像重新导出的归档可跨应用包复用。归档独立提供 `.sha256` 文件校验。
 - 安装器核对本次实际导入的镜像和归档内容，避免本机已有正确镜像时误接受错误归档；下载验证通过后才写入缓存，宿主机无需 Python。
 - 独立环境导出、加载入口统一支持相同镜像的不同归档 SHA256，保留首次发布的环境身份记录。
 - 安装器负责离线安装和自检，README 说明 Docker 挂载运行。
