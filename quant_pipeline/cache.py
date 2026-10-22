@@ -148,8 +148,7 @@ class PipelineCache:
             "version": version,
             "application_source_sha256": bundle.get("wheel_source_sha256"),
             "native_sha256": bundle.get("native", {}).get("sha256"),
-            "runtime_image_id": bundle.get("runtime", {}).get("image_id"),
-            "environment_config_sha256": bundle.get("runtime", {}).get("config_sha256"),
+            "runtime_image_tag": bundle.get("runtime", {}).get("image_tag"),
             "source_revision": bundle.get("source_revision") or metadata.get(
                 "source_revision",
                 os.environ.get("RX_LM_QUANT_SOURCE_REVISION", "source"),

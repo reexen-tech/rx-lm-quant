@@ -20,8 +20,9 @@ GPU 镜像由宿主机驱动版本和 GPU 计算能力共同确定。本地 `nvc
 
 ## 安装应用包
 
-GPU 发布由独立应用包和公共 rx-quant-env v1 runtime 组成。将对应 runtime 归档放在应用包旁的 images/，
-在解压后的应用包目录执行 `./install.sh --offline`。已有匹配的本地镜像时直接复用。
+GPU 发布由独立应用包和公共运行环境组成。将 `rx-quant-env-v1/` 环境目录与
+`rx-lm-quant-v<版本>/` 产品目录平级放置，在产品目录内解压所选应用包，进入解压后的目录
+执行 `./install.sh --offline`。已有匹配的本地镜像时直接复用，也可用 `--runtime-image FILE` 显式指定归档。
 
 按[发布包 README](../packaging/release-bundle/README.md.in) 配置应用、模型、数据和工作目录挂载，进入容器。
 完整 Docker 命令由该 README 维护；以下命令均在容器内执行。

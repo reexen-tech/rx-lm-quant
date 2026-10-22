@@ -24,15 +24,13 @@ parser.add_argument('--chunks', type=int, default=1)
 parser.add_argument('--max-ppl-ratio', type=float, default=10.0, help='拒绝超过基线此倍数的灾难性 PPL 退化；非正式精度门槛')
 args = parser.parse_intermixed_args()
 version = (ROOT / 'VERSION').read_text().strip()
-matrix = json.loads((ROOT / 'docker/variants.json').read_text())
 model = args.model.resolve(strict=True)
 calibration = args.calibration.resolve(strict=True)
 evaluation = args.evaluation.resolve(strict=True)
 for variant in args.variants or ['cu118', 'cu126', 'cu130']:
-    env_version = matrix['cpu_environment_version'] if variant == 'cpu' else matrix['environment_version']
     if variant == 'cpu' and any(method != 'basic-quantization' for method in args.methods):
         parser.error('CPU 示例验收请指定 --methods basic-quantization')
-    install = (args.install_prefix / f'rx-lm-quant-v{version}-{env_version}-{variant}-linux-amd64').resolve(strict=True)
+    install = (args.install_prefix / f'rx-lm-quant-v{version}-{variant}-linux-amd64').resolve(strict=True)
     manifest = json.loads((install / 'manifest.json').read_text())
     for method in args.methods:
         output = (args.output_dir / variant / method).resolve()
@@ -51,7 +49,7 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
         for source, target, readonly in [(install, '/opt/rx-lm-quant', True), (model, '/model', True),
                                          (calibration, '/data/calibration.jsonl', True), (evaluation, '/data/eval.txt', True), (output, '/output', False)]:
             command += ['--mount', f'type=bind,src={source},dst={target}' + (',readonly' if readonly else '')]
-        command += ['--entrypoint', 'rx-lm-quant', manifest['runtime']['image_id'], '/output/config.json']
+        command += ['--entrypoint', 'rx-lm-quant', manifest['runtime']['image_tag'], '/output/config.json']
         print(f'Running {variant} {method}: {output}', flush=True)
         with (output / 'verify.log').open('w') as log:
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
@@ -72,7 +70,7 @@ for variant in args.variants or ['cu118', 'cu126', 'cu130']:
         if host_artifact.stat().st_size != artifact['size_bytes']:
             raise RuntimeError('Quantized GGUF does not match the output manifest')
         (output / 'verification.json').write_text(json.dumps({'variant': variant, 'method': method,
-             'runtime_image_id': manifest['runtime']['image_id'], 'application_source_sha256': manifest['wheel_source_sha256'],
+             'runtime_image_tag': manifest['runtime']['image_tag'], 'application_source_sha256': manifest['wheel_source_sha256'],
              'samples': args.samples if method != 'basic-quantization' else None, 'sequence_length': args.sequence_length,
              'ppl': evaluations, 'quantized_gguf': artifact, 'status': 'passed'}, indent=2) + '\n')
         print(f'Passed {variant} {method}: {reports[-1]}', flush=True)

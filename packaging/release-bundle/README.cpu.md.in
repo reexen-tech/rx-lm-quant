@@ -8,26 +8,29 @@
 ## 步骤 1：安装
 
 宿主机需要 Linux x86_64、Docker、Bash、gzip、flock 等常用工具，无需安装 Python、CUDA 或 NVIDIA 驱动。
-首次离线使用，将对应 runtime 镜像归档放入应用包同级的 `images/` 目录，在应用包目录执行：
+首次离线使用，将公共运行环境目录 `@ENV_DIRECTORY@/` 与产品目录 `rx-lm-quant-v@VERSION@/` 平级放置。
+在产品目录内解压 CPU 应用包，再进入解压后的应用包目录执行：
 
 ```bash
 ./install.sh
 ```
 
 也可使用 `--runtime-image /path/to/runtime.tar.gz` 指定镜像文件。
-安装器按精确镜像 ID 校验环境，同一镜像重新导出的归档可以复用。
-默认安装目录为 `~/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
+安装器按版本标签和环境元数据复用兼容环境，归档独立校验完整性。
+默认安装目录为 `$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
+同版本重新安装或修复损坏的安装时，执行 `./install.sh --replace`：新安装自检通过后
+替换同名目录，替换失败时恢复原安装；其他版本和用户工作目录保留。
 
 ## 步骤 2：准备模型和工作目录
 
 准备浮点 GGUF 或 Hugging Face 模型目录，创建可写工作目录并复制示例：
 
 ```bash
-mkdir -p ~/rx-lm-quant-user
-cp -a examples ~/rx-lm-quant-user/
+mkdir -p "$HOME/rx-lm-quant-user"
+cp -a examples "$HOME/rx-lm-quant-user/"
 ```
 
-修改 `~/rx-lm-quant-user/examples/config/llm_quant.json` 中的模型路径和输出设置。
+修改 `$HOME/rx-lm-quant-user/examples/config/llm_quant.json` 中的模型路径和输出设置。
 CPU 初次验证建议使用较小的浮点 GGUF，采用 `basic-quantization`；校准和 PPL 评测按需配置。
 示例配置说明见 [examples/config/README.md](examples/config/README.md)。
 

@@ -123,7 +123,7 @@ wheel 与 native 工具，并输出独立应用包。安装器将应用安装到
 - `pyproject.toml`：Python 直接依赖范围；
 - `docker/variants.json`：镜像、Python、CUDA、架构、驱动和精确依赖；
 - `VERSION`：产品版本；
-- `docker/environment-images.json`：公共环境配置摘要、固定镜像 ID 和 runtime 归档身份。
+- `docker/environment/third_party/`：公共环境离线构建材料；环境通过版本标签引用。
 
 详细流程见[构建与发布](Release_packaging.md)。
 

@@ -18,7 +18,6 @@ environment = dict(line.split('=', 1) for line in (Path('/opt') / manifest['envi
 for key in ('environment_name', 'environment_version'):
     assert environment[key] == manifest[key]
 assert environment['environment_role'] == 'runtime'
-assert environment['config_sha256'] == manifest['runtime']['config_sha256']
 assert environment.get('platform_variant', environment.get('cuda_variant')) == manifest['variant']
 for name, version in expected['packages'].items():
     assert metadata.version(name) == version, (name, metadata.version(name), version)

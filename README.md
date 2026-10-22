@@ -62,7 +62,7 @@ rx-lm-quant --dry-run /workspace/config.json
 | `cu126` | 12.6 | 3.10 | CUDA 12 环境 |
 | `cu130` | 13.0 | 3.12 | CUDA 13 和 Blackwell 环境 |
 
-公共镜像标签格式为 `rx-quant-env-runtime:v1-<variant>`；产品版本独立，由应用包 manifest 固定环境身份。完整 CUDA 架构、依赖和最低
+公共镜像标签格式为 `rx-quant-env-runtime:v1-<variant>`；产品版本独立，由应用包 manifest 声明所需环境版本标签。完整 CUDA 架构、依赖和最低
 驱动版本由 [`docker/variants.json`](docker/variants.json) 维护。
 
 ## 文档

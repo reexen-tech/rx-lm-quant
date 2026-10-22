@@ -7,16 +7,33 @@ PREFIX="${HOME}/.local/share/rx-lm-quant"
 CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/rx-lm-quant/images"
 ARCHIVE=""
 OFFLINE=0
+REPLACE=0
 STAGING=""
+BACKUP=""
 DOWNLOAD_DIR=""
 RUNTIME_LOADED=0
+RUNTIME_IMAGE_ID=""
 log() { printf '[install] %s\n' "$*"; }
 die() { printf '[install] ERROR: %s\n' "$*" >&2; exit 1; }
 cleanup() {
+    local status=$?
+    if [[ -n "$BACKUP" && -d "$BACKUP/previous" ]]; then
+        if [[ ! -e "$DESTINATION" && ! -L "$DESTINATION" ]] \
+            && mv -T -- "$BACKUP/previous" "$DESTINATION"; then
+            log '替换失败，已恢复原安装'
+        else
+            printf '[install] ERROR: 无法恢复原安装，备份保留于: %s\n' "$BACKUP/previous" >&2
+            status=1
+        fi
+    fi
     if [[ -n "$STAGING" && -d "$STAGING" ]]; then rm -rf -- "$STAGING"; fi
+    if [[ -n "$BACKUP" && -d "$BACKUP" && ! -e "$BACKUP/previous" ]]; then rm -rf -- "$BACKUP"; fi
     if [[ -n "$DOWNLOAD_DIR" && -d "$DOWNLOAD_DIR" ]]; then rm -rf -- "$DOWNLOAD_DIR"; fi
+    return "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 while (($#)); do
     case "$1" in
         --prefix|--cache-dir|--runtime-image)
@@ -28,14 +45,16 @@ while (($#)); do
             esac
             shift 2 ;;
         --offline) OFFLINE=1; shift ;;
+        --replace) REPLACE=1; shift ;;
         -h|--help)
-            printf '用法: ./install.sh [--prefix DIR] [--offline] [--runtime-image FILE] [--cache-dir DIR]\n'
+            printf '用法: ./install.sh [--prefix DIR] [--offline] [--runtime-image FILE] [--cache-dir DIR] [--replace]\n'
             printf '  --runtime-image FILE  指定本地 runtime Docker 镜像文件\n'
+            printf '  --replace             安装并自检通过后替换同名安装目录\n'
             exit 0 ;;
         *) die "未知参数: $1" ;;
     esac
 done
-for command in docker sha256sum realpath flock mktemp find sort xargs cp df tail tr cut uname id; do
+for command in docker sha256sum realpath flock mktemp find sort xargs cp mv rm df tail tr cut uname id; do
     command -v "$command" >/dev/null || die "缺少工具: $command"
 done
 [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || die '需要 Linux x86_64'
@@ -56,7 +75,10 @@ mkdir -p -- "$PREFIX/.locks"
 exec 9>"$PREFIX/.locks/$BUNDLE_NAME.lock"
 flock -n 9 || die '该版本正在被另一个安装进程处理'
 DESTINATION="$PREFIX/$BUNDLE_NAME"
-if [[ ! -e "$DESTINATION" ]]; then
+if [[ -e "$DESTINATION" || -L "$DESTINATION" ]]; then
+    [[ -d "$DESTINATION" && ! -L "$DESTINATION" ]] || die '目标路径不是独立安装目录'
+fi
+if [[ ! -e "$DESTINATION" || "$REPLACE" == 1 ]]; then
     available_bytes="$(df --output=avail -B1 "$PREFIX" | tail -n1 | tr -d ' ')"
     ((available_bytes >= APP_INSTALL_BYTES)) || die "安装目录可用空间不足，至少需要 $APP_INSTALL_BYTES bytes"
 fi
@@ -99,25 +121,19 @@ check_archive() {
     fi
     gzip -t -- "$file" || die "镜像归档损坏: $file"
 }
-verify_archive_content() {
-    local file="$1"
-    log '校验归档中的 runtime 镜像身份和内容'
-    docker run --rm -i --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
-        --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
-        --mount "type=bind,src=$file,dst=/runtime-image.tar.gz,readonly" \
-        --entrypoint python3 "$RUNTIME_IMAGE_ID" -B - /runtime-image.tar.gz "$RUNTIME_IMAGE_ID" <<'PY'
-@VERIFY_RUNTIME_ARCHIVE@
-PY
+verify_runtime_reference() {
+    local reference="$1" format actual
+    printf -v format '{{.Os}}/{{.Architecture}}|{{index .Config.Labels "%senvironment.name"}}|{{index .Config.Labels "%senvironment.version"}}|{{index .Config.Labels "%senvironment.role"}}|{{index .Config.Labels "%s%s"}}' \
+        "$RUNTIME_LABEL_PREFIX" "$RUNTIME_LABEL_PREFIX" "$RUNTIME_LABEL_PREFIX" "$RUNTIME_LABEL_PREFIX" "$RUNTIME_VARIANT_LABEL"
+    actual="$(docker image inspect --format "$format" "$reference")" || die "无法检查 runtime: $reference"
+    [[ "$actual" == "linux/amd64|$RUNTIME_ENV_NAME|$RUNTIME_ENV_VERSION|runtime|$RUNTIME_VARIANT" ]] \
+        || die "runtime 环境版本、角色、变体或平台不匹配: $reference"
 }
 load_archive() {
-    local file output line reference loaded_id count=0 verified=0
+    local file output line reference loaded_id candidate_id="" count=0
     file="$(realpath -- "$1")" || die "镜像归档不存在: $1"
     [[ "$file" != *','* && "$file" != *$'\n'* ]] || die '镜像路径不能包含逗号或换行'
     check_archive "$file"
-    if docker image inspect "$RUNTIME_IMAGE_ID" >/dev/null 2>&1; then
-        verify_archive_content "$file" || die 'runtime 归档身份或内容校验失败'
-        verified=1
-    fi
     log "导入 runtime: $file"
     output="$(docker load --input "$file")" || die "runtime 镜像导入失败: $file"
     printf '%s\n' "$output"
@@ -127,33 +143,31 @@ load_archive() {
             'Loaded image: '*) reference="${line#Loaded image: }" ;;
             *) continue ;;
         esac
+        verify_runtime_reference "$reference"
         loaded_id="$(docker image inspect --format '{{.Id}}' "$reference")" || die '无法检查本次导入的镜像'
-        [[ "$loaded_id" == "$RUNTIME_IMAGE_ID" ]] || die "本次归档导入了不匹配的镜像: $reference"
+        [[ -z "$candidate_id" || "$candidate_id" == "$loaded_id" ]] || die '归档包含多个不同的 runtime 镜像'
+        candidate_id="$loaded_id"
         ((count += 1))
     done <<< "$output"
-    ((count > 0)) || die 'docker load 未返回本次导入的镜像身份'
-    [[ "$(docker image inspect --format '{{.Id}}' "$RUNTIME_IMAGE_ID")" == "$RUNTIME_IMAGE_ID" ]] || die '导入的镜像与所需 runtime 不匹配'
-    if ((verified == 0)); then
-        verify_archive_content "$file" || die 'runtime 归档身份或内容校验失败'
-    fi
+    ((count > 0)) || die 'docker load 未返回本次导入的镜像'
+    docker tag "$candidate_id" "$RUNTIME_IMAGE_TAG"
     RUNTIME_LOADED=1
 }
-# Reject a conflicting public tag before docker load can change it.
-if tag_image_id="$(docker image inspect --format '{{.Id}}' "$RUNTIME_IMAGE_TAG" 2>/dev/null)"; then
-    [[ "$tag_image_id" == "$RUNTIME_IMAGE_ID" ]] || die "runtime 标签指向其他镜像: $RUNTIME_IMAGE_TAG；不会自动覆盖"
+if docker image inspect "$RUNTIME_IMAGE_TAG" >/dev/null 2>&1; then
+    verify_runtime_reference "$RUNTIME_IMAGE_TAG"
 fi
 if [[ -n "$ARCHIVE" ]]; then
     command -v gzip >/dev/null || die '缺少 gzip'
     load_archive "$ARCHIVE"
-elif docker image inspect "$RUNTIME_IMAGE_ID" >/dev/null 2>&1; then
-    log '复用已存在且身份匹配的 runtime'
+elif docker image inspect "$RUNTIME_IMAGE_TAG" >/dev/null 2>&1; then
+    log '复用已存在的 runtime 版本标签'
 else
     command -v gzip >/dev/null || die '缺少 gzip'
-    for candidate in "$BUNDLE_DIR/images/$RUNTIME_ARCHIVE" "$BUNDLE_DIR/../images/$RUNTIME_ARCHIVE" "$CACHE_DIR/$RUNTIME_ARCHIVE"; do
+    for candidate in "$BUNDLE_DIR/../$RUNTIME_ENV_DIR/$RUNTIME_ARCHIVE" "$BUNDLE_DIR/../../$RUNTIME_ENV_DIR/$RUNTIME_ARCHIVE" "$CACHE_DIR/$RUNTIME_ARCHIVE"; do
         if [[ -f "$candidate" ]]; then ARCHIVE="$candidate"; break; fi
     done
     if [[ -z "$ARCHIVE" ]]; then
-        ((OFFLINE == 0)) || die "离线模式缺少 runtime，请将 $RUNTIME_ARCHIVE 放入 images/ 或使用 --runtime-image"
+        ((OFFLINE == 0)) || die "离线模式缺少 runtime，请将 $RUNTIME_ENV_DIR 与产品目录平级放置，或使用 --runtime-image 指定 $RUNTIME_ARCHIVE"
         [[ -n "$RUNTIME_URL" ]] || die '本版本尚未配置下载地址，请提供离线 runtime 归档'
         [[ "$RUNTIME_URL" == https://* ]] || die 'runtime 下载地址必须使用 HTTPS'
         command -v curl >/dev/null || die '下载 runtime 需要 curl'
@@ -188,14 +202,9 @@ else
     fi
     if ((RUNTIME_LOADED == 0)); then load_archive "$ARCHIVE"; fi
 fi
-[[ "$(docker image inspect --format '{{.Id}}' "$RUNTIME_IMAGE_ID")" == "$RUNTIME_IMAGE_ID" ]] || die '导入的镜像与所需 runtime 不匹配'
-# Keep the readable version tag pinned to the already verified image.
-if tag_image_id="$(docker image inspect --format '{{.Id}}' "$RUNTIME_IMAGE_TAG" 2>/dev/null)"; then
-    [[ "$tag_image_id" == "$RUNTIME_IMAGE_ID" ]] || die "runtime 标签指向其他镜像: $RUNTIME_IMAGE_TAG；不会自动覆盖"
-else
-    docker tag "$RUNTIME_IMAGE_ID" "$RUNTIME_IMAGE_TAG"
-fi
-[[ "$(docker image inspect --format '{{.Id}}' "$RUNTIME_IMAGE_TAG")" == "$RUNTIME_IMAGE_ID" ]] || die 'runtime 标签身份校验失败'
+verify_runtime_reference "$RUNTIME_IMAGE_TAG"
+# Resolve once so all containers in this installation use the same local image.
+RUNTIME_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$RUNTIME_IMAGE_TAG")"
 verify_installation() {
     local directory="$1"
     docker run --rm -i --network none --read-only --tmpfs /tmp:rw,exec,nosuid,size=1g \
@@ -206,10 +215,9 @@ verify_installation() {
 @VERIFY_INSTALL@
 PY
 }
-if [[ -e "$DESTINATION" ]]; then
-    [[ -d "$DESTINATION" && ! -L "$DESTINATION" ]] || die '目标路径不是独立安装目录'
-    [[ "$(sha256sum "$DESTINATION/manifest.json" | cut -d ' ' -f1)" == "$MANIFEST_SHA256" ]] || die '目标目录已存在其他内容，请使用新的 --prefix'
-    (cd "$DESTINATION" && sha256sum --check --strict INSTALL_SHA256SUMS >/dev/null) || die '已有安装内容发生变化，请安装到新的 --prefix'
+if [[ -e "$DESTINATION" && "$REPLACE" == 0 ]]; then
+    [[ "$(sha256sum "$DESTINATION/manifest.json" | cut -d ' ' -f1)" == "$MANIFEST_SHA256" ]] || die '目标目录已存在其他内容，请使用 --replace 或新的 --prefix'
+    (cd "$DESTINATION" && sha256sum --check --strict INSTALL_SHA256SUMS >/dev/null) || die '已有安装内容发生变化，请使用 --replace 或新的 --prefix'
     verify_installation "$DESTINATION"
     log '相同版本已经完整安装，复用现有目录'
 else
@@ -263,8 +271,17 @@ PY
         find python examples bin lib -type f -print0 | sort -z | xargs -0 sha256sum > INSTALL_SHA256SUMS
         sha256sum docker.env manifest.json README.md CHANGELOG.md >> INSTALL_SHA256SUMS
     )
+    if [[ -e "$DESTINATION" ]]; then
+        BACKUP="$(mktemp -d "$PREFIX/.$BUNDLE_NAME.backup.XXXXXX")"
+        mv -T -- "$DESTINATION" "$BACKUP/previous"
+    fi
     mv -T -- "$STAGING" "$DESTINATION"
     STAGING=""
+    if [[ -n "$BACKUP" ]]; then
+        rm -rf -- "$BACKUP"
+        BACKUP=""
+        log '已替换同名安装目录'
+    fi
 fi
 log "安装完成: $DESTINATION"
 printf '\n按 README 设置工作目录及数据目录。最小交互启动示例：\n\n'

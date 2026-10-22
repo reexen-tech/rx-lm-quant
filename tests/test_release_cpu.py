@@ -41,17 +41,16 @@ class CpuEnvironmentTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), cpu.config_digest())
 
-    def test_cpu_publication_must_match_cpu_configuration(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'cpu.json'
-            document = {'environment_name': cpu.NAME, 'environment_version': cpu.config()['environment_version'],
-                        'config_sha256': cpu.config_digest(), 'variants': {'cpu': {'runtime_image_id': 'pinned-cpu'}}}
-            path.write_text(json.dumps(document))
-            self.assertEqual(cpu.load_record('cpu', path)['runtime_image_id'], 'pinned-cpu')
-            document['config_sha256'] = 'different'
-            path.write_text(json.dumps(document))
-            with self.assertRaisesRegex(RuntimeError, 'CPU environment record'):
-                cpu.load_record('cpu', path)
+    def test_cpu_tag_accepts_different_build_provenance(self):
+        labels = {cpu.LABEL + key: value for key, value in {
+            'environment.name': cpu.NAME, 'environment.version': cpu.config()['environment_version'],
+            'environment.role': 'runtime', 'platform.variant': 'cpu',
+            'environment.config-sha256': 'old-build-provenance'}.items()}
+        image = {'Id': 'rebuilt-cpu', 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': labels}}
+        with patch.object(cpu.subprocess, 'check_output', return_value=json.dumps([image]).encode()), \
+                patch.object(cpu, 'config_digest', side_effect=AssertionError('not a reuse requirement')):
+            self.assertEqual(cpu.inspect(cpu.image_ref('runtime'), 'runtime')['Id'], 'rebuilt-cpu')
+
 
     def test_cpu_archive_import_uses_cpu_identity_and_tag(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -67,8 +66,8 @@ class CpuEnvironmentTest(unittest.TestCase):
             archive.with_name(name + '.json').write_text(json.dumps(record))
             with patch.object(artifacts.environment_archives, '_local_image', return_value=None), \
                     patch.object(cpu, 'inspect', return_value={'Id': image_id}), \
-                    patch.object(artifacts.environment_archives.subprocess, 'run') as run:
-                actual = artifacts.environment_archives.ensure_image('build', 'cpu', published, directory, contract=cpu)
+                    patch.object(artifacts.environment_archives.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'Loaded image ID: ' + image_id)) as run:
+                actual = artifacts.environment_archives.ensure_image('build', 'cpu', directory, contract=cpu)
             self.assertEqual(actual['Id'], image_id)
             commands = [call.args[0] for call in run.call_args_list]
             self.assertIn(['docker', 'load', '--input', str(archive)], commands)
@@ -85,6 +84,20 @@ class CpuEnvironmentTest(unittest.TestCase):
         dockerfile = (ROOT / 'docker/Dockerfile.environment.cpu').read_text()
         self.assertNotIn('COPY VERSION', dockerfile)
         self.assertNotIn('pyproject.toml', dockerfile)
+
+    def test_cpu_build_export_has_independent_and_directory_checksums(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            archive = directory / 'cpu-build.tar.gz'
+            archive.write_bytes(b'build archive fixture')
+            record = {'sha256': artifacts.sha256(archive)}
+            with patch.object(artifacts.environment_archives, 'image_archive', return_value=(archive, record)):
+                cpu.export_build(directory)
+            self.assertTrue(archive.with_name(archive.name + '.sha256').is_file())
+            result = subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'],
+                                    cwd=directory, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(archive.name, result.stdout)
 
 
 class CpuBundleTest(unittest.TestCase):
@@ -132,18 +145,23 @@ class CpuBundleTest(unittest.TestCase):
                 artifacts.assemble(args, artifacts.dependencies.load_matrix(), 'cpu', runtime, {'Id': 'cpu-build'}, record,
                                    root / record['filename'], wheels, compatibility, version=version,
                                    changelog='# Changelog\n\n## [1.0.0]\n\n- CPU release.\n')
-            name = 'rx-lm-quant-v1.0.0-deps-v2-cpu-linux-amd64'
-            bundle = directory / name
-            manifest = json.loads((bundle / 'manifest.json').read_text())
+            name = 'rx-lm-quant-v1.0.0-cpu-linux-amd64'
+            with tarfile.open(directory / (name + '.tar.gz')) as packed:
+                files = {item: packed.extractfile(name + '/' + item).read().decode()
+                         for item in ('manifest.json', 'README.md', 'install.sh', 'CHANGELOG.md')}
+            manifest = json.loads(files['manifest.json'])
             self.assertEqual(manifest['environment_name'], cpu.NAME)
             self.assertEqual(manifest['environment_version'], 'deps-v2')
             self.assertEqual(manifest['runtime_defaults'], {})
             self.assertIsNone(manifest['compatibility']['cuda_version'])
             self.assertNotIn('sha256', manifest['runtime'])
             self.assertIn('-cpu-linux_x86_64.tar.gz', manifest['native']['filename'])
-            self.assertNotIn('--gpus', (bundle / 'README.md').read_text())
-            self.assertIn('readonly RUNTIME_VARIANT=cpu', (bundle / 'install.sh').read_text())
-            self.assertIn('## [1.0.0]', (bundle / 'CHANGELOG.md').read_text())
+            self.assertNotIn('--gpus', files['README.md'])
+            self.assertIn('rx-lm-quant-env-deps-v2/', files['README.md'])
+            self.assertIn('readonly RUNTIME_VARIANT=cpu', files['install.sh'])
+            self.assertIn('readonly RUNTIME_ENV_DIR=rx-lm-quant-env-deps-v2', files['install.sh'])
+            self.assertIn('## [1.0.0]', files['CHANGELOG.md'])
+            self.assertEqual(list(directory.iterdir()), [directory / (name + '.tar.gz')])
             self.assertTrue((directory / (name + '.tar.gz')).is_file())
             self.assertTrue(any('--offline' in command for command in calls))
 
