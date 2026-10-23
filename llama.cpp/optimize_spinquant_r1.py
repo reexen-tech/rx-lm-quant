@@ -63,6 +63,11 @@ def main(argv: list[str] | None = None) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
 
     config = AutoConfig.from_pretrained(source, trust_remote_code=False)
+    if config.model_type == "qwen4_exp":
+        raise ValueError(
+            "Qwen4Exp hyper-connection gates require a signed-permutation R1 for "
+            "weight-only export; dense Cayley R1 learning is unsupported"
+        )
     is_qwen35_moe = config.model_type == "qwen3_5_moe"
     dtype = (
         torch.bfloat16

@@ -236,7 +236,13 @@ def test_q8_sidecar_bf16_outtype_all_writes_other_tensors_as_bf16(
         name
         for name, tensor_type in tensor_types.items()
         if tensor_type == gguf.GGMLQuantizationType.Q8_0_64
-    } == {"blk.3.attn_q.weight"}
+    } == {
+        "blk.3.attn_q.weight",
+        # Quantized Qwen3.5 GGUF packs linear-attention conv kernels as Q8.
+        "blk.0.ssm_conv1d.weight",
+        "blk.1.ssm_conv1d.weight",
+        "blk.2.ssm_conv1d.weight",
+    }
     for name in (
         "token_embd.weight",
         "output.weight",
@@ -245,12 +251,102 @@ def test_q8_sidecar_bf16_outtype_all_writes_other_tensors_as_bf16(
         "blk.0.post_attention_norm.weight",
         "blk.0.ffn_gate_inp.weight",
         "blk.0.ffn_gate_inp_shexp.weight",
-        "blk.0.ssm_conv1d.weight",
         "blk.0.ssm_a",
         "blk.0.ssm_dt.bias",
         "blk.0.ssm_norm.weight",
     ):
         assert tensor_types[name] == gguf.GGMLQuantizationType.BF16, name
+
+
+@pytest.mark.parametrize("target_kind", ["attention", "hc", "indexer"])
+def test_qwen4exp_sidecar_conversion_preserves_indexer_split(
+    tmp_path: Path, monkeypatch, target_kind: str,
+) -> None:
+    pytest.importorskip("transformers", minversion="5.16.1")
+    from transformers import Qwen4ExpConfig, Qwen4ExpForConditionalGeneration
+
+    from conversion.qwen4exp import Qwen4ExpTextModel
+    from llm_quant.gptq.sidecar import SidecarShardWriter
+    from llm_quant.tests.test_qwen4exp_gptq import _tiny_text_config
+
+    text_config = _tiny_text_config()
+    text_config["ple_layer_ids"] = []
+    config = Qwen4ExpConfig(
+        text_config=text_config,
+        vision_config={
+            "depth": 1,
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_heads": 4,
+            "out_hidden_size": 64,
+            "patch_size": 16,
+            "spatial_merge_size": 2,
+            "temporal_patch_size": 2,
+        },
+        image_token_id=100,
+    )
+    source = tmp_path / "qwen4exp"
+    output = tmp_path / "qwen4exp.gguf"
+    model = Qwen4ExpForConditionalGeneration(config).to(torch.bfloat16).eval()
+    model.save_pretrained(source, safe_serialization=True)
+    fused_name = "model.language_model.layers.1.self_attn.indexer.index_qk_proj.weight"
+    target_name = {
+        "attention": "model.language_model.layers.1.self_attn.o_proj.weight",
+        "hc": "model.language_model.layers.1.attn_hyper_connection.input_mix_weight_down.weight",
+        "indexer": fused_name,
+    }[target_kind]
+    quantized = quantize_q8_0_64(dict(model.named_parameters())[target_name].detach())
+    writer = SidecarShardWriter(
+        source,
+        source_model=str(source),
+        source_signature={"model": "tiny-qwen4exp"},
+        quantization_config={
+            "indexer_q_rows": 32,
+            "indexer_k_rows": 16,
+            "indexer_qk_mode": "gptq" if target_kind == "indexer" else "bf16",
+        },
+        format_name="Q8_0_64",
+    )
+    writer.write_layer(1, {target_name: {
+        "source_name": target_name,
+        "codes": quantized.codes,
+        "scales": quantized.scales,
+        "packed": quantized.packed,
+    }})
+    sidecar_path = writer.finish()
+
+    def set_test_vocab(instance: Qwen4ExpTextModel) -> None:
+        instance.gguf_writer.add_tokenizer_model("gpt2")
+        instance.gguf_writer.add_tokenizer_pre("qwen2")
+        instance.gguf_writer.add_token_list(["<unk>", "<bos>", "<eos>"])
+
+    monkeypatch.setattr(Qwen4ExpTextModel, "set_vocab", set_test_vocab)
+    monkeypatch.setattr(Qwen4ExpTextModel, "no_mtp", True)
+    converter_model = Qwen4ExpTextModel(
+        source,
+        gguf.LlamaFileType.MOSTLY_BF16,
+        output,
+        eager=True,
+        reex_outtype_all=True,
+    )
+    converter_model.set_vocab()
+    converter_model.write()
+
+    sidecar = validate_sidecar(sidecar_path)
+    validate_gguf(sidecar, output)
+    reader = gguf.GGUFReader(output)
+    types = {tensor.name: tensor.tensor_type for tensor in reader.tensors}
+    assert "qwen4exp.indexer_qk_mode" in reader.fields
+    assert reader.fields["qwen4exp.attention.compress_ratios"].contents() == [0, 2]
+    expected_type = (
+        gguf.GGMLQuantizationType.Q8_0_64 if target_kind == "indexer"
+        else gguf.GGMLQuantizationType.BF16
+    )
+    assert types["blk.1.indexer.q_proj.weight"] == expected_type
+    assert types["blk.1.indexer.k_proj.weight"] == expected_type
+    assert "blk.1.indexer.index_qk_proj.weight" not in types
+    if target_kind == "hc":
+        assert types["blk.1.hc_attn_down.weight"] == gguf.GGMLQuantizationType.Q8_0_64
 
 
 def test_legacy_sidecar_is_rejected(tmp_path: Path) -> None:

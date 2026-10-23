@@ -72,6 +72,8 @@ class ModelAdapter:
 
 
 def _family_for_model_type(model_type: str, source: Path) -> tuple[str, str, bool, bool]:
+    if model_type == "qwen4_exp":
+        return "qwen4exp", "qwen4exp", True, True
     if model_type == "qwen3_5_moe":
         return "qwen3_5", "qwen3_5_moe", True, True
     if model_type == "qwen3_5":
@@ -112,24 +114,26 @@ def resolve_model_adapter(
         config = getattr(model_or_path, "config", None)
     class_name = type(model_or_path).__name__ if isinstance(model_or_path, nn.Module) else ""
     model_type = str(getattr(config, "model_type", ""))
-    is_text_only_config = model_type in {"qwen3_5_text", "qwen3_5_moe_text"}
-    # Text-only Qwen3.5 configurations report ``qwen3_5_text`` even when the
-    # loaded model is the MoE architecture.  The concrete model class is the
-    # authoritative topology signal in that case.
-    qwen35_class_types = {
+    is_text_only_config = model_type in {"qwen3_5_text", "qwen3_5_moe_text", "qwen4_exp_text"}
+    # Text-only Qwen configurations can share a model_type across topologies.
+    # The concrete model class is the authoritative topology signal.
+    qwen_class_types = {
         "Qwen3_5ForCausalLM": "qwen3_5",
         "Qwen3_5ForConditionalGeneration": "qwen3_5",
         "Qwen3_5MoeForCausalLM": "qwen3_5_moe",
         "Qwen3_5MoeForConditionalGeneration": "qwen3_5_moe",
+        "Qwen4ExpForCausalLM": "qwen4_exp",
+        "Qwen4ExpForConditionalGeneration": "qwen4_exp",
     }
     kimi_class_types = {
         "KimiLinearForCausalLM": "kimi_linear",
     }
-    model_type = qwen35_class_types.get(class_name, model_type)
+    model_type = qwen_class_types.get(class_name, model_type)
     model_type = kimi_class_types.get(class_name, model_type)
     model_type = {
         "qwen3_5_text": "qwen3_5",
         "qwen3_5_moe_text": "qwen3_5_moe",
+        "qwen4_exp_text": "qwen4_exp",
     }.get(model_type, model_type)
     family, model_family, is_multimodal, is_moe = _family_for_model_type(
         model_type, source
@@ -139,6 +143,7 @@ def resolve_model_adapter(
         and class_name in {
             "Qwen3_5ForCausalLM",
             "Qwen3_5MoeForCausalLM",
+            "Qwen4ExpForCausalLM",
         }
     ):
         is_multimodal = False
@@ -146,6 +151,7 @@ def resolve_model_adapter(
         "qwen3",
         "qwen3_5",
         "qwen3_5_moe",
+        "qwen4_exp",
         "kimi_linear",
     }
     return ModelAdapter(

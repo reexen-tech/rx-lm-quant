@@ -72,6 +72,13 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
     def set_gguf_parameters(self):
         super().set_gguf_parameters()
         hp = self.hparams
+        if self._gptq_adapter is not None:
+            self.gguf_writer.add_string(
+                "qwen4exp.indexer_qk_mode", self._gptq_adapter.indexer_qk_mode
+            )
+            self.gguf_writer.add_string(
+                "qwen4exp.indexer_qk_format", self._gptq_adapter.indexer_qk_format
+            )
 
         self.gguf_writer.add_hyper_connection_count(hp["hc_count"])
         self.gguf_writer.add_hyper_connection_low_rank(hp["hc_lowrank"])
@@ -82,9 +89,18 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
         self.gguf_writer.add_indexer_top_k(hp["indexer_budget"])
         ratio = hp["indexer_compress_ratio"]
         layer_types = hp["layer_types"]
+        # AutoConfig normalizes HF's "full_attention" to "qwen_sparse_attention".
+        # Both names denote QSA layers; emitting zero here disables the indexer
+        # in llama.cpp even though its Q/K tensors are present in the GGUF.
+        qsa_types = {"full_attention", "qwen_sparse_attention"}
+        unknown_types = set(layer_types) - qsa_types - {"linear_attention"}
+        if unknown_types:
+            raise ValueError(f"unsupported Qwen4Exp layer types: {sorted(unknown_types)}")
+        if not any(layer_type in qsa_types for layer_type in layer_types):
+            raise ValueError("Qwen4Exp config has no QSA layers")
         # the MTP block is a full-attention QSA layer too
         self.gguf_writer.add_attention_compress_ratios(
-            [ratio if layer_types[i] == "full_attention" else 0 for i in range(n_layer)]
+            [ratio if layer_types[i] in qsa_types else 0 for i in range(n_layer)]
             + [ratio] * (self.block_count - n_layer)
         )
 
@@ -153,6 +169,12 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
         # one projection feeds indexer q and k; split it, as minimax-m3 does
         if ".indexer.index_qk_proj.weight" in name:
             n_q = self.hparams["indexer_n_heads"] * self.hparams["indexer_head_dim"]
+            n_k = self.hparams["indexer_kv_heads"] * self.hparams["indexer_head_dim"]
+            if data_torch.ndim != 2 or data_torch.shape[0] != n_q + n_k:
+                raise ValueError(
+                    f"invalid fused indexer Q/K rows for {name}: "
+                    f"got {tuple(data_torch.shape)}, expected {n_q + n_k} rows"
+                )
             q = data_torch[:n_q]
             k = data_torch[n_q:]
             return [

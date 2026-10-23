@@ -143,6 +143,11 @@ def learn_r1(
         )
 
     adapter: QwenGPTQAdapter = get_model_adapter(model)
+    if adapter.model_family == "qwen4exp":
+        raise ValueError(
+            "Qwen4Exp hyper-connection gates and PLE require an unsigned-permutation R1 "
+            "with the current weight-only export; Cayley learning produces a dense R1"
+        )
     hidden = int(adapter.text_config.hidden_size)
     device = torch.device(device)
     # With device_map sharding, put R1 / batches on the embed device.

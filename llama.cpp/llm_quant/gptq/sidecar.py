@@ -65,10 +65,14 @@ def restore_layer_tensors(
         shape = entry.get("shape")
         if not isinstance(packed, torch.Tensor) or not isinstance(shape, list):
             raise ValueError(f"invalid GPTQ sidecar entry: {entry_key}")
-        codes, scales = block_format.unpack(
+        entry_format = format_for_name(
+            str(entry.get("format", block_format.name)),
+            scale_dtype=block_format.scale_dtype,
+        )
+        codes, scales = entry_format.unpack(
             packed, logical_size=int(shape[-1])
         )
-        restored = block_format.dequantize(codes, scales)
+        restored = entry_format.dequantize(codes, scales)
         destination = destinations[source_name]
         source_slice = entry.get("source_slice")
         if source_slice is None:
@@ -135,7 +139,7 @@ def _compact_entry(
         "shape": list(shape),
         "source_name": entry.get("source_name", name),
     }
-    for key in ("gguf_name", "method", "source_slice"):
+    for key in ("gguf_name", "method", "source_slice", "format"):
         if key in entry:
             result[key] = entry[key]
     return result
@@ -184,6 +188,63 @@ def _expand_split_expert(
             "gguf_name": gguf_name,
             "method": entry.get("method", "gptq"),
         }
+    return result
+
+
+def _expand_split_indexer(
+    name: str,
+    entry: dict[str, Any],
+    block_format: Q64Format,
+    *,
+    q_rows: int | None,
+    k_rows: int | None,
+) -> dict[str, dict[str, Any]]:
+    """Split fused indexer Q/K output rows into their GGUF tensors."""
+
+    if not name.endswith(".self_attn.indexer.index_qk_proj.weight"):
+        return {name: entry}
+    match = _LAYER_RE.search(name)
+    if match is None or not isinstance(q_rows, int) or not isinstance(k_rows, int):
+        raise ValueError(f"missing Qwen4Exp indexer split metadata for {name}")
+    if q_rows <= 0 or k_rows <= 0:
+        raise ValueError(f"invalid Qwen4Exp indexer row counts for {name}")
+    codes = entry.get("codes")
+    scales = entry.get("scales")
+    if not isinstance(codes, torch.Tensor) or not isinstance(scales, torch.Tensor):
+        packed = entry.get("packed")
+        shape = entry.get("shape")
+        if not isinstance(packed, torch.Tensor) or not isinstance(shape, list):
+            raise ValueError(f"cannot unpack fused indexer sidecar entry: {name}")
+        codes, scales = block_format.unpack(
+            packed, logical_size=int(shape[-1])
+        )
+    if codes.ndim != 2 or codes.shape[0] != q_rows + k_rows:
+        raise ValueError(
+            f"fused indexer rows for {name}: got {tuple(codes.shape)}, "
+            f"expected {q_rows} Q + {k_rows} K"
+        )
+    if scales.shape[0] != codes.shape[0]:
+        raise ValueError(f"fused indexer scales row mismatch for {name}")
+
+    layer = int(match.group(1))
+    result: dict[str, dict[str, Any]] = {}
+    for part, start, stop in (
+        ("q_proj", 0, q_rows),
+        ("k_proj", q_rows, q_rows + k_rows),
+    ):
+        part_codes = codes[start:stop].contiguous()
+        part_scales = scales[start:stop].contiguous()
+        gguf_name = f"blk.{layer}.indexer.{part}.weight"
+        result[gguf_name] = {
+            "packed": block_format.pack(part_codes, part_scales),
+            "shape": list(part_codes.shape),
+            "source_name": name,
+            "source_slice": [start, stop],
+            "gguf_name": gguf_name,
+            "method": entry.get("method", "gptq"),
+        }
+        if "format" in entry:
+            result[gguf_name]["format"] = entry["format"]
     return result
 
 
@@ -338,9 +399,23 @@ class SidecarShardWriter:
         source_targets = target_descriptors(tensors, self.block_format)
         expanded: dict[str, dict[str, Any]] = {}
         for name, entry in tensors.items():
-            expanded.update(
-                _expand_split_expert(name, entry, self.block_format)
+            entry_format = format_for_name(
+                str(entry.get("format", self.format_name)),
+                scale_dtype=self.scale_dtype,
             )
+            parts = _expand_split_expert(name, entry, entry_format)
+            if len(parts) == 1 and name in parts:
+                parts = _expand_split_indexer(
+                    name,
+                    entry,
+                    entry_format,
+                    q_rows=self.quantization_config.get("indexer_q_rows"),
+                    k_rows=self.quantization_config.get("indexer_k_rows"),
+                )
+            duplicates = expanded.keys() & parts.keys()
+            if duplicates:
+                raise ValueError(f"duplicate GPTQ sidecar tensors: {sorted(duplicates)}")
+            expanded.update(parts)
         compact = {
             name: _compact_entry(name, entry, self.block_format)
             for name, entry in expanded.items()
@@ -424,6 +499,7 @@ class SidecarShardReader:
             or canonical_digest(quantization_config) != self.config_digest
         ):
             raise ValueError(f"invalid GPTQ sidecar identity: {self.path}")
+        self.quantization_config = quantization_config
         self._locations: dict[str, str] = {}
         for descriptor in manifest["shards"]:
             filename = descriptor.get("file")

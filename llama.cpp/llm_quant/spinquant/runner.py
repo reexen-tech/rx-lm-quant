@@ -11,8 +11,18 @@ import torch.nn as nn
 from llm_quant.gptq.adapters import QwenGPTQAdapter, get_model_adapter
 
 from .fuse_norm import FuseNormStats, fuse_residual_norms
-from .hadamard import orthogonality_error, random_hadamard_matrix
-from .rotate import RotateStats, absorb_r1, absorb_r2, absorb_r4
+from .hadamard import (
+    orthogonality_error,
+    random_hadamard_matrix,
+    random_permutation_matrix,
+)
+from .rotate import (
+    RotateStats,
+    _qwen4exp_r1_indices,
+    absorb_r1,
+    absorb_r2,
+    absorb_r4,
+)
 
 
 @dataclass(frozen=True)
@@ -42,6 +52,11 @@ class SpinQuantResult:
             )
         note = (
             "SpinQuant offline rotations: R1 residual-stream"
+            + (
+                " permutation (Qwen4Exp hyper-connection and PLE safe)"
+                if self.model_family == "qwen4exp"
+                else ""
+            )
             + r2_note
             + (
                 " + R4 FFN intermediate (weight absorb + online Hadamard hooks)"
@@ -60,7 +75,7 @@ class SpinQuantResult:
                 " WARNING: R4 needs online Hadamard at inference; HF/GGUF export "
                 "without runtime R4 will not match in-process GPTQ forward."
             )
-        return {
+        result = {
             "model_family": self.model_family,
             "hidden_size": self.hidden_size,
             "seed": self.seed,
@@ -78,6 +93,9 @@ class SpinQuantResult:
             "head_dim": self.head_dim,
             "note": note,
         }
+        if self.model_family == "qwen4exp":
+            result["r1_scheme"] = "unsigned_permutation"
+        return result
 
 
 @torch.no_grad()
@@ -87,7 +105,7 @@ def run_spinquant(
     seed: int = 0,
     r1: torch.Tensor | None = None,
     save_r1_path: str | None = None,
-    apply_r2: bool = True,
+    apply_r2: bool | None = None,
     online_r2: bool = True,
     r2_per_layer: dict[int, torch.Tensor] | None = None,
     save_r2_path: str | None = None,
@@ -101,9 +119,11 @@ def run_spinquant(
     Steps:
       1. Fuse residual RMSNorm into consumers
          (Qwen3.5: ``1+w`` then zero; Qwen2/3: ``w`` then ones).
-         Skipped when ``skip_fuse=True`` (e.g. after ``learn_r1``).
-      2. Absorb R1 (random Hadamard or learned) into residual boundary weights,
-         including Qwen3.5 MoE 3D expert tensors.
+         Skipped for Qwen4Exp, whose grouped hyper-connection norms cannot be fused.
+         Also skipped when ``skip_fuse=True`` (e.g. after ``learn_r1``).
+      2. Absorb R1 into residual boundary weights, including MoE 3D expert
+         tensors. Qwen4Exp uses an unsigned permutation; other families use a
+         random Hadamard or a learned orthogonal matrix.
       3. Optionally absorb per-layer R2 into ``self_attn.v_proj`` /
          ``self_attn.o_proj`` (skips linear-attention layers). With
          ``online_r2=True``, also install the gate sandwich for Qwen3.5.
@@ -117,8 +137,24 @@ def run_spinquant(
     head_dim = getattr(adapter.text_config, "head_dim", None)
     head_dim = int(head_dim) if head_dim is not None else hidden // num_heads
 
+    is_qwen4exp = adapter.model_family == "qwen4exp"
+    if apply_r2 is None:
+        apply_r2 = not is_qwen4exp
+    if is_qwen4exp and apply_r2:
+        raise ValueError(
+            "Qwen4Exp gated attention R2 needs an online runtime transform; "
+            "use --no-apply_r2"
+        )
+    if is_qwen4exp and apply_r4:
+        raise ValueError(
+            "Qwen4Exp R4 needs an online runtime transform; use --no-apply_r4"
+        )
+
     if r1 is None:
-        r1 = random_hadamard_matrix(hidden, seed=seed)
+        r1 = (
+            random_permutation_matrix(hidden, seed=seed)
+            if is_qwen4exp else random_hadamard_matrix(hidden, seed=seed)
+        )
     else:
         r1 = r1.detach().to(dtype=torch.float64)
         if tuple(r1.shape) != (hidden, hidden):
@@ -126,11 +162,15 @@ def run_spinquant(
                 f"r1 shape {tuple(r1.shape)} incompatible with hidden_size={hidden}"
             )
 
-    err = orthogonality_error(r1)
+    if is_qwen4exp:
+        _qwen4exp_r1_indices(r1)
+        err = 0.0
+    else:
+        err = orthogonality_error(r1)
     if save_r1_path:
         torch.save(r1.cpu(), save_r1_path)
 
-    if skip_fuse:
+    if skip_fuse or is_qwen4exp:
         from .fuse_norm import FuseNormStats
 
         fuse_stats = FuseNormStats(
