@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,10 +31,25 @@ class CpuEnvironmentTest(unittest.TestCase):
         self.assertIn('onnxruntime', cpu.packages(cpu.config(), 'cpu'))
         self.assertFalse(any(name.startswith('cpu_') for name in matrix))
 
-    def test_cpu_shell_entrypoints_select_public_cpu(self):
-        for action in ('build', 'verify', 'export', 'load'):
-            script = (ROOT / f'scripts/environment/{action}_cpu.sh').read_text()
-            self.assertIn(f'common.py" {action} cpu', script)
+    def test_release_shell_entrypoints_forward_cpu_and_mixed_variants(self):
+        with tempfile.TemporaryDirectory(prefix='cpu-release-wrapper-') as temporary:
+            python = Path(temporary) / 'python3'
+            python.write_text('#!/usr/bin/env bash\nprintf "%s\\0" "$@"\n')
+            python.chmod(0o755)
+            env = dict(os.environ, PATH=temporary + os.pathsep + os.environ['PATH'])
+            entrypoints = {
+                'build.sh': [str(ROOT / 'scripts/release/artifacts.py'), 'build'],
+                'verify_bundle.sh': [str(ROOT / 'scripts/release/verify_bundle.py')],
+            }
+            for entrypoint, command in entrypoints.items():
+                for variants in (['cpu'], ['cpu', 'cu126']):
+                    with self.subTest(entrypoint=entrypoint, variants=variants):
+                        options = [*variants, '--install-prefix', '/tmp/release installation']
+                        result = subprocess.run([str(ROOT / 'scripts/release' / entrypoint), *options],
+                                                env=env, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr.decode())
+                        arguments = [value.decode() for value in result.stdout.rstrip(b'\0').split(b'\0')]
+                        self.assertEqual(arguments, [*command, *options])
 
     def test_cpu_tag_accepts_different_build_provenance(self):
         labels = {cpu.LABEL + key: value for key, value in {

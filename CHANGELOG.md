@@ -19,6 +19,7 @@
 
 ### Changed
 
+- 环境维护和应用发布统一通过通用脚本显式选择 `cpu` 或 CUDA 变体，移除单独的 CPU Shell 入口。
 - CPU/GPU 环境统一为公共 `rx-quant-env` 的固定月份版本 `202610`；重复或跨月构建保持版本，环境定义调整后再更新月份。Docker 镜像归档统一使用 `.docker.tar.gz`，产品应用包保留 `.tar.gz`；build/runtime 支持按角色导出和加载，构建时间、源码提交和镜像 ID 独立记录。
 - 公共 CPU 环境使用 PyTorch `2.9.1+cpu`、torchvision `0.24.1+cpu`、torchaudio `2.9.1+cpu` 和 ONNX Runtime `1.23.2`，保留 Qwen3.5 MoE 所需的 CPU grouped matrix multiplication 支持。
 
@@ -32,7 +33,7 @@
 - 安装器指定镜像文件的参数由 `--runtime-archive` 更名为 `--runtime-image`。
 - 公共构建环境使用带来源、许可证和校验清单的 ONNX Runtime 离线头文件。
 - 应用 manifest 提供 GPU Sage 默认值，并将应用源码、native 内容与公共 runtime 身份纳入缓存校验。
-- CPU/GPU 环境改为公共 `rx-quant-env` 202610；两个产品独立安装和更新，复用同一批固定 runtime 镜像。
+- 应用包独立安装和更新，兼容的产品版本复用固定的 `rx-quant-env` 202610 runtime 镜像。
 - 发布构建支持 `--build-env-dir` 复用离线 build 镜像归档，`--runtime-dir` 更名为 `--runtime-env-dir`；本地缺少环境时校验并导入对应归档。
 - 默认发布只生成三个 CUDA 应用包，CPU 必须显式指定 `cpu`；运行环境附件使用 `--with-env`，缺少归档时从本机固定 runtime 自动导出。CPU/GPU 环境均位于产品目录平级的 `rx-quant-env-202610/`；不再使用 `--with-images`、`--with-runtime` 或产品内 `images/`。
 - CPU/CUDA 应用归档可分批追加到同一产品目录；构建前按本次目标归档名一次性检查冲突，同名归档才要求 `--replace`。本次全部目标在暂存区完成安装验收后再发布，替换仅作用于选中的归档及独立 `.sha256`；保留其他变体、已解压目录及其他内容，失败保留或恢复原有产物。
