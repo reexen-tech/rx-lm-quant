@@ -50,7 +50,7 @@ QwenGPTQAdapter = GPTQAdapter
 
 
 _SUPPORTED_FAMILIES = frozenset(
-    {"qwen2", "qwen3", "qwen3_5", "qwen3_5_moe", "kimi_linear"}
+    {"qwen2", "qwen3", "qwen3_5", "qwen3_5_moe", "qwen4exp", "kimi_linear"}
 )
 
 

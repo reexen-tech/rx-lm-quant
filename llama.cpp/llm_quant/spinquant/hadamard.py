@@ -62,6 +62,39 @@ def random_hadamard_matrix(
     return r1
 
 
+def random_signed_permutation_matrix(
+    size: int,
+    *,
+    seed: int = 0,
+    dtype: torch.dtype = torch.float64,
+) -> torch.Tensor:
+    """Orthogonal R1 that can pass through channel-wise hyper-connection gates."""
+
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(seed)
+    permutation = torch.randperm(size, generator=generator)
+    signs = torch.randint(0, 2, (size,), generator=generator) * 2 - 1
+    result = torch.zeros((size, size), dtype=dtype)
+    result[torch.arange(size), permutation] = signs.to(dtype)
+    return result
+
+
+def random_permutation_matrix(
+    size: int,
+    *,
+    seed: int = 0,
+    dtype: torch.dtype = torch.float64,
+) -> torch.Tensor:
+    """Orthogonal channel permutation without sign flips (safe across SiLU)."""
+
+    generator = torch.Generator(device="cpu")
+    generator.manual_seed(seed)
+    permutation = torch.randperm(size, generator=generator)
+    result = torch.zeros((size, size), dtype=dtype)
+    result[torch.arange(size), permutation] = 1
+    return result
+
+
 def orthogonality_error(matrix: torch.Tensor) -> float:
     eye = torch.eye(matrix.shape[0], dtype=matrix.dtype, device=matrix.device)
     return float((matrix @ matrix.T - eye).abs().max().item())

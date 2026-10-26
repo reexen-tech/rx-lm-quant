@@ -4,11 +4,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 from conversion import qwen as converter
+from conversion.qwen4exp import Qwen4ExpTextModel
 from llm_quant.gptq.formats import Q4_0_64, Q8_0_64
 from llm_quant.gptq.gguf_adapter import GPTQGGUFAdapter
+from llm_quant.gptq.sidecar import SidecarShardWriter, restore_layer_tensors
 from llm_quant.gptq.q4_0_64 import pack_q4_0_64
 from llm_quant.gptq.q8_0_64 import pack_q8_0_64
 import validate_gptq_gguf as validator
@@ -174,6 +177,94 @@ def test_layout_hparams_prefers_qwen35_text_config() -> None:
         },
     }
     assert layout_hparams(dense_root)["linear_num_key_heads"] == 8
+    qwen4exp_root = {
+        "model_type": "qwen4_exp",
+        "text_config": {"indexer_n_heads": 2, "indexer_head_dim": 8},
+    }
+    assert layout_hparams(qwen4exp_root)["indexer_head_dim"] == 8
+
+
+@pytest.mark.parametrize("block_format", [Q4_0_64, Q8_0_64])
+def test_qwen4exp_fused_indexer_sidecar_splits_and_restores(
+    tmp_path: Path, block_format
+) -> None:
+    source = "model.language_model.layers.3.self_attn.indexer.index_qk_proj.weight"
+    hparams = {
+        "model_type": "qwen4_exp",
+        "text_config": {
+            "indexer_n_heads": 2,
+            "indexer_kv_heads": 1,
+            "indexer_head_dim": 2,
+        },
+    }
+    codes = (torch.arange(6 * 64).reshape(6, 64) % 15 - 7).to(torch.int8)
+    scales = torch.ones((6, 1), dtype=torch.bfloat16)
+    entry = {
+        "source_name": source,
+        "codes": codes,
+        "scales": scales,
+        "packed": block_format.pack(codes, scales),
+        "shape": [6, 64],
+    }
+    sidecar_writer = SidecarShardWriter(
+        tmp_path,
+        source_model="synthetic-qwen4exp",
+        source_signature={"model": "synthetic-qwen4exp"},
+        quantization_config={"indexer_q_rows": 4, "indexer_k_rows": 2, "indexer_qk_mode": "gptq"},
+        format_name=block_format.name,
+    )
+    sidecar_writer.write_layer(3, {source: entry})
+    sidecar_writer.finish()
+    shard = torch.load(
+        tmp_path / f"{block_format.basename}.layer003.pt", weights_only=True
+    )
+    q_name = "blk.3.indexer.q_proj.weight"
+    k_name = "blk.3.indexer.k_proj.weight"
+    assert set(shard["tensors"]) == {q_name, k_name}
+    assert shard["tensors"][q_name]["source_slice"] == [0, 4]
+    assert shard["tensors"][k_name]["source_slice"] == [4, 6]
+
+    restored = torch.zeros((6, 64), dtype=torch.float32)
+    restore_layer_tensors(shard["tensors"], {source: restored}, block_format)
+    assert torch.equal(restored, block_format.dequantize(codes, scales))
+
+    hf_model = Qwen4ExpTextModel.__new__(Qwen4ExpTextModel)
+    hf_model.hparams = hparams["text_config"]
+    weight = torch.arange(6 * 64, dtype=torch.float32).reshape(6, 64)
+    outputs = list(hf_model.modify_tensors(weight, source, 3))
+    assert [name for name, _ in outputs] == [q_name, k_name]
+    assert torch.equal(outputs[0][1], weight[:4])
+    assert torch.equal(outputs[1][1], weight[4:])
+
+    class Writer:
+        def __init__(self):
+            self.tensors = {}
+
+        def add_tensor(self, name, data, *, raw_dtype):
+            self.tensors[name] = (torch.from_numpy(data.copy()), raw_dtype)
+
+    gguf_writer = Writer()
+    adapter = GPTQGGUFAdapter.load(tmp_path, hparams)
+    assert adapter is not None
+    for name, split_weight in outputs:
+        assert adapter.emit_if_present(
+            writer=gguf_writer,
+            source_name=source,
+            gguf_name=name,
+            weight=split_weight,
+            old_dtype=torch.float32,
+            max_name_len=64,
+        )
+    adapter.finish()
+    assert torch.equal(
+        gguf_writer.tensors[q_name][0], block_format.pack(codes[:4], scales[:4])
+    )
+    assert torch.equal(
+        gguf_writer.tensors[k_name][0], block_format.pack(codes[4:], scales[4:])
+    )
+
+    with pytest.raises(ValueError, match="fused indexer Q/K rows"):
+        list(hf_model.modify_tensors(weight[:-1], source, 3))
 
 
 def test_validator_accepts_text_only_qwen35_projection_names(tmp_path: Path, monkeypatch) -> None:
