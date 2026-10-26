@@ -20,7 +20,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import dependencies
-from environment import common, cpu
+from environment import common
 from release import delivery, environment_archives
 
 
@@ -42,7 +42,7 @@ def write_json(path, value):
 
 
 def image_info(reference, role, variant, env_version):
-    return (cpu if variant == 'cpu' else common).inspect(reference, role, variant)
+    return common.inspect(reference, role, variant)
 
 
 
@@ -90,8 +90,8 @@ def runtime_compatibility(image_id, matrix, variant):
     for name, version in packages.items():
         if actual['packages'].get(name) != version:
             raise RuntimeError(f'{variant}: runtime {name}={actual["packages"].get(name)}, expected {version}')
-    spec = matrix['cpu_variant'] if variant == 'cpu' else matrix['variants'][variant]
-    return {'python_abi': actual['python_abi'], 'python_version': spec['python_version'], 'cuda_version': spec.get('cuda_version'),
+    spec = matrix['variants'][variant]
+    return {'python_abi': actual['python_abi'], 'python_version': spec['python_version'], 'cuda_version': spec.get('cuda_version') or None,
             'platform': 'linux/amd64', 'packages': packages, 'cuda_architectures': spec.get('cuda_architectures', []),
             'minimum_driver_version': spec.get('minimum_driver_version')}
 
@@ -124,7 +124,7 @@ def bundle_name(version, variant):
 
 def assemble(args, matrix, variant, runtime, build, runtime_record, archive, wheel_dir, compatibility, *, version, changelog):
     env_version = runtime_record['environment_version']
-    runtime_tag = (cpu if variant == 'cpu' else common).image_ref('runtime', variant)
+    runtime_tag = common.image_ref('runtime', variant)
     runtime_record = {**runtime_record, 'image_tag': runtime_tag}
     name = bundle_name(version, variant)
     packed = args.output_dir / (name + '.tar.gz')
@@ -160,7 +160,7 @@ def assemble(args, matrix, variant, runtime, build, runtime_record, archive, whe
         bootstrap = {'BUNDLE_NAME': name, 'MANIFEST_SHA256': sha256(staged / 'manifest.json'),
                      'RUNTIME_ENV_DIR': f"{runtime_record['environment_name']}-{env_version}",
                      'RUNTIME_VARIANT': variant, 'RUNTIME_ENV_NAME': runtime_record['environment_name'], 'RUNTIME_ENV_VERSION': env_version,
-                     'RUNTIME_LABEL_PREFIX': (cpu if variant == 'cpu' else common).LABEL,
+                     'RUNTIME_LABEL_PREFIX': common.LABEL,
                      'RUNTIME_VARIANT_LABEL': 'platform.variant' if variant == 'cpu' else 'cuda.variant',
                      'RUNTIME_IMAGE_TAG': runtime_tag, 'RUNTIME_ARCHIVE': archive.name,
                      'RUNTIME_URL': manifest['runtime']['url'], 'RUNTIME_CHECKSUM_URL': manifest['runtime']['checksum_url'],
@@ -172,7 +172,7 @@ def assemble(args, matrix, variant, runtime, build, runtime_record, archive, whe
         (staged / 'install.sh').write_text(script)
         (staged / 'install.sh').chmod(0o755)
         readme = (ROOT / ('packaging/release-bundle/README.cpu.md.in' if variant == 'cpu' else 'packaging/release-bundle/README.md.in')).read_text()
-        for key, value in {'VERSION': version, 'ENV_VERSION': env_version, 'ENV_DIRECTORY': f"{runtime_record['environment_name']}-{env_version}", 'VARIANT': variant, 'BUNDLE_NAME': name, 'RUNTIME_IMAGE_TAG': runtime_tag}.items():
+        for key, value in {'VERSION': version, 'ENV_VERSION': env_version, 'ENV_DIRECTORY': f"{runtime_record['environment_name']}-{env_version}", 'VARIANT': variant, 'BUNDLE_NAME': name, 'RUNTIME_IMAGE_TAG': runtime_tag, 'RUNTIME_ARCHIVE': archive.name}.items():
             readme = readme.replace('@' + key + '@', value)
         (staged / 'README.md').write_text(readme)
         (staged / 'CHANGELOG.md').write_text(changelog, encoding='utf-8')
@@ -208,7 +208,7 @@ def main():
         raise RuntimeError('请使用 scripts/environment/export_runtime.sh 导出公共环境')
     matrix = dependencies.load_matrix()
     dependencies.check_generated_artifacts(matrix)
-    targets = args.variants or list(matrix['variants'])
+    targets = args.variants or [name for name in matrix['variants'] if name != 'cpu']
     if len(set(targets)) != len(targets):
         parser.error('CUDA 变体重复')
     if args.runtime_base_url and not args.runtime_base_url.startswith('https://'):
@@ -232,15 +232,13 @@ def main():
     changelog = release_changelog(version)
     with delivery.stage_release(destination, archives, replace=args.replace) as args.output_dir:
         for variant in targets:
-            contract = cpu if variant == 'cpu' else common
-            env_version = contract.config()['environment_version']
-            contract_args = {'contract': contract} if variant == 'cpu' else {}
+            env_version = common.config()['environment_version']
             args.runtime_env_dir = custom_runtime or (ROOT / '.release/runtime-images' / env_version).resolve()
-            build_ref = contract.image_ref('build', variant)
-            runtime = environment_archives.ensure_image('runtime', variant, args.runtime_env_dir, **contract_args)
-            build = environment_archives.ensure_image('build', variant, args.build_env_dir, **contract_args)
+            build_ref = common.image_ref('build', variant)
+            runtime = environment_archives.ensure_image('runtime', variant, args.runtime_env_dir)
+            build = environment_archives.ensure_image('build', variant, args.build_env_dir)
             archive, record = environment_archives.image_archive(
-                'runtime', variant, args.runtime_env_dir, export=args.with_env, **contract_args)
+                'runtime', variant, args.runtime_env_dir, export=args.with_env)
             if args.with_env:
                 environment = destination.parent / f"{record['environment_name']}-{record['environment_version']}"
                 delivery.publish_environment(archive, record, environment)

@@ -70,8 +70,10 @@ def load_matrix(path: Path = MATRIX_PATH) -> dict[str, Any]:
     matrix = json.loads(path.read_text(encoding="utf-8"))
     if matrix.get("schema_version") != 1:
         raise DependencyError("docker/variants.json: unsupported schema_version")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", matrix.get("environment_version", "")):
-        raise DependencyError("docker/variants.json: invalid environment_version")
+    if not isinstance(matrix.get("environment_version"), str) or not re.fullmatch(
+        r"[0-9]{4}(?:0[1-9]|1[0-2])", matrix["environment_version"]
+    ):
+        raise DependencyError("docker/variants.json: environment_version must be a fixed YYYYMM string")
 
     matrix["build_packages"] = _canonical_packages(matrix.get("build_packages", {}), "build_packages")
     matrix["common_packages"] = _canonical_packages(matrix.get("common_packages", {}), "common_packages")
@@ -80,7 +82,7 @@ def load_matrix(path: Path = MATRIX_PATH) -> dict[str, Any]:
         raise DependencyError("docker/variants.json: variants must be a non-empty object")
 
     for name, variant in variants.items():
-        if not re.fullmatch(r"cu[0-9]{3}", name):
+        if name != "cpu" and not re.fullmatch(r"cu[0-9]{3}", name):
             raise DependencyError(f"invalid variant name: {name}")
         for key in (
             "python_version",
@@ -93,18 +95,23 @@ def load_matrix(path: Path = MATRIX_PATH) -> dict[str, Any]:
         ):
             if key not in variant:
                 raise DependencyError(f"{name}: missing {key}")
-        if variant["cuda_version"].replace(".", "") != name[2:]:
+        if name != "cpu" and variant["cuda_version"].replace(".", "") != name[2:]:
             raise DependencyError(f"{name}: cuda_version does not match variant name")
         if not re.fullmatch(r"3\.(10|12)", variant["python_version"]):
             raise DependencyError(f"{name}: unsupported Python version")
         architectures = variant["cuda_architectures"]
-        if not isinstance(architectures, list) or not architectures or len(set(architectures)) != len(architectures):
+        if not isinstance(architectures, list) or (name != "cpu" and not architectures) or len(set(architectures)) != len(architectures):
             raise DependencyError(f"{name}: invalid cuda_architectures")
         if any(not re.fullmatch(r"[0-9]{2,3}", str(arch)) for arch in architectures):
             raise DependencyError(f"{name}: invalid CUDA architecture")
+        if name == "cpu":
+            if variant["python_version"] != "3.10":
+                raise DependencyError("cpu: only Python 3.10 is currently supported")
+            if variant["cuda_version"] or architectures or variant["torch_cuda_arch_list"] or variant["minimum_driver_version"]:
+                raise DependencyError("cpu: CUDA and driver settings must be empty")
         if "120" in architectures and Version(variant["cuda_version"]) < Version("12.8"):
             raise DependencyError(f"{name}: sm_120 requires CUDA 12.8+")
-        if Version(variant["cuda_version"]) >= Version("13") and any(int(arch) < 75 for arch in architectures):
+        if name != "cpu" and Version(variant["cuda_version"]) >= Version("13") and any(int(arch) < 75 for arch in architectures):
             raise DependencyError(f"{name}: CUDA 13 cannot target pre-Turing architectures")
 
         torch = variant["torch"]
@@ -115,49 +122,32 @@ def load_matrix(path: Path = MATRIX_PATH) -> dict[str, Any]:
         torch["packages"] = _canonical_packages(torch.get("packages", {}), f"{name}.torch.packages")
         torch_version = torch["packages"].get("torch", "")
         if not torch_version.endswith(f"+{name}"):
-            raise DependencyError(f"{name}: torch wheel must use the matching CUDA suffix")
-        overlap = set(matrix["common_packages"]) & set(torch["packages"])
+            raise DependencyError(f"{name}: torch wheel must use the matching variant suffix")
+        if name == "cpu" and any(package.startswith("nvidia-") or package == "triton" for package in torch["packages"]):
+            raise DependencyError("cpu: CUDA packages are not allowed")
+        ort = variant.get("onnxruntime", {})
+        ort["packages"] = _canonical_packages(ort.get("packages", {}), f"{name}.onnxruntime.packages")
+        if set(ort["packages"]) != {"onnxruntime" if name == "cpu" else "onnxruntime-gpu"}:
+            raise DependencyError(f"{name}: unexpected ONNX Runtime package")
+        overlap = set(matrix["common_packages"]) & (set(torch["packages"]) | set(ort["packages"]))
         if overlap:
             raise DependencyError(f"{name}: packages appear in common and torch groups: {sorted(overlap)}")
 
-    cpu = matrix.get("cpu_variant")
-    if not isinstance(cpu, dict):
-        raise DependencyError("docker/variants.json: cpu_variant must be an object")
-    for key in ("python_version", "build_image", "base_image", "torch"):
-        if key not in cpu:
-            raise DependencyError(f"cpu: missing {key}")
-    if cpu["python_version"] != "3.10":
-        raise DependencyError("cpu: only Python 3.10 is currently supported")
-    torch = cpu["torch"]
-    if not isinstance(torch.get("index_url"), str) or not torch["index_url"].startswith("https://"):
-        raise DependencyError("cpu: invalid torch index_url")
-    if not isinstance(torch.get("extra_index_urls"), list):
-        raise DependencyError("cpu: invalid torch extra_index_urls")
-    torch["packages"] = _canonical_packages(torch.get("packages", {}), "cpu.torch.packages")
-    if not torch["packages"].get("torch", "").endswith("+cpu"):
-        raise DependencyError("cpu: torch wheel must use the +cpu suffix")
-    overlap = set(matrix["common_packages"]) & set(torch["packages"])
-    if overlap:
-        raise DependencyError(f"cpu: packages appear in common and torch groups: {sorted(overlap)}")
     return matrix
 
 
 def runtime_packages(matrix: Mapping[str, Any], variant_name: str) -> dict[str, str]:
-    if variant_name == "cpu":
-        variant = matrix["cpu_variant"]
-    elif variant_name in matrix["variants"]:
-        variant = matrix["variants"][variant_name]
-    else:
+    if variant_name not in matrix["variants"]:
         raise DependencyError(f"unknown variant: {variant_name}")
-    packages = dict(matrix["cpu_common_packages"] if variant_name == "cpu" else matrix["common_packages"])
+    variant = matrix["variants"][variant_name]
+    packages = dict(matrix["common_packages"])
     packages.update(variant["torch"]["packages"])
-    if variant_name != "cpu":
-        packages.update(variant["onnxruntime"]["packages"])
+    packages.update(variant["onnxruntime"]["packages"])
     return packages
 
 
 def variant_lock_path(matrix: Mapping[str, Any], variant_name: str) -> Path:
-    variant = matrix["cpu_variant"] if variant_name == "cpu" else matrix["variants"][variant_name]
+    variant = matrix["variants"][variant_name]
     python_tag = variant["python_version"].replace(".", "")
     return LOCK_DIR / f"{variant_name}-py{python_tag}.lock"
 
@@ -184,9 +174,6 @@ def validate_project_compatibility(matrix: Mapping[str, Any]) -> None:
     for name, variant in matrix["variants"].items():
         if Version(variant["python_version"]) not in python_range:
             raise DependencyError(f"{name}: Python {variant['python_version']} is outside {python_range}")
-    cpu_python = matrix["cpu_variant"]["python_version"]
-    if Version(cpu_python) not in python_range:
-        raise DependencyError(f"cpu: Python {cpu_python} is outside {python_range}")
 
     release_pins = matrix["common_packages"]
     for requirement in requirements:
@@ -221,6 +208,7 @@ def _base_version(version: str) -> str:
 
 def render_bake(matrix: Mapping[str, Any]) -> str:
     version = load_project_version()
+    gpu_variants = [name for name in matrix["variants"] if name != "cpu"]
     lines = [
         "# Generated by 'python3 scripts/dependencies.py lock'; do not edit.",
         "",
@@ -229,178 +217,60 @@ def render_bake(matrix: Mapping[str, Any]) -> str:
         'variable "IMAGE_REPOSITORY" { default = "rx-lm-quant" }',
         'variable "SOURCE_REVISION" { default = "unknown" }',
         f'variable "ENV_VERSION" {{ default = "{matrix["environment_version"]}" }}',
-        f'variable "CPU_ENV_VERSION" {{ default = "{matrix["cpu_environment_version"]}" }}',
         'variable "BUILD_ENV_REPOSITORY" { default = "rx-quant-env-build" }',
         'variable "RUNTIME_ENV_REPOSITORY" { default = "rx-quant-env-runtime" }',
         "",
-        'group "default" { targets = [' + ", ".join(f'"{name}"' for name in matrix["variants"]) + "] }",
-        'group "all" { targets = ['
-        + ", ".join([*(f'"{name}"' for name in matrix["variants"]), '"cpu"'])
-        + "] }",
-        'group "environments" {',
-        "  targets = [",
+        'group "default" { targets = [' + ", ".join(f'"{name}"' for name in gpu_variants) + "] }",
+        'group "all" { targets = [' + ", ".join(f'"{name}"' for name in matrix["variants"]) + "] }",
+        "",
     ]
-    for name in matrix["variants"]:
-        lines.extend([f'    "environment-build-{name}",', f'    "environment-runtime-{name}",'])
-    lines.extend(['    "environment-build-cpu",', '    "environment-runtime-cpu",'])
-    lines.extend(["  ]", "}", ""])
-
     for name, variant in matrix["variants"].items():
-        lines.extend(
-            [
-                f'target "variant-{name}" {{',
-                "  args = {",
-                f'    CUDA_VARIANT                    = "{name}"',
-                f'    RX_LM_QUANT_CUDA_VERSION        = "{variant["cuda_version"]}"',
-                f'    DEVEL_IMAGE                     = "{variant["devel_image"]}"',
-                f'    BASE_IMAGE                      = "{variant["base_image"]}"',
-                '    RX_LM_QUANT_CUDA_ARCHITECTURES = "' + ";".join(variant["cuda_architectures"]) + '"',
-                f'    TORCH_VERSION                   = "{_base_version(variant["torch"]["packages"]["torch"])}"',
-                f'    PYTHON_VERSION                  = "{variant["python_version"]}"',
-                f'    MIN_DRIVER_VERSION              = "{variant["minimum_driver_version"]}"',
-                "  }",
-                "}",
-                "",
-            ]
-        )
-
-    cpu = matrix["cpu_variant"]
-    lines.extend(
-        [
-            'target "variant-cpu" {',
+        lines.extend([
+            f'target "variant-{name}" {{',
             "  args = {",
-            f'    CPU_BUILD_IMAGE = "{cpu["build_image"]}"',
-            f'    CPU_BASE_IMAGE  = "{cpu["base_image"]}"',
-            f'    TORCH_VERSION   = "{_base_version(cpu["torch"]["packages"]["torch"])}"',
-            f'    PYTHON_VERSION  = "{cpu["python_version"]}"',
+            f'    CUDA_VARIANT = "{name}"',
+            f'    RX_LM_QUANT_CUDA_VERSION = "{variant["cuda_version"]}"',
+            f'    RX_LM_QUANT_CUDA_ARCHITECTURES = "' + ";".join(variant["cuda_architectures"]) + '"',
+            f'    TORCH_VERSION = "{_base_version(variant["torch"]["packages"]["torch"])}"',
+            f'    PYTHON_VERSION = "{variant["python_version"]}"',
+            f'    MIN_DRIVER_VERSION = "{variant["minimum_driver_version"]}"',
             "  }",
             "}",
             "",
-        ]
-    )
-
-    lines.extend(
-        [
-            'target "environment-build" {',
-            '  context = "."',
-            '  dockerfile = "docker/Dockerfile.environment"',
-            '  target = "build-env"',
-            '  platforms = ["linux/amd64"]',
-            "  pull = false",
-            "  args = { ENV_VERSION = ENV_VERSION }",
-            "}",
-            "",
-            'target "environment-runtime" {',
-            '  context = "."',
-            '  dockerfile = "docker/Dockerfile.environment"',
-            '  target = "runtime-env"',
-            '  platforms = ["linux/amd64"]',
-            "  pull = false",
-            "  args = { ENV_VERSION = ENV_VERSION }",
-            "}",
-            "",
-        ]
-    )
+        ])
+    lines.extend([
+        'target "release" {',
+        '  context = "."',
+        '  dockerfile = "docker/Dockerfile"',
+        '  target = "artifacts"',
+        '  platforms = ["linux/amd64"]',
+        "  pull = false",
+        "  args = {",
+        "    ENV_VERSION = ENV_VERSION",
+        "    RX_LM_QUANT_VERSION = VERSION",
+        "    RX_LM_QUANT_DATE_TAG = IMAGE_TAG",
+        "    SOURCE_REVISION = SOURCE_REVISION",
+        "  }",
+        "}",
+        "",
+    ])
     for name in matrix["variants"]:
-        lines.extend(
-            [
-                f'target "environment-build-{name}" {{',
-                f'  inherits = ["environment-build", "variant-{name}"]',
-                f'  tags = ["${{BUILD_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"]',
-                "}",
-                f'target "environment-runtime-{name}" {{',
-                f'  inherits = ["environment-runtime", "variant-{name}"]',
-                f'  tags = ["${{RUNTIME_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"]',
-                "}",
-                "",
-            ]
-        )
-    lines.extend(
-        [
-            'target "environment-build-cpu" {',
-            '  context = "."',
-            '  dockerfile = "docker/Dockerfile.environment.cpu"',
-            '  target = "build-env"',
-            '  platforms = ["linux/amd64"]',
-            "  pull = false",
-            '  inherits = ["variant-cpu"]',
-            '  tags = ["rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"]',
-            "  args = { ENV_VERSION = CPU_ENV_VERSION }",
-            "}",
-            'target "environment-runtime-cpu" {',
-            '  context = "."',
-            '  dockerfile = "docker/Dockerfile.environment.cpu"',
-            '  target = "runtime-env"',
-            '  platforms = ["linux/amd64"]',
-            "  pull = false",
-            '  inherits = ["variant-cpu"]',
-            '  tags = ["rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"]',
-            "  args = { ENV_VERSION = CPU_ENV_VERSION }",
-            "}",
-            "",
-        ]
-    )
-    lines.extend(
-        [
-            'target "release" {',
-            '  context = "."',
-            '  dockerfile = "docker/Dockerfile"',
-            '  target = "artifacts"',
-            '  platforms = ["linux/amd64"]',
-            "  pull = false",
+        lines.extend([
+            f'target "{name}" {{',
+            f'  inherits = ["release", "variant-{name}"]',
+        ])
+        if name == "cpu":
+            lines.append('  dockerfile = "docker/Dockerfile.cpu"')
+        lines.extend([
+            f'  output = ["type=local,dest=.release/artifacts/${{VERSION}}/${{ENV_VERSION}}/{name}"]',
             "  args = {",
-            "    ENV_VERSION = ENV_VERSION",
-            "    RX_LM_QUANT_VERSION = VERSION",
-            "    RX_LM_QUANT_DATE_TAG = IMAGE_TAG",
-            "    SOURCE_REVISION = SOURCE_REVISION",
+            f'    BUILD_ENV_IMAGE = "${{BUILD_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"',
+            f'    RUNTIME_ENV_IMAGE = "${{RUNTIME_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"',
             "  }",
             "}",
             "",
-        ]
-    )
-    for name in matrix["variants"]:
-        lines.extend(
-            [
-                f'target "{name}" {{',
-                f'  inherits = ["release", "variant-{name}"]',
-                f'  output = ["type=local,dest=.release/artifacts/${{VERSION}}/${{ENV_VERSION}}/{name}"]',
-                "  args = {",
-                f'    BUILD_ENV_IMAGE = "${{BUILD_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"',
-                f'    RUNTIME_ENV_IMAGE = "${{RUNTIME_ENV_REPOSITORY}}:${{ENV_VERSION}}-{name}"',
-                "  }",
-                "}",
-                "",
-            ]
-        )
-    lines.extend(
-        [
-            'target "cpu" {',
-            '  context = "."',
-            '  dockerfile = "docker/Dockerfile.cpu"',
-            '  target = "artifacts"',
-            '  platforms = ["linux/amd64"]',
-            "  pull = false",
-            '  inherits = ["variant-cpu"]',
-            '  output = ["type=local,dest=.release/artifacts/${VERSION}/${CPU_ENV_VERSION}/cpu"]',
-            "  args = {",
-            '    BUILD_ENV_IMAGE = "rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"',
-            '    RUNTIME_ENV_IMAGE = "rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"',
-            "    ENV_VERSION = CPU_ENV_VERSION",
-            "    RX_LM_QUANT_VERSION = VERSION",
-            "    RX_LM_QUANT_DATE_TAG = IMAGE_TAG",
-            "    SOURCE_REVISION = SOURCE_REVISION",
-            "  }",
-            "}",
-            "",
-        ]
-    )
-    # Public environment builds use a neutral context prepared by common.py.
-    text = "\n".join(lines) + "\n"
-    text = re.sub(r'(?ms)^target "environment-(?:build|runtime)(?:-cu[0-9]+)?" \{.*?^\}\n?', '', text)
-    text = re.sub(r'^    "environment-(?:build|runtime)-cu[0-9]+",\n', '', text, flags=re.MULTILINE)
-    text = re.sub(r'(?ms)^target "environment-(?:build|runtime)-cpu" \{.*?^\}\n?', '', text)
-    text = re.sub(r'^    "environment-(?:build|runtime)-cpu",\n', '', text, flags=re.MULTILINE)
-    return text.rstrip() + "\n"
+        ])
+    return "\n".join(lines)
 
 
 def generated_artifacts(matrix: Mapping[str, Any]) -> dict[Path, str]:
@@ -414,12 +284,6 @@ def generated_artifacts(matrix: Mapping[str, Any]) -> dict[Path, str]:
             runtime_packages(matrix, name),
             f"Complete runtime environment for {name} / Python {variant['python_version']}.",
         )
-    outputs[LOCK_DIR / "cpu-build.lock"] = render_lock(matrix["cpu_build_packages"], "CPU Python build tools.")
-    cpu = matrix["cpu_variant"]
-    outputs[variant_lock_path(matrix, "cpu")] = render_lock(
-        runtime_packages(matrix, "cpu"),
-        f"Complete runtime environment for cpu / Python {cpu['python_version']}.",
-    )
     return outputs
 
 
@@ -480,15 +344,17 @@ def _load_wheelhouse_verifier() -> Any:
 def download_wheelhouse(matrix: Mapping[str, Any], variant_name: str, output: Path) -> None:
     if variant_name != "cpu":
         raise DependencyError("GPU wheelhouse preparation is owned by scripts/environment/build.sh")
-    variant = matrix["cpu_variant"] if variant_name == "cpu" else matrix["variants"][variant_name]
+    variant = matrix["variants"][variant_name]
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{variant_name}-wheelhouse-", dir=output.parent) as temporary:
         staging = Path(temporary)
         common_requirements = staging / "common.txt"
         torch_requirements = staging / "torch.txt"
-        _write_requirement_file(common_requirements, matrix["cpu_common_packages"] if variant_name == "cpu" else matrix["common_packages"])
+        ort_requirements = staging / "ort.txt"
+        _write_requirement_file(common_requirements, matrix["common_packages"])
         _write_requirement_file(torch_requirements, variant["torch"]["packages"])
+        _write_requirement_file(ort_requirements, variant["onnxruntime"]["packages"])
         _pip_download(common_requirements, staging, "https://pypi.org/simple")
         _pip_download(
             torch_requirements,
@@ -496,8 +362,10 @@ def download_wheelhouse(matrix: Mapping[str, Any], variant_name: str, output: Pa
             variant["torch"]["index_url"],
             variant["torch"]["extra_index_urls"],
         )
+        _pip_download(ort_requirements, staging, variant["onnxruntime"]["index_url"])
         common_requirements.unlink()
         torch_requirements.unlink()
+        ort_requirements.unlink()
         lock_path = variant_lock_path(matrix, variant_name)
         _load_wheelhouse_verifier().verify(staging, [lock_path])
         wheels = sorted(staging.glob("*.whl"))

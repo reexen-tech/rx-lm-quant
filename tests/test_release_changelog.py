@@ -22,7 +22,7 @@ CURRENT = '''## [1.1.0] - 2026-10-12
 
 ### Upgrade notes
 
-- 使用 deps-v2。
+- 使用 202610。
 '''
 DOCUMENT = '''# Changelog
 
@@ -77,7 +77,7 @@ class ReleaseChangelogTest(unittest.TestCase):
 
     def test_invalid_notes_stop_before_docker_or_output_creation(self):
         self.changelog.write_text('# Changelog\n')
-        matrix = {'environment_version': 'deps-v2', 'variants': {'cu118': {}}}
+        matrix = {'environment_version': '202610', 'variants': {'cu118': {}}}
         with patch.object(artifacts.dependencies, 'load_matrix', return_value=matrix), \
                 patch.object(artifacts.dependencies, 'check_generated_artifacts'), \
                 patch.object(artifacts, 'image_info') as inspect_image, \

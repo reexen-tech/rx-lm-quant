@@ -24,7 +24,7 @@
 ./install.sh
 ```
 
-> 或指定镜像文件 `--runtime-image /path/to/runtime.tar.gz`。
+> 或指定镜像文件 `--runtime-image /path/to/@RUNTIME_ARCHIVE@`。
 
 默认安装目录为 `$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
 同版本重新安装或修复损坏的安装时，执行 `./install.sh --replace`：新安装自检通过后

@@ -1,7 +1,7 @@
 # rx-lm-quant 应用包发布
 
-产品 VERSION 保持独立；GPU 使用公共 `rx-quant-env` v1，CPU 使用独立的
-`rx-lm-quant-env` deps-v2，两套环境分别交付和校验。GPU 环境详见 [公共环境](Shared_environment.md)。
+产品 VERSION 保持独立；CPU/GPU 统一使用公共 `rx-quant-env` 的固定月份版本 `202610`，
+CPU、cu118、cu126 和 cu130 按变体交付和校验。版本规则详见 [公共环境](Shared_environment.md)。
 两个仓库独立保存公共环境定义和版本标签约定，无跨仓库运行依赖。
 
 ## 日常发布
@@ -42,7 +42,7 @@
 
 上述命令要求本机已准备好对应的 build/runtime 镜像。第二次构建保留 CPU 归档及其校验文件，
 追加三个 CUDA 归档；未带 `--with-env` 不会补齐 CUDA 环境附件。
-CPU 环境目录 `rx-lm-quant-env-deps-v2/` 也会保留，与 GPU 的 `rx-quant-env-v1/` 独立管理。
+CPU 环境附件保存在公共 `rx-quant-env-202610/`；后续附带 CUDA 环境时追加相应变体。
 
 使用 `--replace` 时，仅替换本次所选变体的目标归档及其 `.sha256`。
 本次全部目标先在暂存区完成构建和安装验收，再发布到产品目录；构建或发布失败时保留或恢复原有产物。
@@ -92,17 +92,13 @@ SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、
 │   ├── rx-lm-quant-v<VERSION>-cpu-linux-amd64.tar.gz.sha256
 │   ├── rx-lm-quant-v<VERSION>-cu126-linux-amd64.tar.gz
 │   └── rx-lm-quant-v<VERSION>-cu126-linux-amd64.tar.gz.sha256
-├── rx-quant-env-v1/                  # 仅 --with-env cuXXX 导出或复用
-│   ├── rx-quant-env-runtime-v1-cu126-linux-amd64.tar.gz
-│   ├── rx-quant-env-runtime-v1-cu126-linux-amd64.tar.gz.json
-│   ├── rx-quant-env-runtime-v1-cu126-linux-amd64.tar.gz.sha256
-│   ├── README.md
-│   ├── manifest.json
-│   └── SHA256SUMS
-└── rx-lm-quant-env-deps-v2/          # 仅 --with-env cpu 导出或复用
-    ├── rx-lm-quant-env-runtime-deps-v2-cpu-linux-amd64.tar.gz
-    ├── rx-lm-quant-env-runtime-deps-v2-cpu-linux-amd64.tar.gz.json
-    ├── rx-lm-quant-env-runtime-deps-v2-cpu-linux-amd64.tar.gz.sha256
+└── rx-quant-env-202610/              # --with-env 导出或复用所选 CPU/CUDA 变体
+    ├── rx-quant-env-runtime-202610-cpu-linux-amd64.docker.tar.gz
+    ├── rx-quant-env-runtime-202610-cpu-linux-amd64.docker.tar.gz.json
+    ├── rx-quant-env-runtime-202610-cpu-linux-amd64.docker.tar.gz.sha256
+    ├── rx-quant-env-runtime-202610-cu126-linux-amd64.docker.tar.gz
+    ├── rx-quant-env-runtime-202610-cu126-linux-amd64.docker.tar.gz.json
+    ├── rx-quant-env-runtime-202610-cu126-linux-amd64.docker.tar.gz.sha256
     ├── README.md
     ├── manifest.json
     └── SHA256SUMS
@@ -127,8 +123,8 @@ SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、
 sha256sum -c rx-lm-quant-v1.0.0-cpu-linux-amd64.tar.gz.sha256
 ```
 
-CPU 和 GPU 环境目录继续各自维护 README、manifest、导出元数据和校验清单，
-两套环境不合并；应用归档校验不绑定环境归档文件的字节校验值。
+公共环境目录统一维护 CPU/CUDA 各变体的 README、manifest、导出元数据和校验清单。
+应用包继续使用 `.tar.gz`，Docker 镜像归档使用 `.docker.tar.gz`；应用归档校验不绑定环境归档文件的字节校验值。
 
 ### 环境标签与文件校验
 
@@ -154,7 +150,7 @@ CPU 和 GPU 环境目录继续各自维护 README、manifest、导出元数据�
 
 - `--build-env-dir DIR`：缺少本地 build 镜像时，从该目录导入；未指定时要求镜像已在本机。
 - `--runtime-env-dir DIR`：运行环境归档的导入、复用及自动导出缓存，默认 `.release/runtime-images/<环境版本>/`。
-- `--with-env`：向产品目录平级的环境目录附带所选变体的运行环境镜像，缺少归档时自动导出；GPU 使用 `rx-quant-env-v1/`，CPU 使用 `rx-lm-quant-env-deps-v2/`，默认关闭。
+- `--with-env`：向产品目录平级的环境目录附带所选变体的运行环境镜像，缺少归档时自动导出；CPU/GPU 共用 `rx-quant-env-202610/`，默认关闭。
 - `--jobs N`：编译并行数，默认 8。
 - `--output-dir DIR`：最终产品交付目录；环境附件放在其父目录下的 `<环境名>-<环境版本>/`。
 - `--install-prefix DIR`：指定并保留安装验收目录；默认使用临时目录并自动清理。
@@ -188,8 +184,14 @@ CPU 和 GPU 使用同一套应用包构建、install.sh、manifest、当前版�
 ./scripts/release/build.sh cpu --with-env
 ```
 
-CPU 使用独立环境 `rx-lm-quant-env`，当前版本为 `deps-v2`，依赖 Python 3.10 和 PyTorch 2.9.1+cpu。
-环境镜像标签为 `rx-lm-quant-build-env:deps-v2-cpu` 和 `rx-lm-quant-runtime-env:deps-v2-cpu`。
+CPU 与 rx-met 共用公共环境 `rx-quant-env` 的 `202610` 版本，依赖 Python 3.10；
+PyTorch 固定为 `2.9.1+cpu`，torchvision 为 `0.24.1+cpu`，torchaudio 为 `2.9.1+cpu`，
+ONNX Runtime 为 `1.23.2`；完整依赖由 `docker/variants.json` 维护。
+Transformers 5.5.1 的 Qwen3.5 MoE CPU 路径依赖 grouped matrix multiplication，
+PyTorch 2.8.0 缺少对应 CPU 实现，因此公共 CPU 采用 2.9.1。
+该版本已通过同一依赖环境下的 43 项 LM 数值及小模型测试、35 项 pipeline 测试，
+以及 rx-met 的 wheel/原生扩展重新编译安装和 42 项 CPU 测试。
+环境镜像标签为 `rx-quant-env-build:202610-cpu` 和 `rx-quant-env-runtime:202610-cpu`。
 首次准备 CPU 环境时执行：
 
 ```bash
@@ -197,21 +199,21 @@ CPU 使用独立环境 `rx-lm-quant-env`，当前版本为 `deps-v2`，依赖 Py
 ./scripts/environment/export_runtime.sh cpu
 ```
 
-环境构建使用独立上下文，不包含产品 VERSION、应用源码或 GPU 配置。构建不自动导出，
+环境构建使用独立上下文，不包含产品 VERSION 或应用源码。构建不自动导出，
 导出元数据和归档校验文件写入输出目录；后续产品版本按环境标签复用兼容镜像。
 `--wheelhouse-dir DIR` 可指定已有 CPU 依赖 wheel，缺少的依赖在环境构建时下载。
-同一版本的兼容重建不改变应用环境要求；依赖或 ABI 的兼容性要求变化时使用新的 CPU 环境版本。
+同一版本的兼容重建不改变应用环境要求；环境定义变化时更新公共月份版本，并验证两个产品。
 
 CPU 发布支持与 GPU 相同的 `--build-env-dir`、`--runtime-env-dir`、`--output-dir`、`--install-prefix`、
 `--jobs`、`--skip-build`、`--replace`、`--with-env` 和下载地址参数。
-需要在其他构建机器复用 build 镜像时，可执行 `scripts/environment/export_runtime.sh cpu --with-build`，
-build 和 runtime 分别输出独立 `.tar.gz`、`.json` 和 `.sha256` 文件；应用交付只附带 runtime。
+需要在其他构建机器复用 build 镜像时，可执行 `scripts/environment/export.sh cpu --role all`，
+build 和 runtime 分别输出独立 `.docker.tar.gz`，以及完整归档名后追加的 `.json` 和 `.sha256` 文件；应用交付只附带 runtime。
 
-默认 CPU 编译产物位于 `.release/artifacts/<产品版本>/deps-v2/cpu/`，
+默认 CPU 编译产物位于 `.release/artifacts/<产品版本>/202610/cpu/`，
 交付目录为 `.release/export/rx-lm-quant-v<产品版本>/`。
 应用包名为 `rx-lm-quant-v<产品版本>-cpu-linux-amd64.tar.gz`，包含一个 Python wheel 和 CPU native 包，
 配套同名 `.sha256`。CPU 和 GPU 应用包可增量追加到同一产品目录，单独重建 CPU 时
-`--replace` 只替换 CPU 归档及其校验文件；CPU 环境附件位于平级的 `rx-lm-quant-env-deps-v2/`。
+`--replace` 只替换 CPU 归档及其校验文件；CPU 环境附件位于平级的 `rx-quant-env-202610/`。
 不再生成预装应用的 CPU 产品镜像。日志统一从根 CHANGELOG 提取，旧 CHANGELOG 模板已移除。
 
 用户执行 `install.sh` 后，按包内 CPU README 挂载应用和数据运行；无需 NVIDIA 驱动、CUDA 或 `--gpus`，
@@ -224,3 +226,6 @@ build 和 runtime 分别输出独立 `.tar.gz`、`.json` 和 `.sha256` 文件；
 
 `build_cpu.sh` 和 `verify_cpu.sh` 保留为 CPU 入口别名，参数与统一入口一致。
 旧的完整产品镜像参数（例如 `--image-repository`、`--no-export`、`--skip-gpu-verify`）不再用于应用发布。
+
+已有 `v1` 公共环境及 `deps-v2` 私有 CPU 镜像和归档保留。新环境按定义正常构建，
+不将旧镜像直接改标签作为新版本；新产品包需要匹配的 `202610` 环境。

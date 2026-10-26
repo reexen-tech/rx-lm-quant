@@ -11,9 +11,10 @@ ENV JOBS=${JOBS}
 
 WORKDIR /opt/rx-lm-quant-src
 
-RUN grep -Fx "environment_role=build" /opt/rx-lm-quant-env/environment.env \
-    && grep -Fx "environment_version=${ENV_VERSION}" /opt/rx-lm-quant-env/environment.env \
-    && grep -Fx "platform_variant=cpu" /opt/rx-lm-quant-env/environment.env \
+RUN grep -Fx "environment_name=rx-quant-env" /opt/rx-quant-env/environment.env \
+    && grep -Fx "environment_role=build" /opt/rx-quant-env/environment.env \
+    && grep -Fx "environment_version=${ENV_VERSION}" /opt/rx-quant-env/environment.env \
+    && grep -Fx "cuda_variant=cpu" /opt/rx-quant-env/environment.env \
     && [[ "${RX_LM_QUANT_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 
 ENV RX_LM_QUANT_ENABLE_CUDA=0 \

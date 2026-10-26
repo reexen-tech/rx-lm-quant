@@ -2,7 +2,7 @@
 
 源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
 
-本应用包提供 CPU 量化和 GGUF 工具，配套环境为 `rx-lm-quant-env` 的 `@ENV_VERSION@`。
+本应用包提供 CPU 量化和 GGUF 工具，配套环境为公共 `rx-quant-env` 的 `@ENV_VERSION@`。
 版本变化、已知限制和升级说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 步骤 1：安装
@@ -15,7 +15,7 @@
 ./install.sh
 ```
 
-也可使用 `--runtime-image /path/to/runtime.tar.gz` 指定镜像文件。
+也可使用 `--runtime-image /path/to/@RUNTIME_ARCHIVE@` 指定镜像文件。
 安装器按版本标签和环境元数据复用兼容环境，归档独立校验完整性。
 默认安装目录为 `$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
 同版本重新安装或修复损坏的安装时，执行 `./install.sh --replace`：新安装自检通过后
