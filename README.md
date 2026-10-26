@@ -23,6 +23,11 @@ GPU 发布采用独立应用包和公共 `rx-quant-env-runtime:v1-<CUDA>` 镜像
 在应用包目录执行 `./install.sh --offline`，再按包内 README 挂载安装目录、模型、数据及工作目录。
 完整安装和运行命令由 [发布包 README 模板](packaging/release-bundle/README.md.in) 维护。
 
+CPU 应用包使用独立的 `rx-lm-quant-env` deps-v2，与 GPU 公共环境分别交付。
+各应用归档附带独立 `.tar.gz.sha256`；安装说明、版本日志和 manifest 保存在包内。
+CPU/CUDA 包可分批追加到同一产品目录，构建时 `--replace` 仅替换本次选中的同名归档及校验文件，
+保留其他变体和已解压目录。完整命令见[构建与发布](docs/Release_packaging.md)。
+
 在 `/path/to/workspace/config.json` 写入：
 
 ```json
