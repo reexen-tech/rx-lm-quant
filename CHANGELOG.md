@@ -31,7 +31,9 @@
 - 应用 manifest 提供 GPU Sage 默认值，并将应用源码、native 内容与公共 runtime 身份纳入缓存校验。
 - GPU 环境改为公共 `rx-quant-env` v1；两个产品独立安装和更新，复用同一批固定 runtime 镜像。
 - 发布构建支持 `--build-env-dir` 复用离线 build 镜像归档，`--runtime-dir` 更名为 `--runtime-env-dir`；本地缺少环境时校验并导入对应归档。
-- 默认发布只生成应用包；镜像附件统一使用 `--with-images`，缺少归档时从本机固定 runtime 自动导出到交付目录 `images/`，移除 `--with-runtime`。
+- 默认发布只生成三个 CUDA 应用包，CPU 必须显式指定 `cpu`；运行环境附件使用 `--with-env`，缺少归档时从本机固定 runtime 自动导出。GPU 环境位于产品目录平级的 `rx-quant-env-v1/`，CPU 环境位于独立的 `rx-lm-quant-env-deps-v2/`；不再使用 `--with-images`、`--with-runtime` 或产品内 `images/`。
+- CPU/CUDA 应用归档可分批追加到同一产品目录；构建前按本次目标归档名一次性检查冲突，同名归档才要求 `--replace`。本次全部目标在暂存区完成安装验收后再发布，替换仅作用于选中的归档及独立 `.sha256`；保留其他变体、已解压目录及其他内容，失败保留或恢复原有产物。
+- 每个应用归档配独立 `.tar.gz.sha256`，产品外层不再生成 README、CHANGELOG、`release.json` 或聚合 `SHA256SUMS`。向旧目录成功发布时清理这些旧文件，并为保留的旧归档补齐缺少的独立校验文件；补齐时先核对旧聚合清单中的对应摘要。包内 README、当前版本 CHANGELOG、manifest、`SHA256SUMS`、wheel 和 native 完整保留，CPU/GPU 环境目录的说明、元数据及校验机制不变。
 - 应用包声明 runtime 版本标签，归档文件 SHA256 独立校验；同一镜像重新导出的归档可跨应用包复用。归档独立提供 `.sha256` 文件校验。
 - 安装器核对本次实际导入的镜像和归档内容，避免本机已有正确镜像时误接受错误归档；下载验证通过后才写入缓存，宿主机无需 Python。
 - 独立环境导出、加载入口统一支持相同镜像的不同归档 SHA256，保留首次发布的环境身份记录。
