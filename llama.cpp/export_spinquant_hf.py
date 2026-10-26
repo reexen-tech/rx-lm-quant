@@ -7,6 +7,10 @@ fixed Hadamard into FFN ``down_proj`` and installs online Hadamard for
 in-process GPTQ. R3 is not applied. After rotation, quantization reuses
 ``llm_quant.gptq.run_gptq``.
 
+Qwen4Exp uses an unsigned permutation R1 because its channel-wise hyper-connection
+gates cannot absorb a dense R1 and PLE SiLU cannot absorb sign flips. R2 and R4
+are disabled for Qwen4Exp exports.
+
 Examples (from llama.cpp repo root):
 
   # Learn R1 (Cayley SGDG) then rotate-only export
@@ -59,6 +63,8 @@ from llm_quant.gptq.scale import DEFAULT_SCALE_DTYPE, ScaleDTypeName
 from llm_quant.gptq.sidecar import SidecarShardWriter
 from llm_quant.spinquant import run_spinquant
 from llm_quant.spinquant.learn_r1 import learn_r1
+from llm_quant.spinquant.rotate import _qwen4exp_r1_indices
+from llm_quant.qwen4exp_streaming import export_spinquant_shards
 
 
 def _load_model(source: Path):
@@ -112,7 +118,7 @@ def export_spinquant_hf(
     learn_r1_seq_len: int = 2048,
     learn_r1_w_bits: int = 4,
     learn_r1_groupsize: int = 64,
-    apply_r2: bool = True,
+    apply_r2: bool | None = None,
     online_r2: bool = True,
     r2_path: str | None = None,
     save_r2_path: str | None = None,
@@ -129,12 +135,43 @@ def export_spinquant_hf(
     calib_data: str = "pileval",
     n_samples: int = 128,
     seq_len: int = 512,
+    streaming: bool = False,
 ) -> str:
     source = Path(model_path).expanduser().resolve()
     destination = Path(output_dir).expanduser().resolve()
     if source == destination:
         raise ValueError("output_dir must differ from model_path")
+    config_path = source / "config.json"
+    if (
+        config_path.is_file()
+        and json.loads(config_path.read_text()).get("model_type") == "qwen4_exp"
+    ):
+        if learn_r1_flag:
+            raise ValueError("Qwen4Exp does not support dense Cayley R1 learning")
+        if apply_r2 or apply_r4:
+            raise ValueError("Qwen4Exp HF export requires R2 and R4 disabled")
+        if r1_path:
+            _qwen4exp_r1_indices(
+                torch.load(r1_path, map_location="cpu", weights_only=True)
+            )
     destination.mkdir(parents=True, exist_ok=True)
+
+    if streaming:
+        if not rotate_only or learn_r1_flag or apply_r2 or apply_r4:
+            raise ValueError("streaming Qwen4Exp export requires rotate_only R1")
+        spin_meta = export_spinquant_shards(
+            source, destination, seed=seed, r1_path=r1_path,
+            save_r1_path=save_r1_path, resume=resume,
+        )
+        metadata = {
+            "source_model": str(source), "spinquant": spin_meta,
+            "rotate_only": True, "learn_r1": None,
+            "note": "Qwen4Exp R1 exported shard by shard; R2 and R4 disabled.",
+        }
+        (destination / "spinquant_export_meta.json").write_text(
+            json.dumps(metadata, indent=2)
+        )
+        return os.fspath(destination)
 
     model, config, _is_multimodal, use_bfloat16 = _load_model(source)
     trust_remote_code = needs_trust_remote_code(config)
@@ -212,7 +249,7 @@ def export_spinquant_hf(
                 r4_by_size[idxs[-1]] = value
         print(f"* Loaded {len(r4_by_size)} R4 matrices from {r4_path}")
 
-    print("* Running SpinQuant R1(+R2/+R4) (fuse norms + absorb Hadamard)...")
+    print("* Running SpinQuant R1(+R2/+R4) weight transforms...")
     spin = run_spinquant(
         model,
         seed=seed,
@@ -227,6 +264,7 @@ def export_spinquant_hf(
         save_r4_path=save_r4_path,
         skip_fuse=skip_fuse,
     )
+    apply_r2 = spin.apply_r2
     print(
         f"* SpinQuant done: family={spin.model_family} "
         f"fuse_linears={spin.fuse.fused_linears} "
@@ -277,6 +315,8 @@ def export_spinquant_hf(
     adapter = resolve_model_adapter(source, config=config)
     if adapter.model_family == "kimi_linear":
         family = source.name
+    elif adapter.model_type == "qwen4_exp":
+        family = "Qwen3.8-Flash-Next"
     elif adapter.model_type == "qwen3_5_moe":
         family = "Qwen3.5-35B-A3B"
     elif config.model_type == "qwen3":
@@ -293,6 +333,16 @@ def export_spinquant_hf(
         scale_dtype=block_format.scale_dtype,
     )
     quantization_config = {**metadata, "max_layers": max_layers}
+    if adapter.model_family == "qwen4exp":
+        metadata["indexer_qk_mode"] = "gptq"
+        metadata["indexer_qk_format"] = "Q8_0_64"
+        quantization_config["indexer_qk_mode"] = "gptq"
+        quantization_config["indexer_qk_format"] = "Q8_0_64"
+        text_config = adapter.text_config(config=config)
+        quantization_config.update(
+            indexer_q_rows=text_config.indexer_n_heads * text_config.indexer_head_dim,
+            indexer_k_rows=text_config.indexer_kv_heads * text_config.indexer_head_dim,
+        )
     source_signature = build_source_signature(source)
     # Fingerprint includes SpinQuant so resume cannot mix rotated/unrotated.
     source_signature = {
@@ -310,6 +360,9 @@ def export_spinquant_hf(
         "gptq_n_samples": n_samples,
         "gptq_seq_len": seq_len,
     }
+    if adapter.model_family == "qwen4exp":
+        source_signature["indexer_qk_mode"] = metadata["indexer_qk_mode"]
+        source_signature["indexer_qk_format"] = metadata["indexer_qk_format"]
 
     shard_writer = SidecarShardWriter(
         destination,
@@ -418,8 +471,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--apply_r2",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Absorb per-layer R2 into full-attention v_proj/o_proj (default: True)",
+        default=None,
+        help="Absorb per-layer R2 into full-attention v_proj/o_proj (default: on, except Qwen4Exp)",
     )
     parser.add_argument(
         "--online_r2",
@@ -462,6 +515,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--streaming", action="store_true", help="Qwen4Exp: rotate checkpoint shards without loading the full model")
     parser.add_argument("--max_layers", type=int, default=None)
     parser.add_argument("--bits", type=int, choices=(4, 8), default=4)
     parser.add_argument(
@@ -533,6 +587,7 @@ def main(argv: list[str] | None = None) -> None:
         calib_data=args.calib_data,
         n_samples=args.n_samples,
         seq_len=args.seq_len,
+        streaming=args.streaming,
     )
     if args.rotate_only:
         print("Next (basic-quantization path):")
@@ -548,10 +603,18 @@ def main(argv: list[str] | None = None) -> None:
         output_format = args.format_name or format_for_bits(
             args.bits, scale_dtype=args.scale_dtype
         ).name
+        indexer_mode = json.loads(
+            (Path(output_dir) / "gptq_export_meta.json").read_text()
+        ).get("indexer_qk_mode")
+        indexer_suffix = "-indexer-q8-gptq" if indexer_mode else ""
+        convert_args = (
+            "--outtype bf16 --reex-outtype-all --no-mtp"
+            if indexer_mode else "--outtype f16"
+        )
         print("Next:")
         print(
-            f"  python convert_hf_to_gguf.py {output_dir} --outtype f16 "
-            f"--outfile model-spinquant-gptq-{output_format}.gguf"
+            f"  python convert_hf_to_gguf.py {output_dir} {convert_args} "
+            f"--outfile model-spinquant-gptq-{output_format}{indexer_suffix}.gguf"
         )
 
 

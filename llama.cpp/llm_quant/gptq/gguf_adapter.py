@@ -19,7 +19,7 @@ if GGUF_PY not in sys.path:
 
 import gguf  # noqa: E402
 
-from .formats import Q64Format
+from .formats import Q64Format, format_for_name
 from .sidecar import SidecarShardReader
 
 
@@ -27,9 +27,10 @@ logger = logging.getLogger("hf-to-gguf")
 
 
 def layout_hparams(hparams: dict[str, Any]) -> dict[str, Any]:
-    """Hyper-parameters used for Qwen3.5 linear-attention GGUF layout."""
+    """Text hyper-parameters used for Qwen hybrid-attention GGUF layout."""
 
-    if str(hparams.get("model_type", "")).startswith("qwen3_5"):
+    model_type = str(hparams.get("model_type", ""))
+    if model_type.startswith("qwen3_5") or model_type == "qwen4_exp":
         text = hparams.get("text_config")
         if isinstance(text, dict):
             return text
@@ -44,10 +45,14 @@ class GPTQGGUFAdapter:
         tensors: Mapping[str, dict[str, Any]],
         block_format: Q64Format,
         hparams: dict[str, Any],
+        indexer_qk_mode: str | None = None,
+        indexer_qk_format: str | None = None,
     ) -> None:
         self.tensors = tensors
         self.block_format = block_format
         self.hparams = hparams
+        self.indexer_qk_mode = indexer_qk_mode
+        self.indexer_qk_format = indexer_qk_format
         self._remaining = set(tensors)
 
     @classmethod
@@ -79,19 +84,62 @@ class GPTQGGUFAdapter:
         if model_type not in {
             "qwen2",
             "qwen3",
+            "qwen4_exp",
             "kimi_linear",
         } and not str(model_type).startswith("qwen3_5"):
             raise ValueError(
-                "GPTQ Q64 sidecars support only Qwen2, Qwen3, Qwen3.5, "
+                "GPTQ Q64 sidecars support only Qwen2, Qwen3, Qwen3.5, Qwen4Exp, "
                 "and Kimi-Linear"
             )
         reader = SidecarShardReader(paths[0])
+        indexer_qk_mode = None
+        indexer_qk_format = None
+        if model_type == "qwen4_exp":
+            indexer_qk_mode = reader.quantization_config.get("indexer_qk_mode")
+            if indexer_qk_mode not in {"bf16", "gptq"}:
+                raise ValueError(
+                    "Qwen4Exp GPTQ sidecar lacks indexer_qk_mode; "
+                    "re-export to avoid reusing an old artifact"
+                )
+            indexer_qk_format = reader.quantization_config.get("indexer_qk_format")
+            if indexer_qk_format is None:
+                indexer_qk_format = (
+                    "BF16" if indexer_qk_mode == "bf16" else reader.block_format.name
+                )
+            if indexer_qk_mode == "bf16":
+                if indexer_qk_format != "BF16":
+                    raise ValueError("Qwen4Exp BF16 Indexer has invalid format metadata")
+            else:
+                format_for_name(indexer_qk_format, scale_dtype=reader.scale_dtype)
+            q_names = {name for name in reader if name.endswith(".indexer.q_proj.weight")}
+            k_names = {name for name in reader if name.endswith(".indexer.k_proj.weight")}
+            if {name.replace(".q_proj.weight", "") for name in q_names} != {
+                name.replace(".k_proj.weight", "") for name in k_names
+            } or (indexer_qk_mode == "bf16" and (q_names or k_names)):
+                raise ValueError("Qwen4Exp indexer sidecar tensors conflict with indexer_qk_mode")
+            layer_types = layout_hparams(hparams).get("layer_types")
+            if indexer_qk_mode == "gptq" and isinstance(layer_types, list):
+                max_layers = reader.quantization_config.get("max_layers")
+                selected = layer_types[:max_layers] if max_layers is not None else layer_types
+                expected = {
+                    f"blk.{index}.indexer.q_proj.weight"
+                    for index, layer_type in enumerate(selected)
+                    if layer_type in {"qwen_sparse_attention", "full_attention"}
+                }
+                if q_names != expected:
+                    raise ValueError(
+                        "Qwen4Exp indexer GPTQ sidecar is incomplete: "
+                        f"expected={sorted(expected)}, actual={sorted(q_names)}"
+                    )
         logger.info(
             "Loaded %d pre-quantized %s tensors",
             len(reader),
             reader.block_format.name,
         )
-        return cls(reader, reader.block_format, layout_hparams(hparams))
+        return cls(
+            reader, reader.block_format, layout_hparams(hparams),
+            indexer_qk_mode, indexer_qk_format,
+        )
 
     @property
     def file_type(self) -> gguf.LlamaFileType:
@@ -129,10 +177,14 @@ class GPTQGGUFAdapter:
         gguf_name: str,
     ) -> tuple[str, dict[str, Any], bool] | None:
         aliases = self._source_name_aliases(source_name)
-        for key, transform in (
-            (gguf_name, False),
-            *((name, True) for name in aliases),
-        ):
+        # Some HF expert weights are assembled into a GGUF tensor only after
+        # the final individual expert has been seen. The GGUF name then
+        # identifies the already-packed sidecar tensor unambiguously.
+        if gguf_name in self._remaining:
+            entry = self.tensors[gguf_name]
+            if entry.get("gguf_name") in (None, gguf_name):
+                return gguf_name, entry, False
+        for key in aliases:
             if key in self._remaining:
                 entry = self.tensors[key]
                 if not isinstance(entry, dict):
@@ -143,7 +195,16 @@ class GPTQGGUFAdapter:
                     None,
                     *aliases,
                 ):
-                    return key, entry, transform
+                    return key, entry, True
+        if gguf_name.endswith(".ffn_down_exps.weight"):
+            for alias in aliases:
+                if ".mlp.experts." not in alias:
+                    continue
+                key = alias.split(".mlp.experts.", 1)[0] + ".mlp.experts.down_proj"
+                if key in self._remaining:
+                    entry = self.tensors[key]
+                    if entry.get("source_name") == key:
+                        return key, entry, False
         if isinstance(self.tensors, SidecarShardReader):
             return None
 
@@ -286,12 +347,24 @@ class GPTQGGUFAdapter:
         if match is None:
             return False
         entry_key, entry, transform_from_source = match
+        entry_format = format_for_name(
+            str(entry.get("format", self.block_format.name)),
+            scale_dtype=self.block_format.scale_dtype,
+        )
+        if (".indexer." in gguf_name and self.indexer_qk_format is not None
+                and entry_format.name != self.indexer_qk_format):
+            raise ValueError("Qwen4Exp Indexer sidecar format does not match metadata")
+        tensor_type = {
+            "Q4_0_64": gguf.GGMLQuantizationType.Q4_0_64,
+            "Q4_1_64": gguf.GGMLQuantizationType.Q4_1_64,
+            "Q8_0_64": gguf.GGMLQuantizationType.Q8_0_64,
+        }[entry_format.name]
         packed = entry.get("packed")
         codes = entry.get("codes")
         scales = entry.get("scales")
         if not isinstance(packed, torch.Tensor):
             raise ValueError(
-                f"invalid {self.block_format.name} sidecar entry for {entry_key}"
+                f"invalid {entry_format.name} sidecar entry for {entry_key}"
             )
         if not isinstance(codes, torch.Tensor) or not isinstance(
             scales, torch.Tensor
@@ -302,57 +375,57 @@ class GPTQGGUFAdapter:
                 or len(logical_shape) != packed.ndim
             ):
                 raise ValueError(
-                    f"packed-only {self.block_format.name} entry lacks shape "
+                    f"packed-only {entry_format.name} entry lacks shape "
                     f"for {entry_key}"
                 )
-            codes, scales = self.block_format.unpack(
+            codes, scales = entry_format.unpack(
                 packed, logical_size=int(logical_shape[-1])
             )
             if tuple(codes.shape) != tuple(logical_shape):
                 raise ValueError(
-                    f"packed-only {self.block_format.name} shape mismatch "
+                    f"packed-only {entry_format.name} shape mismatch "
                     f"for {entry_key}"
                 )
 
         if transform_from_source:
             codes, scales = self.transform(codes, scales, source_name)
-            packed = self.block_format.pack(codes, scales)
+            packed = entry_format.pack(codes, scales)
         if (
             codes.shape != weight.shape
-            or codes.shape[-1] % self.block_format.group_size
+            or codes.shape[-1] % entry_format.group_size
         ):
             raise ValueError(
-                f"{self.block_format.name} sidecar shape mismatch for "
+                f"{entry_format.name} sidecar shape mismatch for "
                 f"{entry_key}: codes={tuple(codes.shape)}, "
                 f"weight={tuple(weight.shape)}"
             )
 
-        n_blocks = codes.shape[-1] // self.block_format.group_size
+        n_blocks = codes.shape[-1] // entry_format.group_size
         expected_scales = (*codes.shape[:-1], n_blocks)
-        if self.block_format.parameter_count > 1:
-            expected_scales += (self.block_format.parameter_count,)
+        if entry_format.parameter_count > 1:
+            expected_scales += (entry_format.parameter_count,)
         expected_packed = (
             *codes.shape[:-1],
-            n_blocks * self.block_format.type_size,
+            n_blocks * entry_format.type_size,
         )
         if (
             tuple(scales.shape) != expected_scales
             or tuple(packed.shape) != expected_packed
         ):
             raise ValueError(
-                f"invalid {self.block_format.name} scales/packed shape "
+                f"invalid {entry_format.name} scales/packed shape "
                 f"for {entry_key}"
             )
 
         data = packed.to(torch.uint8).contiguous().numpy()
-        shape = gguf.quant_shape_from_byte_shape(data.shape, self.tensor_type)
+        shape = gguf.quant_shape_from_byte_shape(data.shape, tensor_type)
         shape_str = f"{{{', '.join(str(n) for n in reversed(shape))}}}"
         logger.info(
             f"{f'%-{max_name_len}s' % f'{gguf_name},'} "
-            f"{old_dtype} --> {self.tensor_type.name} "
+            f"{old_dtype} --> {tensor_type.name} "
             f"(GPTQ sidecar), shape = {shape_str}"
         )
-        writer.add_tensor(gguf_name, data, raw_dtype=self.tensor_type)
+        writer.add_tensor(gguf_name, data, raw_dtype=tensor_type)
         self._remaining.remove(entry_key)
         return True
 

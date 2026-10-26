@@ -139,6 +139,17 @@ python validate_gptq_gguf.py \
   --gguf "$GGUF"
 ```
 
+Qwen4Exp 在 HF 中将 indexer Q/K 存为一个 `index_qk_proj.weight`。GPTQ 固定对
+这个融合投影量化为 `Q8_0_64`，与主体权重选择 Q4 或 Q8 无关；sidecar
+按模型配置中的 Q/K 输出行数拆成两个 packed 条目，转换器写出独立的
+`blk.N.indexer.q_proj.weight` 和 `blk.N.indexer.k_proj.weight`。HF 暂存权重是
+拆分条目恢复后的反量化值。`gptq_export_meta.json`、sidecar manifest 和 GGUF
+键 `qwen4exp.indexer_qk_mode` 和 `qwen4exp.indexer_qk_format` 分别记录 `gptq`
+和 `Q8_0_64`；缺少模式标记的旧 Qwen4Exp sidecar 会被转换器拒绝。
+
+通过 `quantize_spinquant_gptq.sh` 运行时，Qwen4Exp 的 GPTQ HF 目录和 GGUF
+文件名固定带 `-indexer-q8-gptq`，不会复用旧的 BF16 Indexer 产物。
+
 这是 Qwen3.5-35B-A3B 当前推荐的 `Q8_0_64 + BF16` 组合：sidecar 命中的
 GPTQ tensor 保持逐字节一致的 `Q8_0_64` packed blocks；embedding、lm_head、norm、
 router、SSM、bias 等所有未由 sidecar 量化的 tensor 写为 BF16；GGUF file type
@@ -232,7 +243,16 @@ python convert_hf_to_gguf.py "$OUT" \
 
 `llm_quant/spinquant` 实现 **残差流 R1**、**头内 V/O R2** 和可选的 **FFN 中间 R4** 预处理，量化阶段复用 `llm_quant.gptq`。
 
-对 Qwen3.5-35B-A3B，R1 处理全层残差边界，R2 仅处理 full-attention 的 `v_proj`/`o_proj`，linear-attention 路径跳过 R2；R4 默认关闭，涉及 online Hadamard hooks。HF/GGUF 导出不会携带 hooks；没有对应 runtime 支持时保持 `--no-apply-r4`。Qwen3.5 full-attention 的 gate 使 R2 不再严格数学等价。
+对 Qwen3.5-35B-A3B，R1 处理全层残差边界，R2 仅处理 full-attention 的 `v_proj`/`o_proj`，linear-attention 路径跳过 R2；R4 默认关闭，涉及 online Hadamard hooks。HF/GGUF 导出不会携带 hooks；没有对应 runtime 支持时不要传入 `--apply_r4`。Qwen3.5 full-attention 的 gate 使 R2 不再严格数学等价。
+
+Qwen4Exp 的超连接含逐通道 sigmoid 门控，PLE 含 SiLU。稠密 Hadamard/Cayley R1 无法仅靠修改现有权重穿过门控；带负号的置换也无法穿过 PLE 的 SiLU。因此 Qwen4Exp 默认使用不翻转符号的通道置换 R1；传入带负号或稠密的 `--r1_path` 会报错，`--learn_r1` 当前也不适用。该旋转同时重排超连接的投影、归一化、PLE 和 indexer 的输入投影；indexer Q/K 在后续 GPTQ 中固定使用 Q8_0_64。Qwen4Exp 默认关闭 R2，R4 也必须关闭，因为导出的 HF/GGUF 不保存它们所需的在线变换。旧版带负号 R1 生成的 SpinQuant HF、GPTQ 和 GGUF 不能复用，必须重新生成。
+
+```bash
+python export_spinquant_hf.py \
+  --model_path /path/to/Qwen3.8-Flash-Next \
+  --output_dir /path/to/qwen4exp-spinquant-rot \
+  --rotate_only --save_r1_path /path/to/qwen4exp-R1.pt
+```
 
 ```bash
 python export_spinquant_hf.py \

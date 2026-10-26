@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gc
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import torch
 import torch.nn as nn
@@ -73,6 +73,25 @@ def _move_tree(value: Any, device: torch.device | str) -> Any:
     if isinstance(value, dict):
         return {key: _move_tree(item, device) for key, item in value.items()}
     return value
+
+
+def _move_layer(layer: nn.Module, device: torch.device | str) -> nn.Module:
+    """Move a decoder layer while keeping Qwen4Exp's large PLE table on CPU."""
+
+    ple = getattr(layer, "ple", None)
+    ngram = getattr(ple, "ple_embedding", None)
+    table = getattr(ngram, "ngram_embedding", None)
+    if table is None:
+        return layer.to(device)
+
+    # The HF PLE forward gathers on the table's device and returns the small
+    # result to the token device. Moving the full table with its layer can OOM.
+    ngram.ngram_embedding = None
+    try:
+        layer.to(device)
+    finally:
+        ngram.ngram_embedding = table
+    return layer
 
 
 def _hidden_output(output: Any) -> torch.Tensor:
@@ -160,6 +179,7 @@ def _capture_first_layer_inputs(
     calib_data: str = "pileval",
     n_samples: int = CALIBRATION_SAMPLES,
     block_size: int = CALIBRATION_SEQUENCE_LENGTH,
+    capture_only: bool = False,
 ) -> list[_CalibrationBatch]:
     layers = adapter.layers
     samples = get_calib_dataset(
@@ -192,9 +212,10 @@ def _capture_first_layer_inputs(
             )
             raise _StopForward
 
-    layers[0] = original.to(device)
+    if not capture_only:
+        layers[0] = _move_layer(original, device)
     adapter.move_text_inputs(device)
-    layers[0] = Catcher(layers[0])
+    layers[0] = Catcher(layers[0] if not capture_only else nn.Identity())
     try:
         for sample in samples:
             try:
@@ -202,7 +223,7 @@ def _capture_first_layer_inputs(
             except _StopForward:
                 pass
     finally:
-        layers[0] = layers[0].module.cpu()
+        layers[0] = original if capture_only else _move_layer(layers[0].module, "cpu")
         adapter.move_text_inputs("cpu")
         gc.collect()
         if device.type == "cuda":
@@ -228,6 +249,7 @@ def run_gptq(
     calib_data: str = "pileval",
     n_samples: int = CALIBRATION_SAMPLES,
     seq_len: int = CALIBRATION_SEQUENCE_LENGTH,
+    layer_loader: Callable[[int], nn.Module] | None = None,
 ) -> GPTQRunResult:
     """Quantize supported Qwen text towers in place with W4A8 or W8A8/G64."""
 
@@ -261,6 +283,7 @@ def run_gptq(
             f"got {sidecar_writer.scale_dtype}"
         )
     adapter = get_model_adapter(model)
+    indexer_format = format_for_name("Q8_0_64", scale_dtype=scale_dtype)
     policy = target_policy or get_model_target_policy(
         adapter.model_family,
         adapter.text_config,
@@ -278,6 +301,7 @@ def run_gptq(
         calib_data=calib_data,
         n_samples=n_samples,
         block_size=seq_len,
+        capture_only=layer_loader is not None,
     )
     layers = adapter.layers
     tensor_data: dict[str, dict[str, Any]] = {}
@@ -293,7 +317,11 @@ def run_gptq(
             unit="layer",
         )
         for layer_index, layer in pbar:
-            layer = layer.to(target_device)
+            unloaded_layer = layer
+            if layer_loader is not None:
+                layer = layer_loader(layer_index)
+                layers[layer_index] = layer
+            layer = _move_layer(layer, target_device)
             named_linears = select_layer_linears(policy, layer, layer_index)
             routed_experts = get_routed_experts(layer)
             validate_layer_routed_experts(
@@ -314,21 +342,29 @@ def run_gptq(
                 fixed_point_ok = (
                     fixed_point_ok and _stats_fixed_point_ok(current_stats)
                 )
-                layers[layer_index] = layer.cpu()
-                del layer, destinations, entries
+                layers[layer_index] = (unloaded_layer if layer_loader is not None
+                                       else _move_layer(layer, "cpu"))
+                del layer, destinations, entries, named_linears, routed_experts
                 gc.collect()
                 if target_device.type == "cuda":
                     torch.cuda.empty_cache()
                 continue
 
-            quantizers = {
-                name: quantizer_class(
+            quantizers = {}
+            for name, linear in named_linears.items():
+                selected_format = (
+                    indexer_format if name.endswith("self_attn.indexer.index_qk_proj")
+                    else block_format
+                )
+                selected_quantizer = (
+                    quantizer_class_for_format(selected_format)
+                    if selected_format != block_format else quantizer_class
+                )
+                quantizers[name] = selected_quantizer(
                     linear,
                     name=f"{adapter.tensor_prefix}.{layer_index}.{name}.weight",
-                    scale_dtype=block_format.scale_dtype,
+                    scale_dtype=selected_format.scale_dtype,
                 )
-                for name, linear in named_linears.items()
-            }
             expert_batches: dict[str, list[ExpertCalibrationBatch]] = {
                 name: [] for name in routed_experts
             }
@@ -408,6 +444,8 @@ def run_gptq(
                     "shape": list(result.codes.shape),
                     "method": result.method,
                 }
+                if name.endswith("self_attn.indexer.index_qk_proj") and indexer_format != block_format:
+                    entry["format"] = indexer_format.name
                 if not packed_only:
                     entry["codes"] = result.codes.cpu()
                     entry["scales"] = result.scales.cpu()
@@ -492,8 +530,10 @@ def run_gptq(
                 )
             if keep_tensor_data:
                 tensor_data.update(layer_tensor_data)
-            layers[layer_index] = layer.cpu()
-            del quantizers, layer, layer_tensor_data
+            layers[layer_index] = (unloaded_layer if layer_loader is not None
+                                   else _move_layer(layer, "cpu"))
+            del quantizers, layer, layer_tensor_data, named_linears, routed_experts
+            del destinations, expert_batches, handles
             gc.collect()
             if target_device.type == "cuda":
                 torch.cuda.empty_cache()

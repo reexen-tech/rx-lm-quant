@@ -60,6 +60,19 @@ _QWEN35_DENSE_LINEAR_ATTENTION = frozenset(
 )
 _QWEN35_DENSE_FULL_ATTENTION = _DENSE_TRANSFORMER
 
+_QWEN4EXP_HC = frozenset(
+    f"{path}.{projection}"
+    for path in ("attn_hyper_connection", "mlp_hyper_connection")
+    for projection in (
+        "input_mix_weight_down",
+        "input_mix_weight_up",
+        "block_inject_weight",
+    )
+)
+_QWEN4EXP_PLE = frozenset({"ple.key_proj", "ple.value_proj"})
+_QWEN4EXP_INDEXER = "self_attn.indexer.index_qk_proj"
+_QWEN4EXP_UNQUANTIZED = frozenset({"mlp.shared_expert_gate"})
+
 _KIMI_KDA_ATTENTION = frozenset(
     {
         "self_attn.q_proj",
@@ -201,7 +214,55 @@ class KimiLinearTargetPolicy:
             )
 
 
-TargetPolicy = ModelTargetPolicy | KimiLinearTargetPolicy
+@dataclass
+class Qwen4ExpTargetPolicy:
+    """Validate Qwen4Exp layers, including fused indexer Q/K for GPTQ."""
+
+    config: Any
+    family: str = "qwen4exp"
+
+    def expected_linears(self, layer_index: int) -> frozenset[str]:
+        layer_type = self.config.layer_types[layer_index]
+        if layer_type == "linear_attention":
+            attention = _QWEN35_LINEAR_ATTENTION
+        elif layer_type in {"qwen_sparse_attention", "full_attention"}:
+            attention = _QWEN35_FULL_ATTENTION | {_QWEN4EXP_INDEXER}
+        else:
+            raise ValueError(f"unsupported qwen4exp layer type: {layer_type}")
+        ple = _QWEN4EXP_PLE if layer_index + 1 in self.config.ple_layer_ids else frozenset()
+        return attention | _QWEN4EXP_HC | ple | {"mlp.shared_expert_gate"}
+
+    def select_linears(
+        self, layer: nn.Module, layer_index: int
+    ) -> dict[str, nn.Linear]:
+        discovered = {
+            name: module
+            for name, module in layer.named_modules()
+            if name and isinstance(module, nn.Linear)
+        }
+        expected = self.expected_linears(layer_index)
+        actual = frozenset(discovered)
+        if actual != expected:
+            raise RuntimeError(
+                f"{self.family} layer {layer_index} target mismatch: "
+                f"missing={sorted(expected - actual)}, "
+                f"unexpected={sorted(actual - expected)}"
+            )
+        return {
+            name: discovered[name]
+            for name in sorted(actual - _QWEN4EXP_UNQUANTIZED)
+        }
+
+    def validate_routed_experts(self, layer_index: int, names: set[str]) -> None:
+        expected = {"mlp.experts"}
+        if names != expected:
+            raise RuntimeError(
+                f"{self.family} layer {layer_index} routed expert target mismatch: "
+                f"expected={sorted(expected)}, actual={sorted(names)}"
+            )
+
+
+TargetPolicy = ModelTargetPolicy | KimiLinearTargetPolicy | Qwen4ExpTargetPolicy
 
 
 def select_layer_linears(
@@ -209,7 +270,7 @@ def select_layer_linears(
     layer: nn.Module,
     layer_index: int,
 ) -> dict[str, nn.Linear]:
-    if isinstance(policy, KimiLinearTargetPolicy):
+    if isinstance(policy, (KimiLinearTargetPolicy, Qwen4ExpTargetPolicy)):
         return policy.select_linears(layer, layer_index)
     return policy.select_linears(layer)
 
@@ -219,7 +280,7 @@ def validate_layer_routed_experts(
     layer_index: int,
     names: set[str],
 ) -> None:
-    if isinstance(policy, KimiLinearTargetPolicy):
+    if isinstance(policy, (KimiLinearTargetPolicy, Qwen4ExpTargetPolicy)):
         policy.validate_routed_experts(layer_index, names)
         return
     policy.validate_routed_experts(names)
@@ -261,6 +322,10 @@ def get_model_target_policy(
         if config is None:
             raise ValueError("kimi_linear target policy requires model config")
         return KimiLinearTargetPolicy(config=config)
+    if model_family == "qwen4exp":
+        if config is None:
+            raise ValueError("qwen4exp target policy requires model config")
+        return Qwen4ExpTargetPolicy(config=config)
     try:
         return _POLICIES[model_family]
     except KeyError as exc:

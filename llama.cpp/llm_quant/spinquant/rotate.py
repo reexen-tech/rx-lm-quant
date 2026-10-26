@@ -96,6 +96,175 @@ def _rotate_param_output_experts_down(param: nn.Parameter, r1t: torch.Tensor) ->
         )
 
 
+def _signed_permutation_indices(r1: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return old-channel indices and signs in the rotated channel order."""
+
+    matrix = r1.detach().to(device="cpu", dtype=torch.float64)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+        raise ValueError(f"R1 must be square, got {tuple(matrix.shape)}")
+    nonzero = matrix.abs() > 1e-8
+    if (
+        not torch.isfinite(matrix).all()
+        or not torch.all(nonzero.sum(dim=0) == 1)
+        or not torch.all(nonzero.sum(dim=1) == 1)
+        or not torch.allclose(
+            matrix.abs()[nonzero],
+            torch.ones_like(matrix[nonzero]),
+            atol=1e-8,
+            rtol=0,
+        )
+        or not torch.all(matrix.abs()[~nonzero] <= 1e-8)
+    ):
+        raise ValueError(
+            "Qwen4Exp R1 must be a signed permutation: channel-wise hyper-connection "
+            "sigmoid gates do not commute with a dense Hadamard/learned rotation"
+        )
+    source_for_output = nonzero.long().argmax(dim=0)
+    signs = matrix[source_for_output, torch.arange(matrix.shape[0])]
+    return source_for_output, signs
+
+
+def _qwen4exp_r1_indices(r1: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    indices, signs = _signed_permutation_indices(r1)
+    if torch.any(signs < 0):
+        raise ValueError(
+            "Qwen4Exp requires an unsigned R1 permutation: "
+            "SiLU does not commute with channel sign flips"
+        )
+    return indices, signs
+
+
+def _permute_parameter(
+    param: nn.Parameter,
+    indices: torch.Tensor,
+    signs: torch.Tensor | None,
+    *,
+    dim: int,
+) -> None:
+    indices = indices.to(param.device)
+    with torch.no_grad():
+        value = param.data.index_select(dim, indices)
+        if signs is not None:
+            shape = [1] * param.ndim
+            shape[dim] = -1
+            value = value * signs.to(device=param.device, dtype=param.dtype).view(*shape)
+        param.data.copy_(value)
+
+
+def _permute_linear_input(linear: nn.Linear, indices: torch.Tensor, signs: torch.Tensor) -> None:
+    _permute_parameter(linear.weight, indices, signs, dim=1)
+
+
+def _permute_linear_output(
+    linear: nn.Linear,
+    indices: torch.Tensor,
+    signs: torch.Tensor | None,
+) -> None:
+    _permute_parameter(linear.weight, indices, signs, dim=0)
+    if linear.bias is not None:
+        _permute_parameter(linear.bias, indices, signs, dim=0)
+
+
+def _repeat_stream_indices(indices: torch.Tensor, count: int) -> torch.Tensor:
+    hidden = indices.numel()
+    return (indices.unsqueeze(0) + hidden * torch.arange(count).unsqueeze(1)).flatten()
+
+
+@torch.no_grad()
+def _absorb_qwen4exp_r1(adapter: QwenGPTQAdapter, r1: torch.Tensor) -> RotateStats:
+    """Conjugate every Qwen4Exp residual consumer by a channel permutation."""
+
+    indices, signs = _qwen4exp_r1_indices(r1)
+    hidden = int(adapter.text_config.hidden_size)
+    if indices.numel() != hidden:
+        raise ValueError(f"R1 size {indices.numel()} != hidden_size {hidden}")
+    hc_count = int(adapter.text_config.hc_count)
+    hc_indices = _repeat_stream_indices(indices, hc_count)
+    hc_signs = signs.repeat(hc_count)
+    n_in = n_out = n_expert = 0
+
+    embed = adapter.text_model.embed_tokens
+    if not isinstance(embed, nn.Embedding):
+        raise TypeError("text_model.embed_tokens must be nn.Embedding")
+    _permute_parameter(embed.weight, indices, signs, dim=1)
+    n_in += 1
+    lm_head = getattr(adapter.model, "lm_head", None)
+    if isinstance(lm_head, nn.Linear):
+        if lm_head.weight is embed.weight:
+            raise ValueError("Qwen4Exp SpinQuant requires untied embed_tokens and lm_head")
+        _permute_linear_input(lm_head, indices, signs)
+        n_in += 1
+
+    input_paths = (
+        "self_attn.q_proj",
+        "self_attn.k_proj",
+        "self_attn.v_proj",
+        "self_attn.indexer.index_qk_proj",
+        "linear_attn.in_proj_qkv",
+        "linear_attn.in_proj_z",
+        "linear_attn.in_proj_a",
+        "linear_attn.in_proj_b",
+        "mlp.shared_expert.gate_proj",
+        "mlp.shared_expert.up_proj",
+        "mlp.shared_expert_gate",
+    )
+    output_paths = (
+        "self_attn.o_proj",
+        "linear_attn.out_proj",
+        "mlp.shared_expert.down_proj",
+    )
+    for layer in adapter.layers:
+        for path in input_paths:
+            module = _get_module(layer, path)
+            if module is not None:
+                if not isinstance(module, nn.Linear):
+                    raise TypeError(f"{path} expected nn.Linear, got {type(module)}")
+                _permute_linear_input(module, indices, signs)
+                n_in += 1
+        for path in output_paths:
+            module = _get_module(layer, path)
+            if module is not None:
+                if not isinstance(module, nn.Linear):
+                    raise TypeError(f"{path} expected nn.Linear, got {type(module)}")
+                _permute_linear_output(module, indices, signs)
+                n_out += 1
+
+        gate = layer.mlp.gate
+        _permute_parameter(gate.weight, indices, signs, dim=1)
+        n_in += 1
+        for experts in get_routed_experts(layer).values():
+            _permute_parameter(experts.gate_up_proj, indices, signs, dim=2)
+            _permute_parameter(experts.down_proj, indices, signs, dim=1)
+            n_expert += 2
+
+        for hc in (layer.attn_hyper_connection, layer.mlp_hyper_connection):
+            _permute_parameter(hc.hc_norm.weight, hc_indices, None, dim=0)
+            _permute_linear_input(hc.input_mix_weight_down, hc_indices, hc_signs)
+            _permute_linear_output(hc.input_mix_weight_up, hc_indices, None)
+            _permute_linear_input(hc.block_inject_weight, hc_indices, hc_signs)
+            n_in += 2
+            n_out += 1
+
+        if layer.ple is not None:
+            ple = layer.ple
+            _permute_linear_output(ple.key_proj, hc_indices, hc_signs)
+            _permute_linear_output(ple.value_proj, indices, signs)
+            for norm in (ple.norm_key, ple.norm_query, ple.norm_conv):
+                _permute_parameter(norm.weight, hc_indices, None, dim=0)
+            _permute_parameter(ple.conv1d.weight, hc_indices, None, dim=0)
+            if ple.conv1d.bias is not None:
+                _permute_parameter(ple.conv1d.bias, hc_indices, hc_signs, dim=0)
+            n_out += 2
+
+    mixer = adapter.text_model.hyper_connection_mixer
+    _permute_parameter(mixer.hc_norm.weight, hc_indices, None, dim=0)
+    _permute_linear_input(mixer.input_mix_weight_down, hc_indices, hc_signs)
+    _permute_linear_output(mixer.input_mix_weight_up, hc_indices, None)
+    n_in += 1
+    n_out += 1
+    return RotateStats(input_side=n_in, output_side=n_out, expert_tensors=n_expert)
+
+
 def _get_module(root: nn.Module, path: str) -> nn.Module | None:
     try:
         return root.get_submodule(path)
@@ -174,6 +343,9 @@ def absorb_r1(adapter: QwenGPTQAdapter, r1: torch.Tensor) -> RotateStats:
     hidden = int(adapter.text_config.hidden_size)
     if r1.shape[0] != hidden:
         raise ValueError(f"R1 size {r1.shape[0]} != hidden_size {hidden}")
+
+    if adapter.model_family == "qwen4exp":
+        return _absorb_qwen4exp_r1(adapter, r1)
 
     r1 = r1.to(dtype=torch.float64)
     r1t = r1.T.contiguous()

@@ -24,6 +24,9 @@ from llm_quant.gptq.layer_runner import run_gptq
 from llm_quant.gptq.metadata import fixed_gptq_config
 from llm_quant.gptq.scale import DEFAULT_SCALE_DTYPE, ScaleDTypeName
 from llm_quant.gptq.sidecar import SidecarShardWriter
+from llm_quant.qwen4exp_streaming import (
+    CheckpointIndex, build_gptq_streaming_model, load_gptq_layer,
+)
 
 
 def _export_family_label(adapter, source: Path) -> str:
@@ -39,6 +42,7 @@ def _export_family_label(adapter, source: Path) -> str:
         if "9b" in lowered:
             return "Qwen3.5-9B"
     return {
+        "qwen4_exp": "Qwen3.8-Flash-Next",
         "qwen3_5_moe": "Qwen3.5-35B-A3B",
         "qwen3_5": "Qwen3.5-9B",
         "qwen3": "Qwen3-8B",
@@ -59,6 +63,7 @@ def export_gptq_hf(
     calib_data: str = "pileval",
     n_samples: int = 128,
     seq_len: int = 512,
+    streaming: bool = False,
 ) -> str:
     """Quantize in place and save fake HF plus an exact Q64 sidecar."""
 
@@ -109,6 +114,16 @@ def export_gptq_hf(
         **metadata,
         "max_layers": max_layers,
     }
+    if adapter.model_family == "qwen4exp":
+        metadata["indexer_qk_mode"] = "gptq"
+        metadata["indexer_qk_format"] = "Q8_0_64"
+        quantization_config["indexer_qk_mode"] = "gptq"
+        quantization_config["indexer_qk_format"] = "Q8_0_64"
+        text_config = adapter.text_config(config=config)
+        quantization_config.update(
+            indexer_q_rows=text_config.indexer_n_heads * text_config.indexer_head_dim,
+            indexer_k_rows=text_config.indexer_kv_heads * text_config.indexer_head_dim,
+        )
     source_signature = build_source_signature(source)
     source_signature = {
         **source_signature,
@@ -116,27 +131,36 @@ def export_gptq_hf(
         "gptq_seq_len": seq_len,
         "gptq_calib_data": calib_data,
     }
+    if adapter.model_family == "qwen4exp":
+        source_signature["indexer_qk_mode"] = metadata["indexer_qk_mode"]
+        source_signature["indexer_qk_format"] = metadata["indexer_qk_format"]
     trust_remote_code = needs_trust_remote_code(config)
     tokenizer = AutoTokenizer.from_pretrained(
         source, use_fast=False, trust_remote_code=trust_remote_code
     )
-    model = adapter.auto_model_cls.from_pretrained(
-        source,
-        dtype=dtype,
-        low_cpu_mem_usage=True,
-        trust_remote_code=trust_remote_code,
-    )
-    # transformers can silently ignore dtype= (Qwen3.5 checkpoints arrive in
-    # native bf16 even when fp16 is requested).  Force the adapter dtype so
-    # the staging weights match what the sidecar metadata claims, keeping the
-    # basic-quantization requant path (staging -> F16 GGUF -> llama-quantize) faithful.
-    try:
-        loaded_dtype = next(model.parameters()).dtype
-    except (StopIteration, AttributeError):
-        loaded_dtype = dtype
-    if loaded_dtype != dtype:
-        model.to(dtype)
-    model.eval()
+    checkpoint = None
+    if streaming:
+        if adapter.model_family != "qwen4exp":
+            raise ValueError("streaming GPTQ currently supports qwen4_exp only")
+        checkpoint = CheckpointIndex(source)
+        checkpoint.link_weights(destination)
+        model = build_gptq_streaming_model(checkpoint, config)
+    else:
+        model = adapter.auto_model_cls.from_pretrained(
+            source,
+            dtype=dtype,
+            low_cpu_mem_usage=True,
+            trust_remote_code=trust_remote_code,
+        )
+        # Transformers may ignore dtype=. Match the declared staging dtype so
+        # the basic-quantization requant path remains faithful.
+        try:
+            loaded_dtype = next(model.parameters()).dtype
+        except (StopIteration, AttributeError):
+            loaded_dtype = dtype
+        if loaded_dtype != dtype:
+            model.to(dtype)
+        model.eval()
     shard_writer = SidecarShardWriter(
         destination,
         source_model=str(source),
@@ -167,11 +191,16 @@ def export_gptq_hf(
         calib_data=calib_data,
         n_samples=n_samples,
         seq_len=seq_len,
+        layer_loader=(
+            (lambda layer_index: load_gptq_layer(checkpoint, config, layer_index))
+            if checkpoint is not None else None
+        ),
     )
 
-    model.cpu()
-    model.save_pretrained(destination, safe_serialization=True)
-    tokenizer.save_pretrained(destination)
+    if not streaming:
+        model.cpu()
+        model.save_pretrained(destination, safe_serialization=True)
+        tokenizer.save_pretrained(destination)
 
     sidecar_path = shard_writer.finish()
     metadata.update(
@@ -184,16 +213,20 @@ def export_gptq_hf(
             "max_layers": max_layers,
             "layer_stats": result.layer_stats,
             "note": (
-                "HF text weights contain dequantized GPTQ values for inspection. "
-                "Exact production blocks are in the sidecar; "
-                "convert_hf_to_gguf.py consumes it directly."
+                ("HF shards link to the rotated source. " if streaming else
+                 "HF text weights contain dequantized GPTQ values for inspection. ")
+                + "Exact production blocks are in the sidecar; "
+                + "convert_hf_to_gguf.py consumes it directly."
             ),
         }
     )
     with open(destination / "gptq_export_meta.json", "w", encoding="utf-8") as file:
         json.dump(metadata, file, indent=2)
 
-    print(f"* Saved fake-quant HF model to {destination}")
+    if streaming:
+        print(f"* Linked rotated HF checkpoint and saved GPTQ sidecar to {destination}")
+    else:
+        print(f"* Saved fake-quant HF model to {destination}")
     print(f"* Saved exact {block_format.name} sidecar to {sidecar_path}")
     return os.fspath(destination)
 
@@ -214,6 +247,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Reuse compatible completed sidecar shards",
     )
+    parser.add_argument("--streaming", action="store_true", help="Qwen4Exp: load and quantize one layer at a time")
     parser.add_argument(
         "--max_layers",
         type=int,
@@ -282,15 +316,20 @@ def main(argv: list[str] | None = None) -> None:
         calib_data=args.calib_data,
         n_samples=args.n_samples,
         seq_len=args.seq_len,
+        streaming=args.streaming,
     )
     print("Next (all non-GPTQ tensors as BF16):")
     output_format = args.format_name or format_for_bits(
         args.bits, scale_dtype=args.scale_dtype
     ).name
+    indexer_mode = json.loads(
+        (Path(output_dir) / "gptq_export_meta.json").read_text()
+    ).get("indexer_qk_mode")
+    indexer_suffix = "-indexer-q8-gptq" if indexer_mode else ""
     print(
         f"  python convert_hf_to_gguf.py {output_dir} --outtype bf16 "
         f"--reex-outtype-all --no-mtp "
-        f"--outfile model-gptq-{output_format}-bf16.gguf"
+        f"--outfile model-gptq-{output_format}{indexer_suffix}.gguf"
     )
     print("Legacy fallback (F16 plus converter-forced F32):")
     print(
