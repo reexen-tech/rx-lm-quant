@@ -6,24 +6,9 @@
 
 优先使用用户指定的官方 URL、仓库路径和目标。未指定 URL 时，官方来源固定为 `https://github.com/ggml-org/llama.cpp.git`；用户指定镜像或 fork 时明确记录其来源，不把它描述成已经核实的官方远端。检查用户指定路径、内部仓库相邻的 `llama.cpp-official` 和已记录的官方缓存，不扫描整个服务器。
 
-已有目录须验证 Git 根、remote URL 和 SHA-1 对象格式，目录名不构成来源证据。用户给定路径无权限、存在但不是预期仓库、同名路径被其他内容占用时，报告具体问题，不覆盖，也不当成“未找到”静默换源。已有官方开发工作区保持只读，不执行 pull、checkout、fetch 或修改 remote；它可以提供已有冻结对象或作为只读 clone 种子。
+已有目录须验证 Git 根、remote URL、SHA-1 对象格式和非 bare 形态，目录名不构成来源证据。用户给定路径无权限、存在但不是预期仓库、同名路径被其他内容占用时，报告具体问题，不覆盖，也不当成“未找到”静默换源。已有官方开发工作区保持只读，不执行 pull、checkout、fetch 或修改 remote；它可以直接提供所需对象，无需更新工作区 HEAD。
 
-未找到可用官方仓库时，自动从已确定的来源 clone 到源码外的独立缓存，不要求用户先手工下载。缓存可位于本轮外部工作目录的 `official-source/`；必须与内部仓库、已有官方工作区、模型输出和 plan 的新 run-dir 分离。不使用 bare 仓库：当前驱动通过 `rev-parse --show-toplevel` 定位工作树。普通 `--no-checkout` clone 满足要求，并避免不必要的源码检出。
-
-## 取得对象
-
-先核实目标路径不存在，再执行新缓存初始化；不覆盖已有路径，不复用失败 clone 留下的半成品。下面的变量必须已赋为实际来源和绝对路径，且各步成功后才继续：
-
-```bash
-git clone --no-checkout -- "$sync_official_url" "$sync_cache"
-git -C "$sync_cache" rev-parse --show-toplevel
-git -C "$sync_cache" remote get-url origin
-git -C "$sync_cache" rev-parse --is-shallow-repository
-```
-
-默认完整 clone，不使用 `--depth 1`、`--single-branch` 或对象过滤。若为节省传输从已核实的本地仓库创建种子缓存，使用普通 clone 的 `--no-checkout --no-hardlinks`，并仅在新缓存中将 origin 设置为已确定的远端来源。复用 skill 管理的缓存前先验证来源、非 bare/非浅仓库及工作区状态；不得将来源不匹配的已有缓存改指另一仓库。需要补历史时只在管理的缓存中 fetch/unshallow，不修改官方开发工作区。
-
-网络、认证、磁盘不足或 clone/fetch 失败时保存日志并停止，不回退到未经核实的旧 HEAD。权限不足与路径冲突单独报告；明确离线使用官方源码时不尝试上游查询、clone/fetch。这不自动豁免新一轮对内部 main 的 `pull --ff-only`；若整个环境离线导致该拉取无法完成，则只能查看报告或恢复已有冻结轮次，不能从旧 main 启动新一轮。
+先确定 B/U，再按下文检查本地对象，最后才决定是否获取。**浅仓库不等于缺对象，查询最新也不等于必须下载。** 已有开发工作区和管理缓存都按本轮所需对象与祖先证据判断可用性，不以 shallow=true、目录 HEAD 较旧或缺少本次 fetch 记录直接判定不可用。
 
 ## 目标选择与冻结
 
@@ -41,28 +26,60 @@ git -C "$sync_cache" rev-parse --is-shallow-repository
 git ls-remote --symref "$sync_official_url" HEAD
 ```
 
-解析 Git 的制表符字段，核对符号 ref 与对应 SHA。指定分支/tag 时查询其精确完整 ref；annotated tag 使用解引用后的 commit。远端 HEAD 无法解析、同名 branch/tag 存在歧义或返回为空时报告，不猜目标。将已查询的完整 commit SHA 赋给 `sync_target`，随后在已核实来源的管理缓存获取**该 SHA**，避免查询与 fetch 之间分支前进而悄悄改变目标：
+解析 Git 的制表符字段，核对符号 ref 与对应 SHA。指定分支/tag 时查询其精确完整 ref；annotated tag 使用解引用后的 commit。远端 HEAD 无法解析、同名 branch/tag 存在歧义或返回为空时报告，不猜目标，也不以本地对象齐全为由跳过在线最新查询。将已查询的完整 commit SHA 赋给 `sync_target`，接着做本地预检；仅缺对象时才获取**该 SHA**，不因远端分支随后前进而改变目标。冻结表示查询时的远端版本，不承诺整个评测结束时远端仍未前进。
+
+## 本地对象预检
+
+从更新后的 manifest 取得完整 B，将已核实的本地官方工作区或缓存赋给 `sync_upstream`。先检查 B/U commit、两份快照的全部 tree/blob 和祖先关系；禁用隐式 lazy fetch，避免只读预检向已有官方工作区写对象。逐条检查命令结果，不以最后一条的成功掩盖前面失败：
+
+```bash
+GIT_NO_LAZY_FETCH=1 git -C "$sync_upstream" rev-parse --verify --end-of-options "$sync_base^{commit}"
+GIT_NO_LAZY_FETCH=1 git -C "$sync_upstream" rev-parse --verify --end-of-options "$sync_target^{commit}"
+GIT_NO_LAZY_FETCH=1 git -C "$sync_upstream" rev-list --objects --missing=error \
+  "$sync_base^{tree}" "$sync_target^{tree}" -- >/dev/null
+GIT_NO_LAZY_FETCH=1 git -C "$sync_upstream" merge-base --is-ancestor "$sync_base" "$sync_target"
+```
+
+前两条必须解析到预期的 B/U，第三条退出 0 才表示快照对象无缺失；仅查到两个 commit 不足以证明快照完整。缺对象时可用 `--missing=print` 辅助列出缺失 SHA，但该模式可能退出 0，不能只看退出码判为完整。祖先命令单独按下表处理：
+
+| 本地检查结果 | 动作 |
+| --- | --- |
+| B/U 和快照完整，祖先退出 0 | 直接使用该本地仓库作为 `sync_upstream`，不 clone/fetch/deepen/unshallow；即使它是浅仓库也如此 |
+| 缺 commit/tree/blob，或浅历史下祖先退出 1 | 记录具体缺口，在管理缓存补齐后重验；浅历史下退出 1 只表示尚未证明祖先关系，不能据此声称真实分叉 |
+| 完整历史下祖先退出 1 | U 不是 B 的后代，停止普通增量同步，不换基线 |
+| 命令错误、权限或仓库损坏 | 先诊断具体错误并报告，不能当成“仓库不存在”而另行 clone 绕过 |
+
+祖先退出 0 已经是本轮需要的关系证据，不要求补齐与 B/U 无关的更早历史。`sync_upstream` 指向实际提供所需对象的非 bare 仓库，可以是已有官方工作区或管理缓存；不需要 checkout U 或刷新其 HEAD。若另有已记录且来源相符的本地仓库能提供缺失对象，先预检它，再决定是否网络获取。
+
+B=U 时记录“无上游更新”并结束，不归档旧同步分支、不创建新分支、不运行 baseline/plan/trial 或模型评测；这只说明目标已接纳，不表示当前内部源码重新通过了质量门禁。有增量才继续 workflow 的旧分支分类、创建分支、冻结 L 和同步前基线。
+
+## 按缺口取得对象
+
+**仅当本地预检确认对象或所需历史不足，或没有本地仓库时，才进入本节。** 已有官方开发工作区仍保持只读；优先复用来源相符的 skill 管理缓存，核实其非 bare 形态和工作区状态（`--no-checkout` 缓存尚未检出属于预期状态）。浅缓存也先按 B/U 预检，不强制 unshallow 或另建。不得将来源不匹配的已有缓存改指另一仓库。
+
+需要新缓存时，先核实路径不存在，不覆盖已有内容，也不复用失败 clone 的半成品。缓存可位于本轮外部工作目录的 `official-source/`，须与内部仓库、已有官方工作区、模型输出和 plan 的新 run-dir 分离；不使用 bare 仓库，当前驱动通过 `rev-parse --show-toplevel` 定位工作树。
+
+已有核实来源的本地仓库时，可用普通 clone 的 `--no-checkout --no-hardlinks` 创建种子缓存，并仅在新缓存中将 origin 设置为已确定的远端来源。否则自动从该来源完整 clone，不要求用户先手工下载：
+
+```bash
+git clone --no-checkout -- "$sync_official_url" "$sync_cache"
+git -C "$sync_cache" rev-parse --show-toplevel
+git -C "$sync_cache" remote get-url origin
+git -C "$sync_cache" rev-parse --is-shallow-repository
+```
+
+新建远端缓存默认完整 clone，不使用 `--depth 1`、`--single-branch` 或对象过滤。实际获取前再次确认缺口：缺 U 时才执行下列 fetch，缺 B 时取得原 B，历史不足时仅在管理缓存 deepen/unshallow；不能以更近的共同祖先替代 B。每次获取后重跑本地预检，满足本轮证据要求即停止补取：
 
 ```bash
 git -C "$sync_cache" fetch --no-tags origin "$sync_target"
 git -C "$sync_cache" rev-parse --verify --end-of-options "$sync_target^{commit}"
 ```
 
-若服务端不允许按 SHA 获取，可 fetch 已查询的精确 ref，再核对取得的提交是否等于查询 SHA；不一致时保留记录，重新查询并获取一次，仍失败则停止，不静默选择另一提交。冻结表示查询时的远端版本，不承诺整个评测结束时远端仍未前进。
+若服务端不允许按 SHA 获取，可 fetch 已查询的精确 ref，再核对取得的提交是否等于查询 SHA；不一致时保留记录，重新查询并获取一次，仍失败则停止，不静默选择另一提交。获取后使用通过预检的实际仓库作为 `sync_upstream`。
 
-从更新后的 manifest 取得完整 B，确认 B/U 的 commit、tree 和比较所需 blob 可读，并校验祖先关系：
+网络、认证、磁盘不足或 clone/fetch 失败时保存日志并停止，不回退到未经核实的旧 HEAD。权限不足与路径冲突单独报告；明确离线使用官方源码时不尝试上游查询、clone/fetch。这不自动豁免新一轮对内部 main 的 `pull --ff-only`；若整个环境离线导致该拉取无法完成，则只能查看报告或恢复已有冻结轮次，不能从旧 main 启动新一轮。
 
-```bash
-git -C "$sync_upstream" rev-parse --verify --end-of-options "$sync_base^{commit}"
-git -C "$sync_upstream" rev-parse --verify --end-of-options "$sync_target^{commit}"
-git -C "$sync_upstream" merge-base --is-ancestor "$sync_base" "$sync_target"
-```
-
-`sync_upstream` 指向本轮实际使用的非 bare 对象仓库；获取后通常就是 `sync_cache`，不再指向未刷新的本地官方工作区。缺 B 时在管理缓存中取得该提交及其历史；不能以更近的共同祖先替代。浅历史不足不等于真实分叉，先补足历史再判断；完整历史下 U 不是 B 的后代则停止普通增量同步，不降级或猜基线。
-
-B=U 时记录“无上游更新”并结束，不归档旧同步分支、不创建新分支、不运行 baseline/plan/trial 或模型评测；这只说明目标已接纳，不表示当前内部源码重新通过了质量门禁。有增量才继续 workflow 的旧分支分类、创建分支、冻结 L 和同步前基线。
-
-在源码外的准备记录中保存来源 URL、模式、目标完整 ref、查询时间（含时区）、B/U SHA、实际对象仓库路径、clone/fetch 及祖先校验结果。URL 不记录凭据。运行目录创建后仅引用这些准备证据，不手改工具生成的冻结输入。
+在源码外的准备记录中保存来源 URL、模式、目标完整 ref、查询时间（含时区）、B/U SHA、实际对象仓库路径、本地对象检查与祖先校验结果。对象齐全时明确记录“复用本地，clone/fetch 跳过”；需要获取时记录缺失项、clone/fetch 及重验结果。URL 不记录凭据。运行目录创建后仅引用这些准备证据，不手改工具生成的冻结输入。
 
 ## 恢复冻结对象
 

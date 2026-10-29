@@ -9,7 +9,7 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 ## 定位与范围
 
-优先使用用户给定的仓库、官方 URL、目标、run-dir、bundle 和验证配置；否则从工作目录定位含 `llama.cpp/docs/reex/official-merge-log/official-baseline.json` 的内部仓库，并检查相邻的 `llama.cpp-official` 和已有官方缓存。目录名不能证明来源；找不到官方仓库时按下文自动 clone，不因此要求用户先准备源码。skill 安装目录不是项目根，产品仓库也不必包含同步工具。
+优先使用用户给定的仓库、官方 URL、目标、run-dir、bundle 和验证配置；否则从工作目录定位含 `llama.cpp/docs/reex/official-merge-log/official-baseline.json` 的内部仓库，并检查相邻的 `llama.cpp-official` 和已有官方缓存。目录名不能证明来源；先核实本地对象，缺少所需对象或历史时才按下文获取，没有本地仓库时自动 clone，不因此要求用户先准备源码。skill 安装目录不是项目根，产品仓库也不必包含同步工具。
 
 读取项目的 `AGENTS.md`（如有），以及内部 `llama.cpp/docs/reex/` 下的：
 
@@ -25,7 +25,7 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 先区分新一轮与恢复已有轮次。新一轮必须切换内部 `main`、执行 `git pull --ff-only origin main`，再读取更新后的基线；拉取失败即停止，不跳过拉取或自动解决分叉。确定有上游增量后，才从更新后的 HEAD 创建并切换到 `auto-upstream-sync`、冻结 L。已有同名分支时分类处理：确认上轮已完成、旧 HEAD 已被更新后的 main 包含且无 worktree 占用，自动归档旧本地分支后新建；未完成且匹配的轮次走恢复；未合入、状态不明或证据矛盾时保留现场并报告，不重置、强删或强行覆盖。归档条件、命令及记录见 [references/workflow.md](references/workflow.md)。
 
-新一轮执行前必读 [references/upstream.md](references/upstream.md)：未指定目标时，默认查询官方远端默认分支并取得查询时的最新提交，不能把未经核实的本地 HEAD 当成最新。已有官方工作区保持只读；需要获取对象时在源码外独立的非 bare 缓存 clone/fetch。缺少本地仓库时自动从 `https://github.com/ggml-org/llama.cpp.git`（或用户指定来源）完整 clone；来源、权限、网络或磁盘错误必须报告并停止，不回退到旧快照。用户指定 SHA、离线模式或恢复已有轮次时遵循其目标，不重新选择最新版本；不要假定官方分支叫 main。
+新一轮执行前必读 [references/upstream.md](references/upstream.md)：未指定目标时，先查询官方远端默认分支并冻结查询时的最新提交，不能把未经核实的本地 HEAD 当成最新。随后只读检查已核实来源的本地仓库：B/U commit、tree、所需 blob 齐全且祖先校验通过，就直接用作 `sync_upstream`，跳过 clone/fetch。浅仓库、工作区 HEAD 较旧或本轮没有 fetch 记录，都不等于缺少所需对象；不得仅凭这些状态决定下载。已有官方工作区保持只读，确有对象或历史缺口时才在源码外非 bare 管理缓存获取；没有本地仓库时自动从 `https://github.com/ggml-org/llama.cpp.git`（或用户指定来源）完整 clone。来源、权限、网络或磁盘错误必须报告并停止，不回退到旧快照。用户指定 SHA、离线模式或恢复已有轮次时遵循其目标，不重新选择最新版本；不要假定官方分支叫 main。
 
 冻结 B（已接纳官方 SHA）、U（目标官方 SHA）、L（内部提交）和源码子目录；记录来源 URL、目标 ref、查询时间和获取证据。基线来源不一致时先查历史，仍无法确定就报告具体分歧，不能猜基线。校验 B/U 对象完整且 U 是 B 的后代；U=B 时报告“无上游更新”并结束，不归档或创建同步分支、不跑模型评测，也不声称完成了新的同步验证。尚未交付时恢复原轮次须核实分支、L 与运行记录，沿用冻结 B/U/L，不重新 pull/rebase；官方缓存丢失只补齐原冻结对象。
 

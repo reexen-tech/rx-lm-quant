@@ -10,7 +10,7 @@
 
 使用 `reex-upstream-sync` skill 开始或继续同步时，先检查内部仓库整个工作区干净（包括暂存、未暂存、未跟踪文件），且没有未结束的 Git 操作。不满足时提示人工清理并停止，不自动 stash、提交或清理。
 
-确认是新一轮后，先执行 `git switch main`、`git pull --ff-only origin main` 并重新读取更新后的 manifest，再核实并获取官方远端目标分支的最新提交，不能把本地官方 HEAD 当成最新版本。已有官方工作区保持只读，通过源码之外的独立非 bare 缓存获取对象；找不到可用官方仓库时，从 `https://github.com/ggml-org/llama.cpp.git` 或用户指定的 URL 自动 clone 到该缓存。记录来源、分支、获取时间和完整目标 SHA；获取失败停止。显式 SHA、用户明确要求的离线模式及恢复已有轮次时，按 [官方源码与目标准备](../../skills/reex/reex-upstream-sync/references/upstream.md) 处理，恢复时保持冻结的 B/U/L。B 等于 U 时，在创建同步分支和运行基线评测之前报告“无上游更新”并结束。
+确认是新一轮后，先执行 `git switch main`、`git pull --ff-only origin main` 并重新读取更新后的 manifest，再查询官方远端目标分支并冻结最新提交，不能把未经查询核实的本地 HEAD 当成最新版本。随后先只读检查已有官方仓库和缓存的 B/U commit、快照 tree/blob 与祖先关系；齐全且校验通过就直接复用，浅仓库或工作区 HEAD 较旧不构成 clone/fetch 的理由。已有官方工作区保持只读，仅缺对象或所需历史时才通过源码之外的独立非 bare 管理缓存获取；没有本地仓库时，从 `https://github.com/ggml-org/llama.cpp.git` 或用户指定的 URL 自动 clone。记录来源、分支、查询时间、完整目标 SHA、本地预检和必要的获取结果；获取失败停止。显式 SHA、用户明确要求的离线模式及恢复已有轮次时，按 [官方源码与目标准备](../../skills/reex/reex-upstream-sync/references/upstream.md) 处理，恢复时保持冻结的 B/U/L。B 等于 U 时，在创建同步分支和运行基线评测之前报告“无上游更新”并结束。
 
 确认有上游增量后，处理已有 `auto-upstream-sync` 分支：只有旧轮次已完成、旧 HEAD 已被更新后的 `main` 包含，且没有 worktree 占用或未完成轮次，才归档为 `archive/auto-upstream-sync/<UTC>-<SHA>`，再从更新后的 `main` 创建固定名分支。旧分支有未合入提交、记录不匹配或其他歧义时停止。未完成且与运行记录匹配的分支在上述新一轮拉取之前走恢复流程，不重新 pull 或改变冻结版本。新分支准备成功后冻结内部 L；具体检查、归档与恢复规则见 [skill 工作流](../../skills/reex/reex-upstream-sync/references/workflow.md)。
 
@@ -20,7 +20,7 @@
 
 当前交付见 [20261009 合并日志](official-merge-log/20261009-5e1d740.md)：18 项 required 检查全部通过，无质量例外。上一期 [20260916 合并日志](official-merge-log/20260916-e13469a.md) 的 GDN KL 单次例外仍仅适用于当期候选，后续同步不能复用。
 
-`skills/reex/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。已有官方工作区只读；由 skill 编排上述缓存 clone/fetch，驱动本身不 fetch、不创建提交、不 push。baseline/validate 显式运行检查；accept 记录接纳，deliver 交付已核验候选，finalize 在最终提交前更新正式基线和文档，status 读取当前 Git 与证据状态。统一执行器及交付 schema 见 [生命周期命令](../../skills/reex/reex-upstream-sync/references/lifecycle.md)。
+`skills/reex/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。已有官方工作区只读；由 skill 编排本地预检与必要的缓存 clone/fetch，驱动本身不 fetch、不创建提交、不 push。baseline/validate 显式运行检查；accept 记录接纳，deliver 交付已核验候选，finalize 在最终提交前更新正式基线和文档，status 读取当前 Git 与证据状态。统一执行器及交付 schema 见 [生命周期命令](../../skills/reex/reex-upstream-sync/references/lifecycle.md)。
 
 同步工具随 skill 一起分发，仓库内源码在 `llama.cpp/skills/reex/reex-upstream-sync/`，安装后可独立运行。以下示例从 `rx-lm-quant` 根目录使用仓库中的 skill：
 
@@ -29,7 +29,7 @@ sync_skill_dir="$PWD/llama.cpp/skills/reex/reex-upstream-sync"
 sync_driver="$sync_skill_dir/scripts/sync_official.py"
 ```
 
-使用个人安装版本时，将 `sync_skill_dir` 指向实际安装目录，例如 `${CODEX_HOME:-$HOME/.codex}/skills/reex-upstream-sync`；仓库和运行目录仍用命令参数指定。一轮同步固定同一个工具版本。下面使用准备阶段核实的对象仓库 `sync_upstream`、目标完整 SHA `sync_target` 和分支冻结 L `sync_internal`；不得把未刷新的本地官方目录或移动中的 HEAD 当成这些输入。同步前 baseline 成功后才执行 plan，三个版本以完整 SHA 冻结：
+使用个人安装版本时，将 `sync_skill_dir` 指向实际安装目录，例如 `${CODEX_HOME:-$HOME/.codex}/skills/reex-upstream-sync`；仓库和运行目录仍用命令参数指定。一轮同步固定同一个工具版本。下面使用准备阶段核实的对象仓库 `sync_upstream`、目标完整 SHA `sync_target` 和分支冻结 L `sync_internal`；不得以未经远端查询核实的本地 HEAD 或移动 ref 替代冻结的目标 SHA。本地官方目录无需刷新 HEAD，只要能按这些 SHA 提供完整对象并通过祖先校验即可。同步前 baseline 成功后才执行 plan，三个版本以完整 SHA 冻结：
 
 ```bash
 python3 "$sync_driver" plan \
