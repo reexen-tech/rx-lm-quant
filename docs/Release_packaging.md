@@ -47,7 +47,8 @@ CPU 环境附件保存在公共 `rx-quant-env-202610/`；后续附带 CUDA 环�
 使用 `--replace` 时，仅替换本次所选变体的目标归档及其 `.sha256`。
 本次全部目标先在暂存区完成构建和安装验收，再发布到产品目录；构建或发布失败时保留或恢复原有产物。
 未选择的归档、已解压的应用目录及目录内其他内容保留，已有安装目录和环境不受此参数影响。
-首次成功发布到旧版产品目录时，会清理原外层 `README.md`、`CHANGELOG.md`、`release.json`
+成功发布时会更新产品目录的通用 `README.md`，列出目录内实际已有变体及安装步骤。
+首次成功发布到旧版产品目录时，会清理原外层 `CHANGELOG.md`、`release.json`
 和聚合 `SHA256SUMS`，并为保留的旧归档补齐缺少的独立 `.sha256`。
 旧聚合清单中有对应摘要时，补齐前必须通过校验；旧归档不匹配则发布失败，原目录保持。
 包内及已解压应用目录中的同名文档和校验文件保留。
@@ -88,6 +89,7 @@ SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、
 ```text
 .release/export/
 ├── rx-lm-quant-v<VERSION>/
+│   ├── README.md
 │   ├── rx-lm-quant-v<VERSION>-cpu-linux-amd64.tar.gz
 │   ├── rx-lm-quant-v<VERSION>-cpu-linux-amd64.tar.gz.sha256
 │   ├── rx-lm-quant-v<VERSION>-cu126-linux-amd64.tar.gz
@@ -99,9 +101,7 @@ SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、
     ├── rx-quant-env-runtime-202610-cu126-linux-amd64.docker.tar.gz
     ├── rx-quant-env-runtime-202610-cu126-linux-amd64.docker.tar.gz.json
     ├── rx-quant-env-runtime-202610-cu126-linux-amd64.docker.tar.gz.sha256
-    ├── README.md
-    ├── manifest.json
-    └── SHA256SUMS
+    └── README.md
 ```
 
 `--with-env` 只附带所选变体的运行环境，不附带构建环境镜像。
@@ -111,8 +111,10 @@ SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、
 首次离线交付同时提供产品目录和对应环境目录；后续已安装相同环境的用户只需产品目录。
 在产品目录内解压所选应用包并运行包内 `install.sh`，安装器自动查找平级环境目录；
 也支持将解压后的应用目录与环境目录直接平级放置，或使用 `--runtime-image FILE` 显式指定归档。
-产品目录只生成应用归档及各自的 `.sha256`，不再生成外层 README、CHANGELOG、
-`release.json` 或聚合 `SHA256SUMS`。版本、变体和环境要求由每个应用包内的
+产品目录生成通用 `README.md`、应用归档及各自的 `.sha256`；README 说明文件用途、
+已提供的 CPU/CUDA 变体、宿主机条件、归档校验与解压、环境目录布局和安装步骤，
+分批追加变体时会同步更新。不生成外层 CHANGELOG、`release.json` 或聚合 `SHA256SUMS`。
+版本、变体和环境要求由每个应用包内的
 `manifest.json` 描述，使用说明和当前版本日志分别保存在包内 README、CHANGELOG 中，
 包内 `SHA256SUMS` 校验应用文件；wheel、examples 和 native 仍随应用包完整交付。
 所需运行环境的完整归档文件名也列在包内 README 中。
@@ -123,7 +125,13 @@ SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、
 sha256sum -c rx-lm-quant-v1.0.0-cpu-linux-amd64.tar.gz.sha256
 ```
 
-公共环境目录统一维护 CPU/CUDA 各变体的 README、manifest、导出元数据和校验清单。
+公共环境导出目录生成 README 和每份归档的三个文件：
+`.docker.tar.gz` 为 Docker 镜像归档，追加 `.sha256` 的文件供传输完整性校验，
+追加 `.json` 的文件记录镜像来源、环境类型和归档校验值，以及对应镜像的实际系统、
+主要组件版本和完整的 Python、系统依赖清单。README 说明文件用途、校验和加载方式。
+环境归档的 `.json` 和 `.sha256` 均为辅助文件，
+不是产品 `install.sh` 的必需输入；仅提供 Docker 归档也可离线安装。
+环境目录不生成 `manifest.json` 和聚合 `SHA256SUMS`，重新导出到旧目录时会移除这两个旧文件。
 应用包继续使用 `.tar.gz`，Docker 镜像归档使用 `.docker.tar.gz`；应用归档校验不绑定环境归档文件的字节校验值。
 
 ### 环境标签与文件校验
@@ -131,10 +139,12 @@ sha256sum -c rx-lm-quant-v1.0.0-cpu-linux-amd64.tar.gz.sha256
 应用包通过版本标签要求公共环境，不绑定本地镜像 ID、构建脚本摘要或归档文件的 SHA256。
 镜像 ID 自动记录在构建资料中，供问题排查和编译缓存判断使用。
 
-环境归档实际 SHA256 单独保存在同名 `.sha256`、导出元数据 `.json` 和环境交付 `SHA256SUMS` 中。
+环境归档实际 SHA256 保存在同名 `.sha256` 和环境说明 `.json` 中。
 安装器支持环境归档同名 `.sha256`（一行 SHA256 或标准 sha256sum 格式），以及归档同目录
-`SHA256SUMS` 中对应文件的记录。有校验记录时必须通过检查；没有记录时检查 gzip 完整性，
-由 Docker 加载并验证镜像内容。应用文件和已安装内容继续独立校验。
+旧版 `SHA256SUMS` 中对应文件的记录。有校验记录时必须通过检查；没有记录时检查 gzip 完整性，
+由 Docker 加载并验证镜像内容。存在的校验文件格式错误或摘要不匹配仍会阻止安装。
+应用包自身的 `manifest.json`、包内 `SHA256SUMS` 和已安装内容的校验不属于可选环境辅助文件，
+继续作为应用完整性检查的一部分。
 
 安装器验证本次实际导入镜像的环境名称、版本、runtime 角色、CUDA/CPU 变体和平台，
 再补齐公共版本标签。安装中的容器使用本次解析出的同一个本地镜像，避免标签变化影响单次安装。

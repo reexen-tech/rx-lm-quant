@@ -443,6 +443,33 @@ os.execv(os.environ['REAL_MV'], ['mv', *sys.argv[1:]])
         self.assert_failed_with('injected container failure', self.invoke())
         self.assertTrue((self.root / 'image-loaded').is_file())
 
+    def test_explicit_runtime_archive_installs_without_companion_files(self):
+        archive = self.local_archive()
+        for path in (archive.with_name(archive.name + '.json'), archive.with_name(archive.name + '.sha256'),
+                     archive.parent / 'manifest.json', archive.parent / 'SHA256SUMS'):
+            self.assertFalse(path.exists())
+        self.env['FAKE_INSTALL_SUCCESS'] = '1'
+        result = self.invoke('--offline', '--runtime-image', str(archive))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.root / 'image-loaded').is_file())
+        self.assertEqual((self.prefix / 'rx-met-test/python/module.py').read_text(), 'original')
+        self.assert_no_temporary_installations()
+
+    def test_discovered_runtime_archive_installs_without_companion_files(self):
+        images = self.bundle.parent / 'rx-quant-env-202610'
+        images.mkdir()
+        archive = images / 'runtime.tar.gz'
+        archive.write_bytes(base64.b64decode(self.env['FAKE_ARCHIVE']))
+        for path in (archive.with_name(archive.name + '.json'), archive.with_name(archive.name + '.sha256'),
+                     images / 'manifest.json', images / 'SHA256SUMS'):
+            self.assertFalse(path.exists())
+        self.env['FAKE_INSTALL_SUCCESS'] = '1'
+        result = self.invoke('--offline')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.root / 'image-loaded').is_file())
+        self.assertEqual((self.prefix / 'rx-met-test/python/module.py').read_text(), 'original')
+        self.assert_no_temporary_installations()
+
     def test_cpu_environment_directory_is_discovered(self):
         self.write_bundle(variant='cpu')
         environment = self.bundle.parent / 'rx-quant-env-202610'
