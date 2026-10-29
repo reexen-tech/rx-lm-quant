@@ -2,20 +2,20 @@
 
 源码仓库：[reexen-tech/rx-lm-quant](https://github.com/reexen-tech/rx-lm-quant)
 
-本应用包提供 CPU 量化和 GGUF 工具，配套环境为公共 `rx-quant-env` 的 `@ENV_VERSION@`。
+本产品包提供 CPU 量化和 GGUF 工具，配套运行环境为公共 `rx-quant-env` 的 `@ENV_VERSION@`。
 版本变化、已知限制和升级说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 步骤 1：安装
 
 宿主机需要 Linux x86_64、Docker、Bash、gzip、flock 等常用工具，无需安装 Python、CUDA 或 NVIDIA 驱动。
 首次离线使用，将公共运行环境目录 `@ENV_DIRECTORY@/` 与产品目录 `rx-lm-quant-v@VERSION@/` 平级放置。
-在产品目录内解压 CPU 应用包，再进入解压后的应用包目录执行：
+在产品目录内解压 CPU 产品包，再进入解压后的产品包目录执行：
 
 ```bash
 ./install.sh
 ```
 
-也可使用 `--runtime-image /path/to/@RUNTIME_ARCHIVE@` 指定镜像文件。
+也可使用 `--runtime-image /path/to/@RUNTIME_ARCHIVE@` 指定环境包。
 安装器按版本标签和环境元数据复用兼容环境，归档独立校验完整性。
 默认安装目录为 `$HOME/.local/share/rx-lm-quant/@BUNDLE_NAME@`。
 同版本重新安装或修复损坏的安装时，执行 `./install.sh --replace`：新安装自检通过后
@@ -59,5 +59,5 @@ rx-lm-quant /workspace/examples/config/llm_quant.json
 ```
 
 输入路径使用 `/models` 和 `/datasets` 下的容器路径，输出写入 `/workspace`。
-CPU 包不包含 CUDA 后端，也不启用 SageAttention CUDA 配置。耗时取决于模型大小和 CPU 能力。
-更新或回滚时，挂载对应版本的应用安装目录，并使用该包 README 指定的 runtime 镜像。
+CPU 产品包不包含 CUDA 后端，也不启用 SageAttention CUDA 配置。耗时取决于模型大小和 CPU 能力。
+更新或回滚时，挂载对应版本的产品安装目录，并使用该产品包 README 指定的 runtime 镜像。

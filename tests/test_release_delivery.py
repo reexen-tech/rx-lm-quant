@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -51,11 +52,50 @@ class ReleaseDeliveryTest(unittest.TestCase):
         return archive, record
 
     def assert_checksums(self, directory):
-        result = subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'],
-                                cwd=directory, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((directory / 'SHA256SUMS').exists())
+        self.assertFalse((directory / 'manifest.json').exists())
+        for archive in directory.glob('*.docker.tar.gz'):
+            record = json.loads(archive.with_name(archive.name + '.json').read_text())
+            checksum = record['filename'] + '.sha256'
+            self.assertEqual((directory / checksum).read_text(),
+                             f"{record['sha256']}  {record['filename']}\n")
+            result = subprocess.run(['sha256sum', '--check', '--strict', checksum],
+                                    cwd=directory, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def assert_product_checksums(self, directory, variants):
+    def test_environment_reexport_removes_legacy_aggregate_and_explains_archive_files(self):
+        archive, record = self.archive()
+        delivery.publish_environment(archive, record, self.environment)
+        (self.environment / 'manifest.json').write_text('obsolete aggregate')
+        (self.environment / 'SHA256SUMS').write_text(f"{record['sha256']}  {archive.name}\n")
+        before = (self.environment / archive.name).stat()
+        companion_files = [self.environment / (archive.name + suffix) for suffix in ('', '.sha256', '.json')]
+        contents = {path.name: path.read_bytes() for path in companion_files}
+        delivery.publish_environment(archive, record, self.environment)
+        self.assertEqual((self.environment / archive.name).stat().st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual({path.name: path.read_bytes() for path in companion_files}, contents)
+        self.assertEqual(json.loads((self.environment / (archive.name + '.json')).read_text()), record)
+        self.assert_checksums(self.environment)
+        readme = (self.environment / 'README.md').read_text()
+        for filename in (archive.name, '.docker.tar.gz', '.docker.tar.gz.sha256', '.docker.tar.gz.json'):
+            self.assertIn(filename, readme)
+        self.assertNotIn('manifest.json', readme)
+        self.assertIn('组件版本', readme)
+        self.assertIn('可选', readme)
+        self.assertIn('缺失不会阻止安装', readme)
+        self.assertIn('docker load', readme)
+        self.assertIn('sha256sum', readme)
+        self.assertIn('runtime', readme)
+        self.assertIn('build', readme)
+        self.assertNotRegex(readme, r'@[A-Z_]+@')
+        checksum_example = re.search(r'^sha256sum (?:--check|-c) (\S+)$', readme, re.MULTILINE)
+        self.assertIsNotNone(checksum_example)
+        self.assertEqual(checksum_example[1], archive.name + '.sha256')
+        load_example = re.search(r'^docker load (?:--input|-i) (\S+)$', readme, re.MULTILINE)
+        self.assertIsNotNone(load_example)
+        self.assertEqual(load_example[1], archive.name)
+
+    def assert_product_checksums(self, directory, variants, *, readme=False):
         for variant in variants:
             filename = self.bundle_filename(variant)
             checksum = directory / (filename + '.sha256')
@@ -64,7 +104,8 @@ class ReleaseDeliveryTest(unittest.TestCase):
             result = subprocess.run(['sha256sum', '--check', '--strict', checksum.name],
                                     cwd=directory, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for filename in ('README.md', 'CHANGELOG.md', 'release.json', 'SHA256SUMS'):
+        self.assertEqual((directory / 'README.md').is_file(), readme)
+        for filename in ('CHANGELOG.md', 'release.json', 'SHA256SUMS'):
             self.assertFalse((directory / filename).exists(), filename)
 
     def snapshot(self, directory):
@@ -111,7 +152,7 @@ class ReleaseDeliveryTest(unittest.TestCase):
         self.assertEqual(self.probe_lock(self.destination), 0)
         self.assertTrue(delivery.lock_path(self.destination).is_file())
 
-    def test_environment_lock_is_exclusive_during_manifest_writes(self):
+    def test_environment_lock_is_exclusive_during_metadata_writes(self):
         archive, record = self.archive()
         write_json = delivery.common.write_json
         def checked_write(path, document):
@@ -295,19 +336,61 @@ class ReleaseDeliveryTest(unittest.TestCase):
         self.assertEqual((self.environment / archive.name).stat().st_mtime_ns, previous.st_mtime_ns)
         other, other_record = self.archive('cu126')
         delivery.publish_environment(other, other_record, self.environment)
-        document = json.loads((self.environment / 'manifest.json').read_text())
-        self.assertEqual(set(document['variants']), {'cu118', 'cu126'})
+        self.assertEqual({path.name for path in self.environment.glob('*.docker.tar.gz')},
+                         {archive.name, other.name})
         self.assertEqual((self.environment / archive.name).read_bytes(), b'cu118')
         self.assert_checksums(self.environment)
 
     def test_conflicting_environment_identity_is_rejected(self):
         archive, record = self.archive()
         delivery.publish_environment(archive, record, self.environment)
-        before = (self.environment / 'manifest.json').read_bytes()
+        before = self.snapshot(self.environment)
         for key in ('environment_name', 'environment_version'):
             with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, '冲突|其他环境'):
                 delivery.publish_environment(archive, {**record, key: 'different'}, self.environment)
-        self.assertEqual((self.environment / 'manifest.json').read_bytes(), before)
+        self.assertEqual(self.snapshot(self.environment), before)
+
+    def test_environment_append_accepts_missing_optional_companion_files(self):
+        for missing in (('.json',), ('.sha256',), ('.json', '.sha256')):
+            with self.subTest(missing=missing):
+                directory = self.root / ('optional-' + '-'.join(missing))
+                archive, record = self.archive('cu118')
+                delivery.publish_environment(archive, record, directory)
+                for suffix in missing:
+                    (directory / (archive.name + suffix)).unlink()
+                before = (directory / archive.name).stat()
+                other, other_record = self.archive('cu126')
+                delivery.publish_environment(other, other_record, directory)
+                self.assertEqual((directory / archive.name).stat().st_mtime_ns, before.st_mtime_ns)
+                self.assertEqual((directory / archive.name).read_bytes(), b'cu118')
+                self.assertFalse((directory / 'manifest.json').exists())
+                for suffix in missing:
+                    self.assertFalse((directory / (archive.name + suffix)).exists())
+
+    def test_checksum_alone_rejects_corruption_when_appending_environment(self):
+        archive, record = self.archive('cu118')
+        delivery.publish_environment(archive, record, self.environment)
+        (self.environment / (archive.name + '.json')).unlink()
+        target = self.environment / archive.name
+        target.unlink()
+        target.write_bytes(b'corrupt old variant')
+        other, other_record = self.archive('cu126')
+        before = self.snapshot(self.environment)
+        with self.assertRaisesRegex(RuntimeError, '归档冲突'):
+            delivery.publish_environment(other, other_record, self.environment)
+        self.assertEqual(self.snapshot(self.environment), before)
+
+    def test_same_archive_conflict_is_rejected_without_companion_files(self):
+        archive, record = self.archive()
+        delivery.publish_environment(archive, record, self.environment)
+        for suffix in ('.json', '.sha256'):
+            (self.environment / (archive.name + suffix)).unlink()
+        target = self.environment / archive.name
+        target.unlink()
+        target.write_bytes(b'different archive')
+        with self.assertRaisesRegex(RuntimeError, '归档冲突'):
+            delivery.publish_environment(archive, record, self.environment)
+        self.assertEqual(target.read_bytes(), b'different archive')
 
     def test_corrupt_existing_archive_is_not_overwritten(self):
         archive, record = self.archive()
@@ -398,7 +481,7 @@ class ReleaseDeliveryTest(unittest.TestCase):
         self.assertEqual(self.snapshot(environment), environment_before)
         self.assertEqual({path.name for path in output.glob('*.tar.gz')},
                          {self.bundle_filename(variant) for variant in ['cpu', *defaults]})
-        self.assert_product_checksums(output, ['cpu', *defaults])
+        self.assert_product_checksums(output, ['cpu', *defaults], readme=True)
         self.assert_checksums(environment)
 
     def test_cli_default_cuda_then_cpu_appends_without_replace(self):
@@ -409,8 +492,8 @@ class ReleaseDeliveryTest(unittest.TestCase):
             before = self.snapshot(output)
             self.run_build_cli('cpu')
         self.assertTrue(all((output / name).read_bytes() == contents
-                            for name, contents in before.items()))
-        self.assert_product_checksums(output, [*defaults, 'cpu'])
+                            for name, contents in before.items() if name != 'README.md'))
+        self.assert_product_checksums(output, [*defaults, 'cpu'], readme=True)
         self.assertFalse((output.parent / self.environment.name).exists())
         self.assertFalse((output.parent / self.cpu_environment.name).exists())
 
@@ -421,19 +504,17 @@ class ReleaseDeliveryTest(unittest.TestCase):
         cuda_environment = output.parent / self.environment.name
         cpu_environment = output.parent / self.cpu_environment.name
         self.assertEqual(set(output.parent.iterdir()), {output, cuda_environment, cpu_environment})
-        cuda_manifest = json.loads((cuda_environment / 'manifest.json').read_text())
-        cpu_manifest = json.loads((cpu_environment / 'manifest.json').read_text())
-        self.assertEqual((cuda_manifest['environment_name'], cuda_manifest['environment_version']),
-                         ('rx-quant-env', '202610'))
-        self.assertEqual((cpu_manifest['environment_name'], cpu_manifest['environment_version']),
-                         ('rx-quant-env', '202610'))
-        self.assertEqual(set(cuda_manifest['variants']), {'cu126', 'cpu'})
-        self.assertEqual(cpu_manifest, cuda_manifest)
+        records = [json.loads(path.read_text())
+                   for path in cuda_environment.glob('*.docker.tar.gz.json')]
+        self.assertEqual({record['variant'] for record in records}, {'cu126', 'cpu'})
+        self.assertTrue(all((record['environment_name'], record['environment_version'])
+                            == ('rx-quant-env', '202610') for record in records))
+        self.assertEqual(self.snapshot(cpu_environment), self.snapshot(cuda_environment))
         runtime_calls = mocks['image_archive'].call_args_list
         self.assertEqual([call.args[2].name for call in runtime_calls], ['202610', '202610'])
         self.assertIsNone(runtime_calls[0].kwargs.get('contract'))
         self.assertIsNone(runtime_calls[1].kwargs.get('contract'))
-        self.assert_product_checksums(output, ['cu126', 'cpu'])
+        self.assert_product_checksums(output, ['cu126', 'cpu'], readme=True)
         self.assert_checksums(cuda_environment)
         self.assert_checksums(cpu_environment)
 
@@ -464,7 +545,26 @@ class ReleaseDeliveryTest(unittest.TestCase):
         self.assertEqual((output / self.bundle_filename('cu126')).read_bytes(), b'application-cu126')
         self.assertEqual((environment / 'keep').read_bytes(), b'shared environment')
         self.assertEqual([path.name for path in environment.iterdir()], ['keep'])
-        self.assert_product_checksums(output, ['cu126'])
+        self.assert_product_checksums(output, ['cu126'], readme=True)
+
+    def test_cli_product_readme_tracks_accumulated_variants_and_installation_steps(self):
+        output = self.root / '.release/export' / (self.product + '-v1.1.0')
+        with self.mocked_build():
+            self.run_build_cli('cpu')
+            before = (output / 'README.md').read_text()
+            self.assertIn(self.bundle_filename('cpu'), before)
+            self.assertNotIn(self.bundle_filename('cu126'), before)
+            self.run_build_cli('cu126')
+        readme = (output / 'README.md').read_text()
+        self.assertIn(self.bundle_filename('cpu'), readme)
+        self.assertIn(self.bundle_filename('cu126'), readme)
+        self.assertNotIn(self.bundle_filename('cu118'), readme)
+        self.assertNotIn(self.bundle_filename('cu130'), readme)
+        self.assertIn('./install.sh', readme)
+        self.assertIn('--runtime-image', readme)
+        self.assertIn('rx-quant-env-202610', readme)
+        self.assertNotRegex(readme, r'@[A-Z_]+@')
+        self.assert_product_checksums(output, ['cpu', 'cu126'], readme=True)
 
     def test_cli_later_build_failure_preserves_selected_and_unselected_archives(self):
         output = self.root / '.release/export' / (self.product + '-v1.1.0')

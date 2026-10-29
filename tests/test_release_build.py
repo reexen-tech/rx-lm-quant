@@ -1,6 +1,6 @@
 """Check build-time installation isolation and artifact publication boundaries."""
 from argparse import Namespace
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr
 import hashlib
 import importlib.util
 import io
@@ -187,7 +187,7 @@ class ReleaseBuildPreflightTest(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / 'VERSION').write_text('1.1.0\n')
         self.output = self.root / '.release/export/rx-lm-quant-v1.1.0'
-        matrix = {'environment_version': '202610', 'variants': {'cpu': {}, 'cu118': {}, 'cu126': {}, 'cu130': {}}}
+        matrix = artifacts.dependencies.load_matrix()
         for obj, target, options in (
             (artifacts, 'ROOT', {'new': self.root}),
             (artifacts.dependencies, 'load_matrix', {'return_value': matrix}),
@@ -237,6 +237,17 @@ class ReleaseBuildPreflightTest(unittest.TestCase):
     def test_default_targets_are_all_checked_before_starting(self):
         path = self.existing('cu130', archive=True)
         self.assert_conflict_before_docker(path)
+
+    def test_unknown_targets_are_all_rejected_before_docker_or_output_creation(self):
+        for selection in (['unknown'], ['cu126', '--with-env', 'unknown']):
+            with self.subTest(selection=selection), \
+                    patch('sys.argv', ['artifacts.py', 'build', *selection]), \
+                    redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    artifacts.main()
+                self.assertEqual(error.exception.code, 2)
+                self.ensure_image.assert_not_called()
+                self.assertFalse(self.output.exists())
 
     def test_all_conflicting_archives_are_reported_before_docker(self):
         paths = [self.existing(variant, archive=True) for variant in ('cu118', 'cu130')]
@@ -382,7 +393,10 @@ class ReleaseBuildPreflightTest(unittest.TestCase):
         ] if '--with-env' in options else [])
         names = [f'rx-lm-quant-v1.1.0-{variant}-linux-amd64.tar.gz' for variant in expected]
         self.assertEqual(sorted(path.name for path in self.output.iterdir()),
-                         sorted(name for archive in names for name in (archive, archive + '.sha256')))
+                         sorted(['README.md', *[name for archive in names for name in (archive, archive + '.sha256')]]))
+        readme = (self.output / 'README.md').read_text()
+        for name in names:
+            self.assertIn(name, readme)
         for name in names:
             archive = self.output / name
             expected_checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
