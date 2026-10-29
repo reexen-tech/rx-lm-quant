@@ -25,7 +25,7 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 先区分新一轮与恢复已有轮次。新一轮必须切换内部 `main`、执行 `git pull --ff-only origin main`，再读取更新后的基线；拉取失败即停止，不跳过拉取或自动解决分叉。确定有上游增量后，才从更新后的 HEAD 创建并切换到 `auto-upstream-sync`、冻结 L。已有同名分支时分类处理：确认上轮已完成、旧 HEAD 已被更新后的 main 包含且无 worktree 占用，自动归档旧本地分支后新建；未完成且匹配的轮次走恢复；未合入、状态不明或证据矛盾时保留现场并报告，不重置、强删或强行覆盖。归档条件、命令及记录见 [references/workflow.md](references/workflow.md)。
 
-新一轮执行前必读 [references/upstream.md](references/upstream.md)：未指定目标时，先查询官方远端默认分支并冻结查询时的最新提交，不能把未经核实的本地 HEAD 当成最新。随后只读检查已核实来源的本地仓库：B/U commit、tree、所需 blob 齐全且祖先校验通过，就直接用作 `sync_upstream`，跳过 clone/fetch。浅仓库、工作区 HEAD 较旧或本轮没有 fetch 记录，都不等于缺少所需对象；不得仅凭这些状态决定下载。已有官方工作区保持只读，确有对象或历史缺口时才在源码外非 bare 管理缓存获取；没有本地仓库时自动从 `https://github.com/ggml-org/llama.cpp.git`（或用户指定来源）完整 clone。来源、权限、网络或磁盘错误必须报告并停止，不回退到旧快照。用户指定 SHA、离线模式或恢复已有轮次时遵循其目标，不重新选择最新版本；不要假定官方分支叫 main。
+新一轮执行前必读 [references/upstream.md](references/upstream.md)：未指定目标时，使用 [scripts/query_official.py](scripts/query_official.py) 查询官方远端默认分支并冻结查询时的最新提交，不能把未经核实的本地 HEAD 当成最新。查询默认最多尝试 3 次、每次限时 45 秒，明确的瞬时网络错误按 2/5 秒退避重试；认证、证书、来源、ref 解析或未知错误立即停止，重试耗尽后停止，逐次日志和结果保留在源码外的新目录。只在查询退出 0 且结果为 passed 后使用目标 SHA，不把该规则套用于 pull/clone/fetch。随后只读检查已核实来源的本地仓库：B/U commit、tree、所需 blob 齐全且祖先校验通过，就直接用作 `sync_upstream`，跳过 clone/fetch。浅仓库、工作区 HEAD 较旧或本轮没有 fetch 记录，都不等于缺少所需对象；不得仅凭这些状态决定下载。已有官方工作区保持只读，确有对象或历史缺口时才在源码外非 bare 管理缓存获取；没有本地仓库时自动从 `https://github.com/ggml-org/llama.cpp.git`（或用户指定来源）完整 clone。来源、权限、磁盘或 clone/fetch 错误必须报告并停止，不回退到旧快照。用户指定 SHA、离线模式或恢复已有轮次时遵循其目标，不调用查询脚本、不重新选择最新版本；不要假定官方分支叫 main。
 
 冻结 B（已接纳官方 SHA）、U（目标官方 SHA）、L（内部提交）和源码子目录；记录来源 URL、目标 ref、查询时间和获取证据。基线来源不一致时先查历史，仍无法确定就报告具体分歧，不能猜基线。校验 B/U 对象完整且 U 是 B 的后代；U=B 时报告“无上游更新”并结束，不归档或创建同步分支、不跑模型评测，也不声称完成了新的同步验证。尚未交付时恢复原轮次须核实分支、L 与运行记录，沿用冻结 B/U/L，不重新 pull/rebase；官方缓存丢失只补齐原冻结对象。
 
@@ -59,7 +59,7 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 验证命令使用 `{output}` 放构建和日志。`depends_on` 按检查成功状态阻断下游，`requires` 仅检查存在性；用 inputs SHA256 固定资源，用 artifacts 绑定生成的指标报告。检查逐项状态及整体状态，blocked/skipped/incomplete/timeout/error 不能当 passed；passed 仅覆盖该配置，不能代表未配置的功能门禁。
 
-失败后先定位是代码、环境、输入还是口径问题。涉及上游数值修正时先分析其数学和行为意图，并用独立正确性证据判断；不要仅为降低 KL 恢复已知有错的旧实现。需要改源码或决定时用 revise 建新包，保留原失败证据，经 resolve/adapt 更新后重新 assemble/validate。只改检查配置或重试瞬时环境失败可对同一未变候选使用新的 validation output-name。重试须有新诊断或明确环境变化；重复失败且无新依据时停止盲重试该项，继续可独立完成的工作。
+失败后先定位是代码、环境、输入还是口径问题。涉及上游数值修正时先分析其数学和行为意图，并用独立正确性证据判断；不要仅为降低 KL 恢复已知有错的旧实现。需要改源码或决定时用 revise 建新包，保留原失败证据，经 resolve/adapt 更新后重新 assemble/validate。只改检查配置或重试瞬时环境失败可对同一未变候选使用新的 validation output-name。验证重试须有新诊断或明确环境变化；重复失败且无新依据时停止盲重试该项，继续可独立完成的工作。此规则针对编译、模型运行与验证，不影响官方只读查询脚本按已分类瞬时错误执行的有限重试。
 
 ## 交付与接纳边界
 

@@ -20,13 +20,26 @@
 | 明确离线，未指定目标 | 使用已核实本地官方 HEAD，明确标注“离线本地版本，未核实远端最新” |
 | 恢复已有轮次 | 原 plan 中冻结的 U，不重新解析移动的 ref |
 
-默认模式查询远端符号 HEAD，取得实际默认分支与查询时的 SHA，不假定分支叫 main/master，也不根据提交日期判断是否最新：
+新一轮在线查询统一使用 skill 自带的 `scripts/query_official.py`，仅运行只读 `git ls-remote`，不 clone/fetch/pull，不修改全局 Git 配置或切换来源。联网前用 `--get-url` 检查 Git 实际使用的 URL，记录 `effective_source_url`；配置隐式改写来源时停止，由调用者通过 `--url` 明确指定实际来源。默认查询远端符号 HEAD，取得实际默认分支与查询时的 SHA，不假定分支叫 main/master，也不根据提交日期判断是否最新。`sync_work` 是源码外的准备目录，`official-query/` 必须尚不存在，不能占用 plan 要求的新 run-dir：
 
 ```bash
-git ls-remote --symref "$sync_official_url" HEAD
+if python3 "$sync_skill_dir/scripts/query_official.py" \
+  --url "$sync_official_url" --output-dir "$sync_work/official-query"; then
+  sync_target=$(python3 -c \
+    'import json, sys; r = json.load(open(sys.argv[1], encoding="utf-8")); print(r["target_commit"] if r["status"] == "passed" else sys.exit(2))' \
+    "$sync_work/official-query/result.json") || exit 1
+else
+  exit 1
+fi
 ```
 
-解析 Git 的制表符字段，核对符号 ref 与对应 SHA。指定分支/tag 时查询其精确完整 ref；annotated tag 使用解引用后的 commit。远端 HEAD 无法解析、同名 branch/tag 存在歧义或返回为空时报告，不猜目标，也不以本地对象齐全为由跳过在线最新查询。将已查询的完整 commit SHA 赋给 `sync_target`，接着做本地预检；仅缺对象时才获取**该 SHA**，不因远端分支随后前进而改变目标。冻结表示查询时的远端版本，不承诺整个评测结束时远端仍未前进。
+指定分支/tag 时在查询命令增加精确完整 `--ref refs/heads/<分支>` 或 `--ref refs/tags/<标签>`；默认等同于 `--ref HEAD`，不传歧义的简写名称。脚本解析 Git 的制表符字段并核对符号 ref 与对应 SHA，annotated tag 使用 `^{}` 解引用后的对象，之后仍须本地预检其确为 commit。远端 HEAD 无法解析、ref 不合法、输出冲突或为空时报告并停止，不猜目标，也不以本地对象齐全为由跳过在线最新查询。显式完整 SHA、离线模式和恢复已有轮次不调用查询脚本。
+
+查询默认最多尝试 3 次，每次超时 45 秒，前两次失败后分别等待 2 秒、5 秒。仅 TLS 意外中断、连接重置、超时、明确的临时 DNS 错误及 HTTP 408/429/502/503/504 可重试；认证失败、证书校验失败、来源或 ref 解析错误和其他未知失败立即停止，不能只凭 Git 退出码 128 重试。瞬时错误重试成功后自动继续，耗尽后保存失败并停止；不回退旧快照、不关闭证书校验、不改变来源。这一有限重试只适用于只读查询，不自动重试后续 pull/clone/fetch，也不替代模型验证的诊断与修订规则。
+
+脚本只在查询成功时退出 0；必须先检查退出码及 `result.json` 的 `status=passed`，再读取 `target_commit`。输出为 schema_version=1 的 `result.json`、人可读 `report.md` 和每次尝试的 stdout/stderr 日志，记录来源 `source_url`、请求 `requested_ref`、完整 `target_ref`、冻结 `target_commit`、成功尝试 `successful_attempt`、逐次时间/耗时/退出码/分类及退避。输出目录必须新建；失败后重新调用使用新的目录，保留原失败证据，URL 不含凭据。
+
+将成功查询的完整 commit SHA 赋给 `sync_target`，接着做本地预检；仅缺对象时才获取**该 SHA**，不因远端分支随后前进而改变目标。冻结表示成功查询时的远端版本，不承诺整个评测结束时远端仍未前进。
 
 ## 本地对象预检
 
@@ -75,11 +88,11 @@ git -C "$sync_cache" fetch --no-tags origin "$sync_target"
 git -C "$sync_cache" rev-parse --verify --end-of-options "$sync_target^{commit}"
 ```
 
-若服务端不允许按 SHA 获取，可 fetch 已查询的精确 ref，再核对取得的提交是否等于查询 SHA；不一致时保留记录，重新查询并获取一次，仍失败则停止，不静默选择另一提交。获取后使用通过预检的实际仓库作为 `sync_upstream`。
+若服务端不允许按 SHA 获取，可 fetch 已查询的精确 ref，再核对缓存中能否解析原冻结 U；ref 已前进时也必须保留原 U，不重新查询或改选新提交。仍无法取得原 U 时保留记录并停止；取得后重验原 B/U 的对象完整性与祖先关系，通过预检的实际仓库才可作为 `sync_upstream`。
 
 网络、认证、磁盘不足或 clone/fetch 失败时保存日志并停止，不回退到未经核实的旧 HEAD。权限不足与路径冲突单独报告；明确离线使用官方源码时不尝试上游查询、clone/fetch。这不自动豁免新一轮对内部 main 的 `pull --ff-only`；若整个环境离线导致该拉取无法完成，则只能查看报告或恢复已有冻结轮次，不能从旧 main 启动新一轮。
 
-在源码外的准备记录中保存来源 URL、模式、目标完整 ref、查询时间（含时区）、B/U SHA、实际对象仓库路径、本地对象检查与祖先校验结果。对象齐全时明确记录“复用本地，clone/fetch 跳过”；需要获取时记录缺失项、clone/fetch 及重验结果。URL 不记录凭据。运行目录创建后仅引用这些准备证据，不手改工具生成的冻结输入。
+在源码外的准备记录中保存来源 URL、模式、目标完整 ref、查询时间（含时区）、查询 result/report 及逐次日志路径、B/U SHA、实际对象仓库路径、本地对象检查与祖先校验结果。对象齐全时明确记录“复用本地，clone/fetch 跳过”；需要获取时记录缺失项、clone/fetch 及重验结果。URL 不记录凭据。运行目录创建后仅引用这些准备证据，不手改工具生成的冻结输入。
 
 ## 恢复冻结对象
 

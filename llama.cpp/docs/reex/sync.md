@@ -12,6 +12,8 @@
 
 确认是新一轮后，先执行 `git switch main`、`git pull --ff-only origin main` 并重新读取更新后的 manifest，再查询官方远端目标分支并冻结最新提交，不能把未经查询核实的本地 HEAD 当成最新版本。随后先只读检查已有官方仓库和缓存的 B/U commit、快照 tree/blob 与祖先关系；齐全且校验通过就直接复用，浅仓库或工作区 HEAD 较旧不构成 clone/fetch 的理由。已有官方工作区保持只读，仅缺对象或所需历史时才通过源码之外的独立非 bare 管理缓存获取；没有本地仓库时，从 `https://github.com/ggml-org/llama.cpp.git` 或用户指定的 URL 自动 clone。记录来源、分支、查询时间、完整目标 SHA、本地预检和必要的获取结果；获取失败停止。显式 SHA、用户明确要求的离线模式及恢复已有轮次时，按 [官方源码与目标准备](../../skills/reex/reex-upstream-sync/references/upstream.md) 处理，恢复时保持冻结的 B/U/L。B 等于 U 时，在创建同步分支和运行基线评测之前报告“无上游更新”并结束。
 
+在线目标查询统一使用 skill 的 `scripts/query_official.py --url "$sync_official_url" --output-dir "$sync_work/official-query"`，默认解析符号 HEAD，也可用精确 `--ref refs/heads/...` 或 `--ref refs/tags/...`（annotated tag 解引用）。明确的瞬时 TLS 中断、连接重置、超时、临时 DNS 及 HTTP 408/429/502/503/504 默认最多尝试 3 次，每次 45 秒，间隔 2/5 秒；认证、证书、来源、解析或未知错误立即停止，重试耗尽后也停止。必须确认退出 0 且 `result.json` 的 status 为 passed，再读取 target_commit；首次成功后固定 U，不因 ref 随后前进而换目标。源码外的新输出目录保存 schema_version=1 的 `result.json`、`report.md` 和每次 stdout/stderr 日志，不覆盖失败证据。完整命令见上述准备文档；显式 SHA、离线和恢复不调用查询，不将查询重试套用到 pull/clone/fetch 或模型验证，也不修改全局 Git 配置或切换来源。
+
 确认有上游增量后，处理已有 `auto-upstream-sync` 分支：只有旧轮次已完成、旧 HEAD 已被更新后的 `main` 包含，且没有 worktree 占用或未完成轮次，才归档为 `archive/auto-upstream-sync/<UTC>-<SHA>`，再从更新后的 `main` 创建固定名分支。旧分支有未合入提交、记录不匹配或其他歧义时停止。未完成且与运行记录匹配的分支在上述新一轮拉取之前走恢复流程，不重新 pull 或改变冻结版本。新分支准备成功后冻结内部 L；具体检查、归档与恢复规则见 [skill 工作流](../../skills/reex/reex-upstream-sync/references/workflow.md)。
 
 完整同步通过所需门禁后，将已验证候选交付到 `auto-upstream-sync` 并核对内容一致，提示人工审核确认、提交后手动合并到 `main`；不自动合入主分支或 push。未完成门禁只交付候选和缺失项。验证与接纳完成后，正式基线、合并日志、精度表、索引和 OUR_CHANGES 在同一次同步提交中配套更新，文档使用完成状态，不留合入 `main` 后的收尾待办。此分支流程由 skill 编排，新一轮分支准备由 skill 编排；deliver 另强制检查干净目录、分支和 L，CLI 不切分支或拉取远端。

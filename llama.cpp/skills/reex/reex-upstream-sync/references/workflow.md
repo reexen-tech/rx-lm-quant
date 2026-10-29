@@ -2,7 +2,7 @@
 
 ## 驱动与输入
 
-以下命令可从任意目录运行。先把变量赋为已经核实的实际绝对路径或值：`sync_skill_dir`（本次读取的 SKILL.md 所在目录）、`sync_repo`（内部根）、`sync_upstream`（官方对象可读的非 bare 仓库）、`sync_target`（目标完整 SHA）、`sync_internal`（内部完整 SHA）、`sync_run`（两个源码仓库之外的本地运行目录）。不把这些示意变量的名称当成路径。
+以下命令可从任意目录运行。先把变量赋为已经核实的实际绝对路径或值：`sync_skill_dir`（本次读取的 SKILL.md 所在目录）、`sync_repo`（内部根）、`sync_official_url`（已确定的来源）、`sync_work`（源码外的准备目录）、`sync_upstream`（官方对象可读的非 bare 仓库）、`sync_target`（目标完整 SHA）、`sync_internal`（内部完整 SHA）、`sync_run`（两个源码仓库之外的本地运行目录）。不把这些示意变量的名称当成路径。
 
 ```bash
 sync_driver="$sync_skill_dir/scripts/sync_official.py"
@@ -33,7 +33,7 @@ git -C "$sync_repo" switch main
 git -C "$sync_repo" pull --ff-only origin main
 ```
 
-4. 重新读取拉取后的仓库规则和 manifest，按 [upstream.md](upstream.md) 查询并冻结目标 U，再只读预检本地 B/U commit、快照对象和祖先关系。对象齐全且祖先校验通过时直接复用，不因浅仓库或旧工作区 HEAD 而 clone/fetch。确有对象或所需历史缺口时才在管理缓存补齐并重验，没有本地仓库时自动 clone；来源不明、获取失败或重验仍不满足要求时停止。明确版本、离线及恢复模式遵循各自规则。U=B 时记录“无上游更新”并结束，不归档旧分支、不创建同步分支、不编译或评测。
+4. 重新读取拉取后的仓库规则和 manifest，按 [upstream.md](upstream.md) 使用 `query_official.py --url "$sync_official_url" --output-dir "$sync_work/official-query"` 查询并冻结目标 U。只有查询退出 0 且结果 passed 后才能使用 `target_commit`；默认 3 次、45 秒/次及 2/5 秒退避只用于明确的瞬时查询失败，认证/证书/解析/未知错误立即停止，耗尽也停止。准备记录引用查询 result/report 与逐次日志，重跑换新目录；显式 SHA、离线和恢复不调用查询。再只读预检本地 B/U commit、快照对象和祖先关系。对象齐全且祖先校验通过时直接复用，不因浅仓库或旧工作区 HEAD 而 clone/fetch。确有对象或所需历史缺口时才在管理缓存补齐并重验，没有本地仓库时自动 clone；来源不明、获取失败或重验仍不满足要求时停止，不套用查询重试。明确版本、离线及恢复模式遵循各自规则。U=B 时记录“无上游更新”并结束，不归档旧分支、不创建同步分支、不编译或评测。
 5. 有上游增量且本地同名分支存在时，按下表分类。归档前必须同时确认：旧轮次已有完成证据、旧 HEAD 被刚更新的 main 包含、无未完成关联轮次，且没有任何 worktree 占用它。完成证据可来自有效 finalization/交付回执，或旧分支提交内相互一致的正式 manifest 与完成日志；不能只看历史“待提交”字样。祖先关系用 `git merge-base --is-ancestor auto-upstream-sync main` 核实，非零时区分“不包含”和命令错误；squash/rebase 导致无法证明包含时不自行推断。
 
 | 旧分支状态 | 动作 |
