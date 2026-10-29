@@ -22,15 +22,15 @@ class ReleaseDeliveryTest(unittest.TestCase):
         self.root = Path(temporary.name)
         self.product = ROOT.name
         self.destination = self.root / (self.product + '-v1.1.0')
-        self.environment = self.root / 'rx-quant-env-v1'
-        self.cpu_environment = self.root / 'rx-lm-quant-env-deps-v2'
+        self.environment = self.root / 'rx-quant-env-202610'
+        self.cpu_environment = self.root / 'rx-quant-env-202610'
 
     def runtime(self, variant='cu126'):
-        name, version = ('rx-lm-quant-env', 'deps-v2') if variant == 'cpu' else ('rx-quant-env', 'v1')
+        name, version = 'rx-quant-env', '202610'
         return {'schema_version': 1, 'environment_name': name,
                 'environment_version': version, 'config_sha256': 'configuration',
-                'variant': variant, 'image_id': 'sha256:pinned-' + variant,
-                'filename': f'{name}-runtime-{version}-{variant}-linux-amd64.tar.gz'}
+                'variant': variant, 'role': 'runtime', 'image_id': 'sha256:pinned-' + variant,
+                'filename': f'{name}-runtime-{version}-{variant}-linux-amd64.docker.tar.gz'}
 
     def bundle_filename(self, variant='cu126'):
         return f'{self.product}-v1.1.0-{variant}-linux-amd64.tar.gz'
@@ -348,7 +348,7 @@ class ReleaseDeliveryTest(unittest.TestCase):
     def mocked_build(self):
         (self.root / 'VERSION').write_text('1.1.0\n')
         def runtime_archive(role, variant, *args, **kwargs):
-            self.assertIs(kwargs.get('contract'), artifacts.cpu if variant == 'cpu' else None)
+            self.assertNotIn('contract', kwargs)
             return self.archive(variant)
         def build(*command, **kwargs):
             output_path = next(arg.split('dest=', 1)[1] for arg in command
@@ -363,8 +363,7 @@ class ReleaseDeliveryTest(unittest.TestCase):
             for obj, name, options in [
                 (artifacts, 'ROOT', {'new': self.root}),
                 (artifacts.dependencies, 'check_generated_artifacts', {}),
-                (artifacts.common, 'config', {'return_value': {'environment_version': 'v1'}}),
-                (artifacts.cpu, 'config', {'return_value': {'environment_version': 'deps-v2'}}),
+                (artifacts.common, 'config', {'return_value': {'environment_version': '202610'}}),
                 (artifacts.environment_archives, 'ensure_image', {'return_value': {'Id': 'image'}}),
                 (artifacts.environment_archives, 'image_archive', {'side_effect': runtime_archive}),
                 (artifacts, 'release_changelog', {'return_value': 'notes'}),
@@ -384,7 +383,7 @@ class ReleaseDeliveryTest(unittest.TestCase):
     def test_cli_cpu_with_environment_then_default_cuda_preserves_both(self):
         output = self.root / '.release/export' / (self.product + '-v1.1.0')
         environment = output.parent / self.cpu_environment.name
-        defaults = list(artifacts.dependencies.load_matrix()['variants'])
+        defaults = [name for name in artifacts.dependencies.load_matrix()['variants'] if name != 'cpu']
         self.assertNotIn('cpu', defaults)
         with self.mocked_build() as mocks:
             self.run_build_cli('cpu', '--with-env')
@@ -404,7 +403,7 @@ class ReleaseDeliveryTest(unittest.TestCase):
 
     def test_cli_default_cuda_then_cpu_appends_without_replace(self):
         output = self.root / '.release/export' / (self.product + '-v1.1.0')
-        defaults = list(artifacts.dependencies.load_matrix()['variants'])
+        defaults = [name for name in artifacts.dependencies.load_matrix()['variants'] if name != 'cpu']
         with self.mocked_build():
             self.run_build_cli()
             before = self.snapshot(output)
@@ -415,7 +414,7 @@ class ReleaseDeliveryTest(unittest.TestCase):
         self.assertFalse((output.parent / self.environment.name).exists())
         self.assertFalse((output.parent / self.cpu_environment.name).exists())
 
-    def test_cli_mixed_cpu_cuda_release_keeps_independent_environment_contracts(self):
+    def test_cli_mixed_cpu_cuda_release_shares_one_environment_directory(self):
         output = self.root / '.release/export' / (self.product + '-v1.1.0')
         with self.mocked_build() as mocks:
             self.run_build_cli('cu126', 'cpu', '--with-env')
@@ -425,15 +424,15 @@ class ReleaseDeliveryTest(unittest.TestCase):
         cuda_manifest = json.loads((cuda_environment / 'manifest.json').read_text())
         cpu_manifest = json.loads((cpu_environment / 'manifest.json').read_text())
         self.assertEqual((cuda_manifest['environment_name'], cuda_manifest['environment_version']),
-                         ('rx-quant-env', 'v1'))
+                         ('rx-quant-env', '202610'))
         self.assertEqual((cpu_manifest['environment_name'], cpu_manifest['environment_version']),
-                         ('rx-lm-quant-env', 'deps-v2'))
-        self.assertEqual(set(cuda_manifest['variants']), {'cu126'})
-        self.assertEqual(set(cpu_manifest['variants']), {'cpu'})
+                         ('rx-quant-env', '202610'))
+        self.assertEqual(set(cuda_manifest['variants']), {'cu126', 'cpu'})
+        self.assertEqual(cpu_manifest, cuda_manifest)
         runtime_calls = mocks['image_archive'].call_args_list
-        self.assertEqual([call.args[2].name for call in runtime_calls], ['v1', 'deps-v2'])
+        self.assertEqual([call.args[2].name for call in runtime_calls], ['202610', '202610'])
         self.assertIsNone(runtime_calls[0].kwargs.get('contract'))
-        self.assertIs(runtime_calls[1].kwargs['contract'], artifacts.cpu)
+        self.assertIsNone(runtime_calls[1].kwargs.get('contract'))
         self.assert_product_checksums(output, ['cu126', 'cpu'])
         self.assert_checksums(cuda_environment)
         self.assert_checksums(cpu_environment)

@@ -7,7 +7,7 @@
 - 同步前内部 L：`a1229ff72bea638bed36a80921fe143a9dfed88e`；同步后：官方 U `e13469a323147aed0c93f5b4efde10fcc379e977` 加 REEX 迁移，方案包 `resolutions-v5`。
 - 模型：`Qwen3.5-0.8B-BF16.gguf`；数据：`wiki.test.raw`。模型与数据相同，前后各用对应新编译量化器生成 `Q8_0_64 --pure`。
 - 参数：`-c 4096 --chunks 8 -b 2048 -ub 512 -t 8 -ngl 99`，普通 prefill PPL。冒烟 prompt 为 `The capital of France is`，32 tokens、seed=42、temp=0、`-st --simple-io --no-jinja`。
-- 硬件：RTX 5090 32GB，CUDA arch 120，驱动 580.142；镜像 `rx-met-build-env:deps-v1-cu130`，CUDA 13.0.88、GCC 13、CMake 3.28.3、Ninja、Release。
+- 硬件：RTX 5090 32GB，CUDA arch 120，驱动 580.142；使用下述固定 ID 的构建镜像，CUDA 13.0.88、GCC 13、CMake 3.28.3、Ninja、Release。
 - 镜像固定 ID：`sha256:99207940fb369cae15f3b122d0eaeef3947f13213d6dfbe40a5be138615de808`。
 - 编译开启 Q64、REEX LUT、LUT_SFU、BF16_SCALE、BF16_PIPELINE、GDN_STEP_BF16、SAGE_A8W8；文本 Sage 运行时仍需 `LLAMA_REEX_SAGE_A8W8=1`，本次模型评测命令未设置该开关，不能声明 Sage 模型 E2E 已验证；TurboQuant、SageVision、LINEAR_ATTN_FIXED_SIM、`GGML_REEX_LUT_DIV_HIGH_PRECISION` 等保持本轮冻结的关闭状态。完整显式开关保存在 `$SYNC_RUN/session.json`。
 

@@ -31,7 +31,7 @@ CUDA `ADD`/`MUL` 的 `supports_op` 不接受 BF16；`binbcast` 没有 `F32 × BF
 
 ## 转换侧改点（各阶段共用）
 
-`rx-lm-quant/llama.cpp/conversion/base.py`（若用 `rx-met` 则对应 `convert_hf_to_gguf.py`）三处强制 F32：
+`llama.cpp/conversion/base.py` 三处强制 F32：
 
 1. `n_dims <= 1` 或 `*_norm.weight`
 2. 白名单：`FFN_GATE_INP` / `FFN_GATE_INP_SHEXP` / `SSM_CONV1D`

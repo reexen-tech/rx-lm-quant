@@ -4,7 +4,7 @@
 
 **模型**：Qwen3.5-35B-A3B  
 **实现基线**：llama.cpp `2ba9773d040e5605adae97e1d0139f712659fd26`\
-**环境**：rx-met 容器，NVIDIA H200 NVL\
+**环境**：Docker 容器，NVIDIA H200 NVL\
 **评测日期**：2026-08-06 至 2026-08-07  
 **评测阶段**：暂停审核点 2 后用户授权的 alpha 扩展，固定 `ctx=512, chunks=8`
 

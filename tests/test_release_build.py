@@ -20,7 +20,7 @@ SPEC.loader.exec_module(artifacts)
 class ReleaseBuildTest(unittest.TestCase):
     variant = 'cu118'
     environment_name = 'rx-quant-env'
-    environment_version = 'v1'
+    environment_version = '202610'
     cuda_version = '11.8'
 
     def setUp(self):
@@ -175,8 +175,8 @@ class ReleaseBuildTest(unittest.TestCase):
 
 class CpuReleaseBuildTest(ReleaseBuildTest):
     variant = 'cpu'
-    environment_name = 'rx-lm-quant-env'
-    environment_version = 'deps-v2'
+    environment_name = 'rx-quant-env'
+    environment_version = '202610'
     cuda_version = None
 
 
@@ -187,12 +187,11 @@ class ReleaseBuildPreflightTest(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / 'VERSION').write_text('1.1.0\n')
         self.output = self.root / '.release/export/rx-lm-quant-v1.1.0'
-        matrix = {'environment_version': 'v1', 'variants': {'cu118': {}, 'cu126': {}, 'cu130': {}}}
+        matrix = {'environment_version': '202610', 'variants': {'cpu': {}, 'cu118': {}, 'cu126': {}, 'cu130': {}}}
         for obj, target, options in (
             (artifacts, 'ROOT', {'new': self.root}),
             (artifacts.dependencies, 'load_matrix', {'return_value': matrix}),
             (artifacts.common, 'config', {'return_value': matrix}),
-            (artifacts.cpu, 'config', {'return_value': {'environment_version': 'deps-v2'}}),
             (artifacts.dependencies, 'check_generated_artifacts', {}),
             (artifacts, 'release_changelog', {'return_value': '# Changelog\n'}),
         ):
@@ -338,9 +337,7 @@ class ReleaseBuildPreflightTest(unittest.TestCase):
         return {}
 
     def runtime_archive_fixture(self, role, variant, *unused, **kwargs):
-        is_cpu = variant == 'cpu'
-        record = {'environment_name': 'rx-lm-quant-env' if is_cpu else 'rx-quant-env',
-                  'environment_version': 'deps-v2' if is_cpu else 'v1'}
+        record = {'environment_name': 'rx-quant-env', 'environment_version': '202610'}
         return self.root / f'runtime-{variant}.tar.gz', record
 
     def assert_selected_targets(self, options, expected):
@@ -368,19 +365,19 @@ class ReleaseBuildPreflightTest(unittest.TestCase):
         self.assertEqual([call.args[1] for call in mocks['image_archive'].call_args_list], expected)
         for call in self.ensure_image.call_args_list:
             variant = call.args[1]
-            self.assertEqual(call.kwargs, {'contract': artifacts.cpu} if variant == 'cpu' else {})
+            self.assertEqual(call.kwargs, {})
             if call.args[0] == 'runtime':
-                env_version = 'deps-v2' if variant == 'cpu' else 'v1'
+                env_version = '202610'
                 self.assertEqual(call.args[2], self.root / '.release/runtime-images' / env_version)
         for call in mocks['assemble'].call_args_list:
             variant = call.args[2]
-            env_version = 'deps-v2' if variant == 'cpu' else 'v1'
+            env_version = '202610'
             self.assertEqual(call.args[7], self.root / '.release/artifacts/1.1.0' / env_version / variant / 'wheels')
         self.assertTrue(all(call.kwargs['export'] == ('--with-env' in options)
                             for call in mocks['image_archive'].call_args_list))
         environments = [call.args[2].name for call in mocks['publish_environment'].call_args_list]
         self.assertEqual(environments, [
-            'rx-lm-quant-env-deps-v2' if variant == 'cpu' else 'rx-quant-env-v1'
+            'rx-quant-env-202610'
             for variant in expected
         ] if '--with-env' in options else [])
         names = [f'rx-lm-quant-v1.1.0-{variant}-linux-amd64.tar.gz' for variant in expected]

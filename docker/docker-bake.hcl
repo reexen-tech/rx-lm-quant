@@ -4,71 +4,56 @@ variable "VERSION" { default = "1.0.0" }
 variable "IMAGE_TAG" { default = "v1.0.0" }
 variable "IMAGE_REPOSITORY" { default = "rx-lm-quant" }
 variable "SOURCE_REVISION" { default = "unknown" }
-variable "ENV_VERSION" { default = "v1" }
-variable "CPU_ENV_VERSION" { default = "deps-v2" }
+variable "ENV_VERSION" { default = "202610" }
 variable "BUILD_ENV_REPOSITORY" { default = "rx-quant-env-build" }
 variable "RUNTIME_ENV_REPOSITORY" { default = "rx-quant-env-runtime" }
 
 group "default" { targets = ["cu118", "cu126", "cu130"] }
-group "all" { targets = ["cu118", "cu126", "cu130", "cpu"] }
-group "environments" {
-  targets = [
-  ]
+group "all" { targets = ["cpu", "cu118", "cu126", "cu130"] }
+
+target "variant-cpu" {
+  args = {
+    CUDA_VARIANT = "cpu"
+    RX_LM_QUANT_CUDA_VERSION = ""
+    RX_LM_QUANT_CUDA_ARCHITECTURES = ""
+    TORCH_VERSION = "2.9.1"
+    PYTHON_VERSION = "3.10"
+    MIN_DRIVER_VERSION = ""
+  }
 }
 
 target "variant-cu118" {
   args = {
-    CUDA_VARIANT                    = "cu118"
-    RX_LM_QUANT_CUDA_VERSION        = "11.8"
-    DEVEL_IMAGE                     = "nvcr.io/nvidia/cuda:11.8.0-cudnn8-devel-ubuntu22.04"
-    BASE_IMAGE                      = "nvcr.io/nvidia/cuda:11.8.0-cudnn8-runtime-ubuntu22.04"
+    CUDA_VARIANT = "cu118"
+    RX_LM_QUANT_CUDA_VERSION = "11.8"
     RX_LM_QUANT_CUDA_ARCHITECTURES = "80;86;89;90"
-    TORCH_VERSION                   = "2.7.1"
-    PYTHON_VERSION                  = "3.10"
-    MIN_DRIVER_VERSION              = "520.61.05"
+    TORCH_VERSION = "2.7.1"
+    PYTHON_VERSION = "3.10"
+    MIN_DRIVER_VERSION = "520.61.05"
   }
 }
 
 target "variant-cu126" {
   args = {
-    CUDA_VARIANT                    = "cu126"
-    RX_LM_QUANT_CUDA_VERSION        = "12.6"
-    DEVEL_IMAGE                     = "nvcr.io/nvidia/cuda:12.6.3-devel-ubuntu22.04"
-    BASE_IMAGE                      = "nvcr.io/nvidia/cuda:12.6.3-base-ubuntu22.04"
+    CUDA_VARIANT = "cu126"
+    RX_LM_QUANT_CUDA_VERSION = "12.6"
     RX_LM_QUANT_CUDA_ARCHITECTURES = "80;86;89;90"
-    TORCH_VERSION                   = "2.8.0"
-    PYTHON_VERSION                  = "3.10"
-    MIN_DRIVER_VERSION              = "560.35.05"
+    TORCH_VERSION = "2.8.0"
+    PYTHON_VERSION = "3.10"
+    MIN_DRIVER_VERSION = "560.35.05"
   }
 }
 
 target "variant-cu130" {
   args = {
-    CUDA_VARIANT                    = "cu130"
-    RX_LM_QUANT_CUDA_VERSION        = "13.0"
-    DEVEL_IMAGE                     = "nvcr.io/nvidia/cuda:13.0.3-devel-ubuntu24.04"
-    BASE_IMAGE                      = "nvcr.io/nvidia/cuda:13.0.3-base-ubuntu24.04"
+    CUDA_VARIANT = "cu130"
+    RX_LM_QUANT_CUDA_VERSION = "13.0"
     RX_LM_QUANT_CUDA_ARCHITECTURES = "80;86;89;90;120"
-    TORCH_VERSION                   = "2.10.0"
-    PYTHON_VERSION                  = "3.12"
-    MIN_DRIVER_VERSION              = "580.126.20"
+    TORCH_VERSION = "2.10.0"
+    PYTHON_VERSION = "3.12"
+    MIN_DRIVER_VERSION = "580.126.20"
   }
 }
-
-target "variant-cpu" {
-  args = {
-    CPU_BUILD_IMAGE = "public.ecr.aws/ubuntu/ubuntu:22.04"
-    CPU_BASE_IMAGE  = "public.ecr.aws/ubuntu/ubuntu:22.04"
-    TORCH_VERSION   = "2.9.1"
-    PYTHON_VERSION  = "3.10"
-  }
-}
-
-
-
-
-
-
 
 target "release" {
   context = "."
@@ -81,6 +66,16 @@ target "release" {
     RX_LM_QUANT_VERSION = VERSION
     RX_LM_QUANT_DATE_TAG = IMAGE_TAG
     SOURCE_REVISION = SOURCE_REVISION
+  }
+}
+
+target "cpu" {
+  inherits = ["release", "variant-cpu"]
+  dockerfile = "docker/Dockerfile.cpu"
+  output = ["type=local,dest=.release/artifacts/${VERSION}/${ENV_VERSION}/cpu"]
+  args = {
+    BUILD_ENV_IMAGE = "${BUILD_ENV_REPOSITORY}:${ENV_VERSION}-cpu"
+    RUNTIME_ENV_IMAGE = "${RUNTIME_ENV_REPOSITORY}:${ENV_VERSION}-cpu"
   }
 }
 
@@ -108,23 +103,5 @@ target "cu130" {
   args = {
     BUILD_ENV_IMAGE = "${BUILD_ENV_REPOSITORY}:${ENV_VERSION}-cu130"
     RUNTIME_ENV_IMAGE = "${RUNTIME_ENV_REPOSITORY}:${ENV_VERSION}-cu130"
-  }
-}
-
-target "cpu" {
-  context = "."
-  dockerfile = "docker/Dockerfile.cpu"
-  target = "artifacts"
-  platforms = ["linux/amd64"]
-  pull = false
-  inherits = ["variant-cpu"]
-  output = ["type=local,dest=.release/artifacts/${VERSION}/${CPU_ENV_VERSION}/cpu"]
-  args = {
-    BUILD_ENV_IMAGE = "rx-lm-quant-build-env:${CPU_ENV_VERSION}-cpu"
-    RUNTIME_ENV_IMAGE = "rx-lm-quant-runtime-env:${CPU_ENV_VERSION}-cpu"
-    ENV_VERSION = CPU_ENV_VERSION
-    RX_LM_QUANT_VERSION = VERSION
-    RX_LM_QUANT_DATE_TAG = IMAGE_TAG
-    SOURCE_REVISION = SOURCE_REVISION
   }
 }

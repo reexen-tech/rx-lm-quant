@@ -19,11 +19,12 @@ SpinQuant 流程固定使用 R1；R2/R4 需要配套的推理运行时实现。
 
 ## 快速开始
 
-GPU 发布采用独立应用包和公共 `rx-quant-env-runtime:v1-<CUDA>` 镜像。
+GPU 发布采用独立应用包和公共 `rx-quant-env-runtime:202610-<CUDA>` 镜像。
 在应用包目录执行 `./install.sh --offline`，再按包内 README 挂载安装目录、模型、数据及工作目录。
 完整安装和运行命令由 [发布包 README 模板](packaging/release-bundle/README.md.in) 维护。
 
-CPU 应用包使用独立的 `rx-lm-quant-env` deps-v2，与 GPU 公共环境分别交付。
+CPU 与 GPU 使用同一公共环境的 `202610` 版本，CPU 标签为 `rx-quant-env-runtime:202610-cpu`。
+环境版本固定为定义发布月份，重复或跨月构建不自动改变；Docker 镜像归档使用 `.docker.tar.gz`。
 各应用归档附带独立 `.tar.gz.sha256`；安装说明、版本日志和 manifest 保存在包内。
 CPU/CUDA 包可分批追加到同一产品目录，构建时 `--replace` 仅替换本次选中的同名归档及校验文件，
 保留其他变体和已解压目录。完整命令见[构建与发布](docs/Release_packaging.md)。
@@ -63,11 +64,12 @@ rx-lm-quant --dry-run /workspace/config.json
 
 | 变体 | CUDA | Python | 用途 |
 | --- | --- | --- | --- |
+| `cpu` | 无 | 3.10 | CPU 量化与转换 |
 | `cu118` | 11.8 | 3.10 | CUDA 11 环境 |
 | `cu126` | 12.6 | 3.10 | CUDA 12 环境 |
 | `cu130` | 13.0 | 3.12 | CUDA 13 和 Blackwell 环境 |
 
-公共镜像标签格式为 `rx-quant-env-runtime:v1-<variant>`；产品版本独立，由应用包 manifest 声明所需环境版本标签。完整 CUDA 架构、依赖和最低
+公共镜像标签格式为 `rx-quant-env-runtime:202610-<variant>`；产品版本独立，由应用包 manifest 声明所需环境版本标签。完整 CUDA 架构、依赖和最低
 驱动版本由 [`docker/variants.json`](docker/variants.json) 维护。
 
 ## 文档

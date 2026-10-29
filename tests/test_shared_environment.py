@@ -1,4 +1,4 @@
-"""Public GPU environment identity remains independent of product and CPU releases."""
+"""Public CPU and GPU environment identity remains independent of product releases."""
 import importlib.util
 import json
 from pathlib import Path
@@ -13,18 +13,17 @@ spec.loader.exec_module(common)
 
 
 class SharedEnvironmentTest(unittest.TestCase):
-    def test_product_and_cpu_versions_do_not_change_public_gpu_identity(self):
+    def test_product_fields_do_not_change_public_environment_identity(self):
         original = json.loads((ROOT / 'docker/variants.json').read_text())
         modified = json.loads(json.dumps(original))
-        modified.update(product_version='9.9.9', cpu_environment_version='future-cpu')
-        modified['cpu_common_packages'] = {'example-cpu-only': '1.0.0'}
+        modified.update(product_version='9.9.9', product_build='later')
         # The selected public fields, not repository-specific matrix fields, are hashed.
         with patch.object(Path, 'read_text', return_value=json.dumps(original)):
             before = common.config()
         with patch.object(Path, 'read_text', return_value=json.dumps(modified)):
             after = common.config()
         self.assertEqual(before, after)
-        self.assertNotIn('cpu_variant', before)
+        self.assertIn('cpu', before['variants'])
 
     def test_existing_version_tags_reuse_images_without_source_digest_or_records(self):
         with patch.object(common.subprocess, 'run') as run, \
@@ -49,10 +48,10 @@ class SharedEnvironmentTest(unittest.TestCase):
         with patch.object(common.subprocess, 'check_output', return_value=json.dumps([info]).encode()):
             with self.assertRaises(RuntimeError): common.inspect('a-tag', 'runtime', 'cu126')
 
-    def test_prepared_headers_match_every_gpu_variant(self):
+    def test_prepared_headers_match_every_variant(self):
         matrix = common.config()
         for variant, spec in matrix['variants'].items():
-            version = spec['onnxruntime']['packages']['onnxruntime-gpu']
+            version, = spec['onnxruntime']['packages'].values()
             if spec['onnxruntime']['source_sha256'] != 'vendored':
                 self.assertTrue((ROOT / 'docker/environment/third_party/onnxruntime-prepared' / version / 'SHA256SUMS').is_file())
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as temporary:

@@ -19,6 +19,10 @@
 
 ### Changed
 
+- 环境维护和应用发布统一通过通用脚本显式选择 `cpu` 或 CUDA 变体，移除单独的 CPU Shell 入口。
+- CPU/GPU 环境统一为公共 `rx-quant-env` 的固定月份版本 `202610`；重复或跨月构建保持版本，环境定义调整后再更新月份。Docker 镜像归档统一使用 `.docker.tar.gz`，产品应用包保留 `.tar.gz`；build/runtime 支持按角色导出和加载，构建时间、源码提交和镜像 ID 独立记录。
+- 公共 CPU 环境使用 PyTorch `2.9.1+cpu`、torchvision `0.24.1+cpu`、torchaudio `2.9.1+cpu` 和 ONNX Runtime `1.23.2`，保留 Qwen3.5 MoE 所需的 CPU grouped matrix multiplication 支持。
+
 - 公共环境按版本标签复用兼容镜像，源码摘要和镜像 ID 仅供追踪；移除仓库身份记录依赖。ORT 构建材料统一迁入 `docker/environment/third_party/`。
 
 - CPU 发布对齐 GPU：固定 CPU build/runtime 环境，默认交付 wheel 与 native 应用包，统一 install.sh、环境归档复用和当前版本日志提取；移除旧日志模板。
@@ -29,9 +33,9 @@
 - 安装器指定镜像文件的参数由 `--runtime-archive` 更名为 `--runtime-image`。
 - 公共构建环境使用带来源、许可证和校验清单的 ONNX Runtime 离线头文件。
 - 应用 manifest 提供 GPU Sage 默认值，并将应用源码、native 内容与公共 runtime 身份纳入缓存校验。
-- GPU 环境改为公共 `rx-quant-env` v1；两个产品独立安装和更新，复用同一批固定 runtime 镜像。
+- 应用包独立安装和更新，兼容的产品版本复用固定的 `rx-quant-env` 202610 runtime 镜像。
 - 发布构建支持 `--build-env-dir` 复用离线 build 镜像归档，`--runtime-dir` 更名为 `--runtime-env-dir`；本地缺少环境时校验并导入对应归档。
-- 默认发布只生成三个 CUDA 应用包，CPU 必须显式指定 `cpu`；运行环境附件使用 `--with-env`，缺少归档时从本机固定 runtime 自动导出。GPU 环境位于产品目录平级的 `rx-quant-env-v1/`，CPU 环境位于独立的 `rx-lm-quant-env-deps-v2/`；不再使用 `--with-images`、`--with-runtime` 或产品内 `images/`。
+- 默认发布只生成三个 CUDA 应用包，CPU 必须显式指定 `cpu`；运行环境附件使用 `--with-env`，缺少归档时从本机固定 runtime 自动导出。CPU/GPU 环境均位于产品目录平级的 `rx-quant-env-202610/`；不再使用 `--with-images`、`--with-runtime` 或产品内 `images/`。
 - CPU/CUDA 应用归档可分批追加到同一产品目录；构建前按本次目标归档名一次性检查冲突，同名归档才要求 `--replace`。本次全部目标在暂存区完成安装验收后再发布，替换仅作用于选中的归档及独立 `.sha256`；保留其他变体、已解压目录及其他内容，失败保留或恢复原有产物。
 - 每个应用归档配独立 `.tar.gz.sha256`，产品外层不再生成 README、CHANGELOG、`release.json` 或聚合 `SHA256SUMS`。向旧目录成功发布时清理这些旧文件，并为保留的旧归档补齐缺少的独立校验文件；补齐时先核对旧聚合清单中的对应摘要。包内 README、当前版本 CHANGELOG、manifest、`SHA256SUMS`、wheel 和 native 完整保留，CPU/GPU 环境目录的说明、元数据及校验机制不变。
 - 应用包声明 runtime 版本标签，归档文件 SHA256 独立校验；同一镜像重新导出的归档可跨应用包复用。归档独立提供 `.sha256` 文件校验。
@@ -72,5 +76,5 @@
 ### Upgrade notes
 
 - SpinQuant 旧检查点与修正后的共享权重预处理不兼容；已有 SpinQuant 输出使用 `--force` 重建。
-- GPU 应用包需要公共 rx-quant-env v1；CPU 应用包使用独立 rx-lm-quant-env deps-v2。旧完整产品镜像可继续运行，新的 CPU 发布采用应用包安装方式。
+- CPU/GPU 应用包需要公共 rx-quant-env 202610；旧 v1 公共环境、deps-v2 私有 CPU 镜像及归档保留。新 CPU 发布采用应用包安装方式，不能直接给旧镜像改标签作为新版本。
 - 安装目录按产品、环境和 CUDA 变体区分，升级或回滚选择相应目录及固定 runtime。

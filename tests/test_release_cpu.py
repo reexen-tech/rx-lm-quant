@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -18,28 +19,37 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('cpu_release_tests', ROOT / 'scripts/release/artifacts.py')
 artifacts = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(artifacts)
-cpu = artifacts.cpu
+cpu = artifacts.common
 
 
 class CpuEnvironmentTest(unittest.TestCase):
-    def test_cpu_environment_identity_excludes_product_and_gpu_versions(self):
-        matrix = json.loads((ROOT / 'docker/variants.json').read_text())
-        original = cpu.config_digest()
-        changed = json.loads(json.dumps(matrix))
-        changed['environment_version'] = 'different-gpu-environment'
-        changed['common_packages']['example-gpu-only'] = '1.0.0'
-        changed['product_version'] = '99.99.99'
-        with patch.object(Path, 'read_text', return_value=json.dumps(changed)):
-            self.assertEqual(cpu.config_digest(), original)
-        changed['cpu_variant']['torch']['packages']['torch'] = '0.0.0+cpu'
-        with patch.object(Path, 'read_text', return_value=json.dumps(changed)):
-            self.assertNotEqual(cpu.config_digest(), original)
+    def test_cpu_uses_the_same_environment_contract_as_cuda(self):
+        matrix = artifacts.dependencies.load_matrix()
+        self.assertEqual(cpu.NAME, 'rx-quant-env')
+        self.assertEqual(cpu.config()['environment_version'], matrix['environment_version'])
+        self.assertEqual(cpu.packages(cpu.config(), 'cpu'), artifacts.dependencies.runtime_packages(matrix, 'cpu'))
+        self.assertIn('onnxruntime', cpu.packages(cpu.config(), 'cpu'))
+        self.assertFalse(any(name.startswith('cpu_') for name in matrix))
 
-    def test_cpu_cli_accepts_omitted_cpu_target(self):
-        result = subprocess.run([sys.executable, str(ROOT / 'scripts/environment/cpu.py'), 'digest'],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), cpu.config_digest())
+    def test_release_shell_entrypoints_forward_cpu_and_mixed_variants(self):
+        with tempfile.TemporaryDirectory(prefix='cpu-release-wrapper-') as temporary:
+            python = Path(temporary) / 'python3'
+            python.write_text('#!/usr/bin/env bash\nprintf "%s\\0" "$@"\n')
+            python.chmod(0o755)
+            env = dict(os.environ, PATH=temporary + os.pathsep + os.environ['PATH'])
+            entrypoints = {
+                'build.sh': [str(ROOT / 'scripts/release/artifacts.py'), 'build'],
+                'verify_bundle.sh': [str(ROOT / 'scripts/release/verify_bundle.py')],
+            }
+            for entrypoint, command in entrypoints.items():
+                for variants in (['cpu'], ['cpu', 'cu126']):
+                    with self.subTest(entrypoint=entrypoint, variants=variants):
+                        options = [*variants, '--install-prefix', '/tmp/release installation']
+                        result = subprocess.run([str(ROOT / 'scripts/release' / entrypoint), *options],
+                                                env=env, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr.decode())
+                        arguments = [value.decode() for value in result.stdout.rstrip(b'\0').split(b'\0')]
+                        self.assertEqual(arguments, [*command, *options])
 
     def test_cpu_tag_accepts_different_build_provenance(self):
         labels = {cpu.LABEL + key: value for key, value in {
@@ -49,55 +59,38 @@ class CpuEnvironmentTest(unittest.TestCase):
         image = {'Id': 'rebuilt-cpu', 'Os': 'linux', 'Architecture': 'amd64', 'Config': {'Labels': labels}}
         with patch.object(cpu.subprocess, 'check_output', return_value=json.dumps([image]).encode()), \
                 patch.object(cpu, 'config_digest', side_effect=AssertionError('not a reuse requirement')):
-            self.assertEqual(cpu.inspect(cpu.image_ref('runtime'), 'runtime')['Id'], 'rebuilt-cpu')
+            self.assertEqual(cpu.inspect(cpu.image_ref('runtime', 'cpu'), 'runtime', 'cpu')['Id'], 'rebuilt-cpu')
 
-
-    def test_cpu_archive_import_uses_cpu_identity_and_tag(self):
+    def test_cpu_archive_import_uses_public_identity_and_tag(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             image_id = 'sha256:' + 'a' * 64
-            published = {'build_image_id': image_id}
-            name = f"{cpu.NAME}-build-{cpu.config()['environment_version']}-cpu-linux-amd64.tar.gz"
-            archive = directory / name
+            record = artifacts.environment_archives.requirement('build', 'cpu')
+            archive = directory / record['filename']
             archive.write_bytes(b'cpu-build-fixture')
-            record = {'schema_version': 1, 'environment_name': cpu.NAME, 'environment_version': cpu.config()['environment_version'],
-                      'variant': 'cpu', 'role': 'build', 'config_sha256': cpu.config_digest(), 'image_id': image_id,
-                      'filename': name, 'size_bytes': archive.stat().st_size, 'sha256': artifacts.sha256(archive)}
-            archive.with_name(name + '.json').write_text(json.dumps(record))
+            record.update(image_id=image_id, size_bytes=archive.stat().st_size, sha256=artifacts.sha256(archive))
+            archive.with_name(archive.name + '.json').write_text(json.dumps(record))
             with patch.object(artifacts.environment_archives, '_local_image', return_value=None), \
                     patch.object(cpu, 'inspect', return_value={'Id': image_id}), \
                     patch.object(artifacts.environment_archives.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'Loaded image ID: ' + image_id)) as run:
-                actual = artifacts.environment_archives.ensure_image('build', 'cpu', directory, contract=cpu)
+                actual = artifacts.environment_archives.ensure_image('build', 'cpu', directory)
             self.assertEqual(actual['Id'], image_id)
             commands = [call.args[0] for call in run.call_args_list]
             self.assertIn(['docker', 'load', '--input', str(archive)], commands)
-            self.assertIn(['docker', 'tag', image_id, cpu.image_ref('build')], commands)
+            self.assertIn(['docker', 'tag', image_id, cpu.image_ref('build', 'cpu')], commands)
+            self.assertTrue(archive.name.endswith('.docker.tar.gz'))
 
-    def test_cpu_bake_outputs_files_instead_of_a_product_image(self):
+    def test_cpu_bake_outputs_files_using_public_build_environment(self):
         matrix = artifacts.dependencies.load_matrix()
         bake = artifacts.dependencies.render_bake(matrix)
         target = bake.split('target "cpu" {', 1)[1].split('\n}', 1)[0]
-        self.assertIn('target = "artifacts"', target)
-        self.assertIn('type=local,dest=.release/artifacts/${VERSION}/${CPU_ENV_VERSION}/cpu', target)
+        self.assertIn('type=local,dest=.release/artifacts/${VERSION}/${ENV_VERSION}/cpu', target)
+        self.assertIn('BUILD_ENV_REPOSITORY', target)
         self.assertNotIn('tags =', target)
-        self.assertNotIn('target "environment-build-cpu"', bake)
-        dockerfile = (ROOT / 'docker/Dockerfile.environment.cpu').read_text()
-        self.assertNotIn('COPY VERSION', dockerfile)
-        self.assertNotIn('pyproject.toml', dockerfile)
-
-    def test_cpu_build_export_has_independent_and_directory_checksums(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            archive = directory / 'cpu-build.tar.gz'
-            archive.write_bytes(b'build archive fixture')
-            record = {'sha256': artifacts.sha256(archive)}
-            with patch.object(artifacts.environment_archives, 'image_archive', return_value=(archive, record)):
-                cpu.export_build(directory)
-            self.assertTrue(archive.with_name(archive.name + '.sha256').is_file())
-            result = subprocess.run(['sha256sum', '--check', '--strict', 'SHA256SUMS'],
-                                    cwd=directory, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn(archive.name, result.stdout)
+        self.assertNotIn('CPU_ENV_VERSION', bake)
+        dockerfile = (ROOT / 'docker/Dockerfile.cpu').read_text()
+        self.assertIn('/opt/rx-quant-env/environment.env', dockerfile)
+        self.assertNotIn('rx-lm-quant-env', dockerfile)
 
 
 class CpuBundleTest(unittest.TestCase):
@@ -129,9 +122,8 @@ class CpuBundleTest(unittest.TestCase):
             compatibility = {'python_version': '3.10', 'python_abi': 'cpython-310-x86_64-linux-gnu',
                              'cuda_version': None, 'packages': {}}
             runtime = {'Id': 'sha256:' + 'a' * 64}
-            record = {'schema_version': 1, 'environment_name': cpu.NAME, 'environment_version': 'deps-v2',
-                      'variant': 'cpu', 'config_sha256': cpu.config_digest(), 'image_id': runtime['Id'],
-                      'filename': 'cpu-runtime.tar.gz', 'sha256': 'b' * 64, 'size_bytes': 123}
+            record = artifacts.environment_archives.requirement('runtime', 'cpu')
+            record.update(config_sha256=cpu.config_digest(), image_id=runtime['Id'], sha256='b' * 64, size_bytes=123)
             calls = []
             real_run = subprocess.run
             def run(*command, **kwargs):
@@ -151,15 +143,18 @@ class CpuBundleTest(unittest.TestCase):
                          for item in ('manifest.json', 'README.md', 'install.sh', 'CHANGELOG.md')}
             manifest = json.loads(files['manifest.json'])
             self.assertEqual(manifest['environment_name'], cpu.NAME)
-            self.assertEqual(manifest['environment_version'], 'deps-v2')
+            self.assertEqual(manifest['environment_version'], '202610')
             self.assertEqual(manifest['runtime_defaults'], {})
             self.assertIsNone(manifest['compatibility']['cuda_version'])
             self.assertNotIn('sha256', manifest['runtime'])
             self.assertIn('-cpu-linux_x86_64.tar.gz', manifest['native']['filename'])
             self.assertNotIn('--gpus', files['README.md'])
-            self.assertIn('rx-lm-quant-env-deps-v2/', files['README.md'])
+            self.assertIn('rx-quant-env-202610/', files['README.md'])
+            self.assertIn(record['filename'], files['README.md'])
+            self.assertNotIn('@RUNTIME_ARCHIVE@', files['README.md'])
             self.assertIn('readonly RUNTIME_VARIANT=cpu', files['install.sh'])
-            self.assertIn('readonly RUNTIME_ENV_DIR=rx-lm-quant-env-deps-v2', files['install.sh'])
+            self.assertIn('readonly RUNTIME_ENV_DIR=rx-quant-env-202610', files['install.sh'])
+            self.assertIn('readonly RUNTIME_LABEL_PREFIX=com.reexen.rx-quant.', files['install.sh'])
             self.assertIn('## [1.0.0]', files['CHANGELOG.md'])
             self.assertEqual(list(directory.iterdir()), [directory / (name + '.tar.gz')])
             self.assertTrue((directory / (name + '.tar.gz')).is_file())

@@ -89,7 +89,7 @@ class DependencyConfigurationTest(unittest.TestCase):
         dependencies.check_generated_artifacts(self.matrix)
 
     def test_variant_locks_are_complete(self) -> None:
-        for name in (*self.matrix["variants"], "cpu"):
+        for name in self.matrix["variants"]:
             expected = dependencies.runtime_packages(self.matrix, name)
             actual = wheelhouse.load_requirements([dependencies.variant_lock_path(self.matrix, name)])
             self.assertEqual(expected, actual)
@@ -106,6 +106,16 @@ class DependencyConfigurationTest(unittest.TestCase):
             path.write_text(json.dumps(invalid), encoding="utf-8")
             with self.assertRaises(dependencies.DependencyError):
                 dependencies.load_matrix(path)
+
+    def test_environment_version_requires_fixed_month(self) -> None:
+        for version in ("v1", "20261026", "202600", "202613", 202610):
+            invalid = json.loads(dependencies.MATRIX_PATH.read_text(encoding="utf-8"))
+            invalid["environment_version"] = version
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / "variants.json"
+                path.write_text(json.dumps(invalid), encoding="utf-8")
+                with self.assertRaisesRegex(dependencies.DependencyError, "YYYYMM"):
+                    dependencies.load_matrix(path)
 
 
 if __name__ == "__main__":
