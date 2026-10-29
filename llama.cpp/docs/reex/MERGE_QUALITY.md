@@ -1,8 +1,8 @@
 # 合官方：产品门禁评测
 
-更新日期：2026-09-16。改本文时改这一行。
+更新日期：2026-10-29。改本文时改这一行。
 
-完整矩阵见 [MERGE_CONSTRAINTS.md](MERGE_CONSTRAINTS.md)。本文保留 Q4/Q8 产品质量评测口径；通过 `reex-upstream-sync` 执行的默认同步范围由用户收窄为一个小模型、一份数据、原始 F16/BF16 与 `Q8_0_64 --pure`，以 [小模型回归](../../scripts/reex/skills/reex-upstream-sync/references/model-regression.md) 为准。
+完整矩阵见 [MERGE_CONSTRAINTS.md](MERGE_CONSTRAINTS.md)。本文保留 Q4/Q8 产品质量评测口径；通过 `reex-upstream-sync` 执行的默认同步范围由用户收窄为一个小模型、一份数据、原始 F16/BF16 与 `Q8_0_64 --pure`，以 [小模型回归](../../skills/reex/reex-upstream-sync/references/model-regression.md) 为准。
 
 同步前须编译、量化、两组冒烟和 PPL 成功，并保存两份对应模型的 logits；同步后 BF16 对 BF16、Q8 对 Q8 计算 KL，不做基线自比。两组均要求 PPL 增幅 ≤1%、Mean KL ≤0.001（缓存估计负值按同量级绝对值容差）。本期参数及一次性 KL 放行见 [精度表](official-merge-log/20260916-e13469a-quality-compare.md)，该例外不改变默认门限。
 

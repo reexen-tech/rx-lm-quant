@@ -1,39 +1,43 @@
 # 与官方 llama.cpp 同步
 
-更新日期：2026-10-09。改本文时改这一行。
+更新日期：2026-10-29。改本文时改这一行。
 
-只讲**怎么把官方代码合进来**。当前树相对官方多了什么见 [OUR_CHANGES.md](OUR_CHANGES.md)；某一次合入发生了什么见 [official-merge-log/](official-merge-log/README.md)。已审核政策见 [MERGE_CONSTRAINTS.md](MERGE_CONSTRAINTS.md)；产品门禁评测见 [MERGE_QUALITY.md](MERGE_QUALITY.md)。专用 skill 源码见 [reex-upstream-sync/SKILL.md](../../scripts/reex/skills/reex-upstream-sync/SKILL.md)，安装后可用 `$reex-upstream-sync` 编排这些脚本，完成冲突迁移、验证及修订。skill 不包含定时调度，也不自动授权正式合入。
+只讲**怎么把官方代码合进来**。当前树相对官方多了什么见 [OUR_CHANGES.md](OUR_CHANGES.md)；某一次合入发生了什么见 [official-merge-log/](official-merge-log/README.md)。已审核政策见 [MERGE_CONSTRAINTS.md](MERGE_CONSTRAINTS.md)；产品门禁评测见 [MERGE_QUALITY.md](MERGE_QUALITY.md)。专用 skill 源码见 [reex-upstream-sync/SKILL.md](../../skills/reex/reex-upstream-sync/SKILL.md)，安装后可用 `$reex-upstream-sync` 编排这些脚本，完成冲突迁移、验证及修订。skill 不包含定时调度，也不自动授权正式合入。
 
 当前 `rx-lm-quant/llama.cpp` 没有独立官方 Git 历史，**不能** `git merge upstream/main`。必须用三方快照。
 
 ## Git 提交同步入口（阶段一、二）
 
-使用 `reex-upstream-sync` skill 开始或继续同步时，先检查内部仓库整个工作区干净（包括暂存、未暂存、未跟踪文件），且没有未结束的 Git 操作。不满足时提示人工清理并停止，不自动 stash、提交或清理。新一轮依次执行 `git switch main`、`git pull --ff-only origin main`、`git switch -c auto-upstream-sync`，成功后才冻结内部 L 并开始同步。已有同名分支不重置、不覆盖；恢复时核实该分支与已有运行的 L 匹配，不重新拉取改变冻结基线。具体分支准备与恢复规则见 [skill 工作流](../../scripts/reex/skills/reex-upstream-sync/references/workflow.md)。
+使用 `reex-upstream-sync` skill 开始或继续同步时，先检查内部仓库整个工作区干净（包括暂存、未暂存、未跟踪文件），且没有未结束的 Git 操作。不满足时提示人工清理并停止，不自动 stash、提交或清理。
+
+确认是新一轮后，先执行 `git switch main`、`git pull --ff-only origin main` 并重新读取更新后的 manifest，再核实并获取官方远端目标分支的最新提交，不能把本地官方 HEAD 当成最新版本。已有官方工作区保持只读，通过源码之外的独立非 bare 缓存获取对象；找不到可用官方仓库时，从 `https://github.com/ggml-org/llama.cpp.git` 或用户指定的 URL 自动 clone 到该缓存。记录来源、分支、获取时间和完整目标 SHA；获取失败停止。显式 SHA、用户明确要求的离线模式及恢复已有轮次时，按 [官方源码与目标准备](../../skills/reex/reex-upstream-sync/references/upstream.md) 处理，恢复时保持冻结的 B/U/L。B 等于 U 时，在创建同步分支和运行基线评测之前报告“无上游更新”并结束。
+
+确认有上游增量后，处理已有 `auto-upstream-sync` 分支：只有旧轮次已完成、旧 HEAD 已被更新后的 `main` 包含，且没有 worktree 占用或未完成轮次，才归档为 `archive/auto-upstream-sync/<UTC>-<SHA>`，再从更新后的 `main` 创建固定名分支。旧分支有未合入提交、记录不匹配或其他歧义时停止。未完成且与运行记录匹配的分支在上述新一轮拉取之前走恢复流程，不重新 pull 或改变冻结版本。新分支准备成功后冻结内部 L；具体检查、归档与恢复规则见 [skill 工作流](../../skills/reex/reex-upstream-sync/references/workflow.md)。
 
 完整同步通过所需门禁后，将已验证候选交付到 `auto-upstream-sync` 并核对内容一致，提示人工审核确认、提交后手动合并到 `main`；不自动合入主分支或 push。未完成门禁只交付候选和缺失项。验证与接纳完成后，正式基线、合并日志、精度表、索引和 OUR_CHANGES 在同一次同步提交中配套更新，文档使用完成状态，不留合入 `main` 后的收尾待办。此分支流程由 skill 编排，新一轮分支准备由 skill 编排；deliver 另强制检查干净目录、分支和 L，CLI 不切分支或拉取远端。
 
-本 skill 的默认运行门禁已按用户要求收窄为**一个本机已有小模型、一份固定数据、原始 F16/BF16 与唯一量化项 Q8_0_64（--pure）**。同步前先搜索模型/数据，缺失时请人工提供；先从冻结 L 全新编译 cli/perplexity/quantize，完成量化、冒烟、两组 PPL 及对应模型的参考 logits（不计算基线自身 KL），全部成功后才开始 plan/trial 与源码同步。同步后从同一原始模型重新量化并复跑，保持输入、参数和后端一致，KL 只在同步后计算：BF16 新版本对 BF16 基线 logits，Q8_0_64 新版本对 Q8_0_64 基线 logits。两组均须 PPL 相对增幅 ≤ 1%、候选对对应基线的 Mean KL ≤ 0.001；缓存近似产生的小负值保留原值并按回归文档检查容差，结束时报告前后 PPL、PPL 变化、候选对对应基线的 KL、编译/运行状态和日志。流程及比较器见 [小模型回归](../../scripts/reex/skills/reex-upstream-sync/references/model-regression.md)。这取代历史全量矩阵作为此 skill 的默认验收范围，也取代“已有失败仍可开始同步”的旧规则；不代表其他功能矩阵已验证。
+本 skill 的默认运行门禁已按用户要求收窄为**一个本机已有小模型、一份固定数据、原始 F16/BF16 与唯一量化项 Q8_0_64（--pure）**。同步前先搜索模型/数据，缺失时请人工提供；先从冻结 L 全新编译 cli/perplexity/quantize，完成量化、冒烟、两组 PPL 及对应模型的参考 logits（不计算基线自身 KL），全部成功后才开始 plan/trial 与源码同步。同步后从同一原始模型重新量化并复跑，保持输入、参数和后端一致，KL 只在同步后计算：BF16 新版本对 BF16 基线 logits，Q8_0_64 新版本对 Q8_0_64 基线 logits。两组均须 PPL 相对增幅 ≤ 1%、候选对对应基线的 Mean KL ≤ 0.001；缓存近似产生的小负值保留原值并按回归文档检查容差，结束时报告前后 PPL、PPL 变化、候选对对应基线的 KL、编译/运行状态和日志。流程及比较器见 [小模型回归](../../skills/reex/reex-upstream-sync/references/model-regression.md)。这取代历史全量矩阵作为此 skill 的默认验收范围，也取代“已有失败仍可开始同步”的旧规则；不代表其他功能矩阵已验证。
 
 当前交付见 [20261009 合并日志](official-merge-log/20261009-5e1d740.md)：18 项 required 检查全部通过，无质量例外。上一期 [20260916 合并日志](official-merge-log/20260916-e13469a.md) 的 GDN KL 单次例外仍仅适用于当期候选，后续同步不能复用。
 
-`scripts/reex/skills/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。官方仓库只读；脚本不 fetch、不创建提交、不 push。baseline/validate 显式运行检查；accept 记录接纳，deliver 交付已核验候选，finalize 在最终提交前更新正式基线和文档，status 读取当前 Git 与证据状态。统一执行器及交付 schema 见 [生命周期命令](../../scripts/reex/skills/reex-upstream-sync/references/lifecycle.md)。
+`skills/reex/reex-upstream-sync/scripts/sync_official.py` 直接比较已提交的 Git blob 和文件模式，生成冻结计划，再在内部仓库的 detached worktree 中执行无歧义更新。依赖 Python 3.10+、Git 和 POSIX `flock`。已有官方工作区只读；由 skill 编排上述缓存 clone/fetch，驱动本身不 fetch、不创建提交、不 push。baseline/validate 显式运行检查；accept 记录接纳，deliver 交付已核验候选，finalize 在最终提交前更新正式基线和文档，status 读取当前 Git 与证据状态。统一执行器及交付 schema 见 [生命周期命令](../../skills/reex/reex-upstream-sync/references/lifecycle.md)。
 
-同步工具随 skill 一起分发，仓库内源码在 `llama.cpp/scripts/reex/skills/reex-upstream-sync/`，安装后可独立运行。以下示例从 `rx-lm-quant` 根目录使用仓库中的 skill：
+同步工具随 skill 一起分发，仓库内源码在 `llama.cpp/skills/reex/reex-upstream-sync/`，安装后可独立运行。以下示例从 `rx-lm-quant` 根目录使用仓库中的 skill：
 
 ```bash
-sync_skill_dir="$PWD/llama.cpp/scripts/reex/skills/reex-upstream-sync"
+sync_skill_dir="$PWD/llama.cpp/skills/reex/reex-upstream-sync"
 sync_driver="$sync_skill_dir/scripts/sync_official.py"
 ```
 
-使用个人安装版本时，将 `sync_skill_dir` 指向实际安装目录，例如 `${CODEX_HOME:-$HOME/.codex}/skills/reex-upstream-sync`；仓库和运行目录仍用命令参数指定。一轮同步固定同一个工具版本。三个版本在 plan 时解析并冻结为完整 SHA：
+使用个人安装版本时，将 `sync_skill_dir` 指向实际安装目录，例如 `${CODEX_HOME:-$HOME/.codex}/skills/reex-upstream-sync`；仓库和运行目录仍用命令参数指定。一轮同步固定同一个工具版本。下面使用准备阶段核实的对象仓库 `sync_upstream`、目标完整 SHA `sync_target` 和分支冻结 L `sync_internal`；不得把未刷新的本地官方目录或移动中的 HEAD 当成这些输入。同步前 baseline 成功后才执行 plan，三个版本以完整 SHA 冻结：
 
 ```bash
 python3 "$sync_driver" plan \
-  --upstream-repo ../llama.cpp-official \
+  --upstream-repo "$sync_upstream" \
   --internal-repo . \
   --manifest llama.cpp/docs/reex/official-merge-log/official-baseline.json \
-  --target <目标官方SHA> \
-  --internal-ref HEAD \
+  --target "$sync_target" \
+  --internal-ref "$sync_internal" \
   --run-dir ../sync-work/<本轮名称>
 
 python3 "$sync_driver" apply \
@@ -177,7 +181,7 @@ python3 "$sync_driver" validate \
   --output-name validation-1
 ```
 
-配置示例 [sync-validation.example.json](../../scripts/reex/skills/reex-upstream-sync/assets/sync-validation.example.json) 演示 CPU 配置及 cli/perplexity/quantize 编译，并将尚未配置的原始模型、Q8_0_64 运行回归列为必测但跳过。它**不是正式质量门禁**：即使示例中的编译成功，最终也只会是 incomplete。本 skill 的正式配置按上文小模型回归规则落实模型/数据、基线和比较器；其他任务要求完整门禁时再按 `MERGE_CONSTRAINTS.md` / `MERGE_QUALITY.md` 扩展。validate 本身不从日志猜测 PPL 或性能是否合格。
+配置示例 [sync-validation.example.json](../../skills/reex/reex-upstream-sync/assets/sync-validation.example.json) 演示 CPU 配置及 cli/perplexity/quantize 编译，并将尚未配置的原始模型、Q8_0_64 运行回归列为必测但跳过。它**不是正式质量门禁**：即使示例中的编译成功，最终也只会是 incomplete。本 skill 的正式配置按上文小模型回归规则落实模型/数据、基线和比较器；其他任务要求完整门禁时再按 `MERGE_CONSTRAINTS.md` / `MERGE_QUALITY.md` 扩展。validate 本身不从日志猜测 PPL 或性能是否合格。
 
 配置为 schema_version=1 的 JSON，checks 非空且至少包含一个 required 检查。每项包含：
 
@@ -209,7 +213,7 @@ validate 仅接受已组装的 `candidate_complete_unvalidated` 候选。开始�
 ## 原目录快照入口
 
 1. 冻结旧官方 SHA、目标官方 SHA、`rx-lm-quant` SHA。
-2. 用 `scripts/reex/skills/reex-upstream-sync/scripts/sync_official_snapshot.py` 生成全量 JSON 和 copy/replace/delete 清单（清单不入库）。
+2. 用 `skills/reex/reex-upstream-sync/scripts/sync_official_snapshot.py` 生成全量 JSON 和 copy/replace/delete 清单（清单不入库）。
 3. 在独立候选目录做机械同步；双方都改的文件以目标官方为底稿，再移植 REEX 增量（`=== REEX BEGIN/END ===` 或 `reex/`）。
 4. 审核内部独有文件；构建产物、日志、GGUF 不进源码树。
 5. 扫冲突标记、旧类型编号、无 REEX 标记的内部 diff。
@@ -219,7 +223,7 @@ validate 仅接受已组装的 `candidate_complete_unvalidated` 候选。开始�
 在 `llama.cpp` 仓库根生成报告（不改源码）。官方对照树和清单用相对本仓根的路径，不写个人 home 或共享盘绝对路径：
 
 ```bash
-python3 scripts/reex/skills/reex-upstream-sync/scripts/sync_official_snapshot.py \
+python3 skills/reex/reex-upstream-sync/scripts/sync_official_snapshot.py \
   --base ../official-snapshots/<old-sha> \
   --official ../official-snapshots/<new-sha> \
   --internal . \

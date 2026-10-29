@@ -26,7 +26,7 @@
 | CPU                | `ggml/src/ggml-cpu/reex/`                                                                    |
 | CUDA               | `ggml/src/ggml-cuda/reex/`                                                                   |
 | llama 上层         | `src/reex/`、`src/llama-reex-*.h`                                                          |
-| 工具 / 测试 / 文档 | `tools/reex*`、`tests/reex/`、`docs/reex/`、`scripts/reex/` |
+| 工具 / 测试 / 文档 / 技能 | `tools/reex*`、`tests/reex/`、`docs/reex/`、`scripts/reex/`、`skills/reex/` |
 | Python 量化包      | 根目录`llm_quant/`、`vision_quant/`（与官方转换器并列，不进 `reex/`）                    |
 
 文件名用 `reex_*` 或 `ggml-reex-*`。新文件在对应 `CMakeLists.txt` 里按开关加入编译。
@@ -685,7 +685,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 - 脚本：`scripts/reex/`（验证入口 `reex_validate.sh`、LUT 矩阵与数据集辅助脚本、`gguf_store_native_f32_as_bf16.py`）。同步工具与测试统一放在下述 skill 的 `scripts/` 中。
 - 文档：`docs/reex/`（本目录）
 
-同步 skill：`scripts/reex/skills/reex-upstream-sync/` 保存可安装的技能源码；`scripts/` 包含 `sync_official.py` 入口、snapshot/trial/resolutions/validation 模块及测试，`assets/` 包含验证配置示例。安装包自带同步工具，用显式仓库路径处理语义迁移、候选验证与方案修订；功能合同与来源 manifest 仍在本项目文档中维护，不包含定时调度，无官方源码接缝。流程和调用方式见 `sync.md`。
+同步 skill：[`skills/reex/reex-upstream-sync/`](../../skills/reex/reex-upstream-sync/SKILL.md) 保存可安装的技能源码；其 `scripts/` 包含 `sync_official.py` 入口、snapshot/trial/resolutions/validation 模块及测试，`assets/` 包含验证配置示例。技能编排官方远端目标核实、独立缓存 clone/fetch、旧同步分支归档或恢复，以及语义迁移、候选验证与方案修订；已有官方工作区只读，驱动本身不 fetch。功能合同与来源 manifest 仍在本项目文档中维护，不包含定时调度，无官方源码接缝。流程和调用方式见 [sync.md](sync.md)。
 
 **官方接缝。** `tests/CMakeLists.txt` 只 `add_subdirectory(reex)`；`tests/reex/CMakeLists.txt` 按开关加内部测试，并在 `GGML_REEX_LUT` 下登记
 `test-reex-div-precision` 诊断 target；各层 CMake 已在对应模块列出。

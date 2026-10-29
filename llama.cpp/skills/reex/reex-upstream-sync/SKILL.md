@@ -9,7 +9,7 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 ## 定位与范围
 
-优先使用用户给定的仓库、run-dir、bundle 和验证配置；否则从工作目录定位含 `llama.cpp/docs/reex/official-merge-log/official-baseline.json` 的内部仓库，以及用户已指定或相邻的 `llama.cpp-official`。例如从共同父目录访问 `./rx-lm-quant` 和 `./llama.cpp-official`；这只是相邻目录布局示例，不覆盖用户路径。skill 安装目录不是项目根，产品仓库也不必包含同步工具。
+优先使用用户给定的仓库、官方 URL、目标、run-dir、bundle 和验证配置；否则从工作目录定位含 `llama.cpp/docs/reex/official-merge-log/official-baseline.json` 的内部仓库，并检查相邻的 `llama.cpp-official` 和已有官方缓存。目录名不能证明来源；找不到官方仓库时按下文自动 clone，不因此要求用户先准备源码。skill 安装目录不是项目根，产品仓库也不必包含同步工具。
 
 读取项目的 `AGENTS.md`（如有），以及内部 `llama.cpp/docs/reex/` 下的：
 
@@ -23,9 +23,11 @@ description: 将官方 llama.cpp 的更新同步到 rx-lm-quant 的 REEX 定制�
 
 实际使用本 skill 开始或继续同步（包括盘点/试合并）时，先检查内部仓库整个工作区：暂存、未暂存、未跟踪文件均须为空，也不能有未结束的 merge/rebase/cherry-pick 等操作。不干净时列出状态，提示用户先人工清理并停止；不得自动 stash、commit、reset、clean 或替用户中止 Git 操作。此规则不阻止仅查看报告或维护 skill 本身。
 
-新一轮必须依次切换内部 `main`、执行 `git pull --ff-only origin main`、从更新后的 HEAD 创建并切换到 `auto-upstream-sync`，然后才冻结 L 和开始合并。任一步失败即停止，不跳过拉取，也不自动解决主分支分叉。已有同名同步分支时不强制重建或重置；恢复已核实的原轮次，或请用户处理旧分支。尚未交付时的恢复先检查工作区干净，再核实已有分支、L 与运行记录，沿用冻结输入，不重新 pull/rebase 改变本轮基线。具体检查及分支交付见 [references/workflow.md](references/workflow.md)。
+先区分新一轮与恢复已有轮次。新一轮必须切换内部 `main`、执行 `git pull --ff-only origin main`，再读取更新后的基线；拉取失败即停止，不跳过拉取或自动解决分叉。确定有上游增量后，才从更新后的 HEAD 创建并切换到 `auto-upstream-sync`、冻结 L。已有同名分支时分类处理：确认上轮已完成、旧 HEAD 已被更新后的 main 包含且无 worktree 占用，自动归档旧本地分支后新建；未完成且匹配的轮次走恢复；未合入、状态不明或证据矛盾时保留现场并报告，不重置、强删或强行覆盖。归档条件、命令及记录见 [references/workflow.md](references/workflow.md)。
 
-冻结 B（已接纳官方 SHA）、U（目标官方 SHA）、L（内部提交）和源码子目录。基线来源不一致时先查历史，仍无法确定就报告具体分歧，不能猜基线。目标未指定时可用本地官方 HEAD，但明确是本地版本；用户要求远端最新时需核实远端并在独立缓存取得对象，不在只读官方工作区 checkout/fetch。不要假定上游分支名是 main。
+新一轮执行前必读 [references/upstream.md](references/upstream.md)：未指定目标时，默认查询官方远端默认分支并取得查询时的最新提交，不能把未经核实的本地 HEAD 当成最新。已有官方工作区保持只读；需要获取对象时在源码外独立的非 bare 缓存 clone/fetch。缺少本地仓库时自动从 `https://github.com/ggml-org/llama.cpp.git`（或用户指定来源）完整 clone；来源、权限、网络或磁盘错误必须报告并停止，不回退到旧快照。用户指定 SHA、离线模式或恢复已有轮次时遵循其目标，不重新选择最新版本；不要假定官方分支叫 main。
+
+冻结 B（已接纳官方 SHA）、U（目标官方 SHA）、L（内部提交）和源码子目录；记录来源 URL、目标 ref、查询时间和获取证据。基线来源不一致时先查历史，仍无法确定就报告具体分歧，不能猜基线。校验 B/U 对象完整且 U 是 B 的后代；U=B 时报告“无上游更新”并结束，不归档或创建同步分支、不跑模型评测，也不声称完成了新的同步验证。尚未交付时恢复原轮次须核实分支、L 与运行记录，沿用冻结 B/U/L，不重新 pull/rebase；官方缓存丢失只补齐原冻结对象。
 
 脚本只读取提交内容，但不能利用这一点绕过上述干净工作区前置要求。工具从当前 skill 的 scripts 运行并记录版本；所有命令持续使用已选驱动路径，不在不同候选中切换工具版本。用户明确指定其他驱动版本时遵循该选择并核实接口。
 

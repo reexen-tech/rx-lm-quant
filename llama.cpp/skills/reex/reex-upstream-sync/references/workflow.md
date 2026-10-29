@@ -22,20 +22,42 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
 
 ## 新一轮
 
-先完成分支准备，以下检查针对内部仓库根目录，不只是 `llama.cpp`：
+先检查现场并确定是否确为新一轮，以下检查针对内部仓库根目录，不只是 `llama.cpp`。准备记录放源码外的 `$sync_work/preparation.md`，不提前创建 plan 要求的新 `$sync_run`：
 
 1. 执行 `git -C "$sync_repo" status --porcelain=v1 --untracked-files=all --ignore-submodules=none` 并检查命令成功。任何输出都表示不干净；展示状态并提示用户人工清理，立即停止。结合 `git status` 和 Git 状态路径检查未完成操作（如 `MERGE_HEAD`、`rebase-merge`、`rebase-apply`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`sequencer`，路径用 `git rev-parse --git-path` 解析）；即使没有文件差异也应停止。不要 stash、commit、reset、clean 或自动 abort。
-2. 检查本地 `main` 存在，并检查 `refs/heads/auto-upstream-sync` 是否已存在。已有同步分支则报告其 HEAD 和相关运行目录；明确继续原轮次时按恢复规则处理，否则请用户处理旧分支后再运行。不要用 `switch -C`、删除或强制移动旧分支，也不要自行改分支名。
-3. 依次执行以下命令；每一步成功才执行下一步，任一步失败立即停止。拉取失败、主分支分叉或分支被其他 worktree 占用时报告原因，不自动 merge/rebase，不回退到旧 main 继续同步。
+2. 检查本地 `main`、`refs/heads/auto-upstream-sync`、`git worktree list --porcelain` 和已发现的运行记录，记录旧同步分支 HEAD。明确恢复或存在与该分支匹配的未完成轮次时，先读下文恢复规则与只读 `status`，不要执行新一轮的 pull/归档。其他 worktree 占用同步分支或轮次身份有歧义时保留分支并报告；是否已合入必须基于下一步更新后的 main 判断，不因本地 main 尚旧而提前判定未合入，也不能仅凭提交日期旧就重建。
+3. 确认为新一轮后，依次执行以下命令；每一步成功才执行下一步，任一步失败立即停止。拉取失败、主分支分叉或 main 被其他 worktree 占用时报告原因，不自动 merge/rebase，不回退到旧 main 继续同步。
 
 ```bash
 git -C "$sync_repo" switch main
 git -C "$sync_repo" pull --ff-only origin main
+```
+
+4. 重新读取拉取后的仓库规则和 manifest，按 [upstream.md](upstream.md) 取得并核实目标 U。默认从官方远端取得最新，缺仓库自动 clone；明确版本、离线及恢复模式遵循各自规则。B/U 缺对象、来源不明或祖先校验失败时停止。U=B 时记录“无上游更新”并结束，不归档旧分支、不创建同步分支、不编译或评测。
+5. 有上游增量且本地同名分支存在时，按下表分类。归档前必须同时确认：旧轮次已有完成证据、旧 HEAD 被刚更新的 main 包含、无未完成关联轮次，且没有任何 worktree 占用它。完成证据可来自有效 finalization/交付回执，或旧分支提交内相互一致的正式 manifest 与完成日志；不能只看历史“待提交”字样。祖先关系用 `git merge-base --is-ancestor auto-upstream-sync main` 核实，非零时区分“不包含”和命令错误；squash/rebase 导致无法证明包含时不自行推断。
+
+| 旧分支状态 | 动作 |
+| --- | --- |
+| 已完成、已被更新后的 main 包含、无占用及未完成轮次 | 自动重命名为归档分支，保留提交与证据，继续创建新分支 |
+| 未完成且分支、冻结 L 和运行记录一致 | 恢复原轮次，保持 B/U/L；不执行新一轮准备 |
+| 未合入、被占用、无法证明完成或证据矛盾 | 保留现场并报告所缺证据，不 reset、强删或覆盖 |
+
+只有上述归档条件全部成立后才执行下面的重命名。`sync_archive` 使用 `archive/auto-upstream-sync/<UTC时间>-<旧完整SHA>`；先核实该 ref 不存在，重名时选择新的唯一归档名，不覆盖已有归档。不要用 `branch -M`、`switch -C` 或删除远端分支。
+
+```bash
+git -C "$sync_repo" branch -m auto-upstream-sync "$sync_archive"
+```
+
+在准备记录中保存旧 HEAD、归档名、完成依据、祖先检查、worktree 检查及 main 拉取结果。没有旧分支时跳过归档；归档失败立即停止。
+
+6. 从更新后的 main 创建本轮固定名分支，并记录完整 L：
+
+```bash
 git -C "$sync_repo" switch -c auto-upstream-sync
 git -C "$sync_repo" rev-parse HEAD
 ```
 
-将最后输出的完整 SHA 赋给 `sync_internal`，再次确认当前分支为 `auto-upstream-sync` 且工作区干净。拉取后重新读取仓库规则与 manifest。在源码之外的运行证据中记录分支名、L 和拉取结果，不修改脚本生成的冻结文件。之后才执行 plan；所有候选仍在 detached worktree 中组装，但必须基于此 L。
+将最后输出的完整 SHA 赋给 `sync_internal`，再次确认当前分支为 `auto-upstream-sync`、HEAD 与更新后的 main 一致且整个工作区干净。记录分支名、B/U/L、上游来源及准备结果，不修改脚本生成的冻结文件。之后才执行 baseline 和 plan；所有候选仍在 detached worktree 中组装，但必须基于此 L。
 
 **执行下面的 plan 之前**，按 [model-regression.md](model-regression.md) 搜索小模型与数据，在独立 L worktree 完成编译、两组冒烟、Q8_0_64 量化、两组 PPL 及各自的参考 logits（不做基线自身 KL）；任何失败或资源缺失均停止。基线证据放源码外的单独目录，不能预先占用 plan 要求的新 run-dir。记录基线目录及摘要供本轮恢复与最终验证引用。
 
@@ -102,7 +124,9 @@ python3 "$sync_driver" validate --run-dir "$sync_run" --bundle resolutions-v2 \
 
 ## 恢复时读什么
 
-恢复时先运行只读 `status` 区分冻结 L、当前 HEAD 和已交付/收尾状态；有本轮交付回执时按 lifecycle 核对并继续收尾，不重复应用或重跑分支准备。尚未交付时，检查内部工作区干净、无未结束 Git 操作。核实原 plan 的内部 SHA、仓库路径和分支记录；`auto-upstream-sync` 必须存在且仍指向 L，才能切换到它并继续。分支缺失、已前进或运行记录不匹配时停止说明差异，不强行回退，也不把旧候选应用到新基线上。不要重新切回 main 拉取、重建分支或改变冻结的 B/U/L。旧流程遗留、没有分支记录的运行需先明确迁移安排，不能静默认作新流程。
+恢复时先运行只读 `status` 区分冻结 L、当前 HEAD 和已交付/收尾状态；有本轮交付回执时按 lifecycle 核对并继续收尾，不重复应用或重跑分支准备。尚未交付时，检查内部工作区干净、无未结束 Git 操作。核实原 plan 的内部 SHA、仓库路径和分支记录；`auto-upstream-sync` 必须存在且仍指向 L，才能切换到它并继续。分支缺失、已前进或运行记录不匹配时停止说明差异，不强行回退，也不把旧候选应用到新基线上。不要重新切回 main 拉取、归档未完成轮次、重建分支或改变冻结的 B/U/L。官方对象库缺失时按 [upstream.md](upstream.md) 只补齐冻结 B/U，保留原路径与摘要绑定，不手改 plan/run.json。旧流程遗留、没有分支记录的运行需先明确迁移安排，不能静默认作新流程。
+
+`status` 本身会读取并核验冻结的官方对象。若首次调用因原官方对象库或 B/U 对象缺失而失败，先只读原 plan、run.json 和准备记录，核对原路径、来源及完整 B/U；仅按 upstream.md 恢复该路径的同一冻结对象，然后重新运行 `status`。在它成功且绑定核验通过之前，不恢复 assemble/validate/交付操作。其他 status 错误不得用重新 clone 或改记录绕过。
 
 这里检查的是内部开发工作区；候选中由工具登记的预期修改由 assemble/validate 校验，不要求候选 `git status` 为空。若上一轮已向同步分支交付待提交改动，先用交付回执核对；符合本轮候选及显式审核文档的改动继续 finalize。无回执或意外改动交人处理，不自动清掉以便重跑。
 

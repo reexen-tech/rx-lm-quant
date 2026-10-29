@@ -184,6 +184,47 @@ class WorkflowTests(unittest.TestCase):
         manifest = sync.read_json(self.internal / 'llama.cpp/docs/reex/official-merge-log/official-baseline.json')
         self.assertEqual(manifest['accepted_upstream'], self.base)
 
+    def test_finalization_accepts_reviewed_skill_docs_at_new_and_legacy_locations(self):
+        self.passed()
+        self.assertEqual(self.call('deliver')[0], 0)
+        docs = self.docs()
+        review = sync.read_json(docs)
+        paths = ['llama.cpp/skills/reex/reex-upstream-sync/SKILL.md',
+                 'llama.cpp/scripts/reex/skills/reex-upstream-sync/references/workflow.md']
+        for path in paths:
+            self.write(self.internal / path, 'Reviewed synchronization workflow\n')
+        review['reviewed_changes'].extend(paths)
+        sync.write_json(docs, review)
+        code, text = self.call('finalize', '--documents', str(docs))
+        self.assertEqual(code, 0, text)
+        final = self.read('resolutions/validation/finalization.json')
+        self.assertTrue(final['runtime_source_unchanged'])
+        for path in paths:
+            self.assertIn(path, final['documentation_diff'])
+            self.assertEqual(lifecycle.index_tree(self.internal)[path], sync.fingerprint(self.internal / path))
+        manifest = sync.read_json(self.internal / 'llama.cpp/docs/reex/official-merge-log/official-baseline.json')
+        self.assertEqual(manifest['accepted_upstream'], self.target)
+
+    def test_finalization_rejects_skill_code_and_config_without_advancing_baseline(self):
+        self.passed()
+        self.assertEqual(self.call('deliver')[0], 0)
+        docs = self.docs()
+        review = sync.read_json(docs)
+        manifest_path = self.internal / 'llama.cpp/docs/reex/official-merge-log/official-baseline.json'
+        manifest_before = manifest_path.read_bytes()
+        index_before = lifecycle.index_tree(self.internal)
+        for name in ('scripts/sync_official.py', 'agents/openai.yaml', 'config.json'):
+            with self.subTest(name=name):
+                path = 'llama.cpp/skills/reex/reex-upstream-sync/' + name
+                self.write(self.internal / path, 'Changed runtime or configuration\n')
+                sync.write_json(docs, dict(review, reviewed_changes=review['reviewed_changes'] + [path]))
+                code, text = self.call('finalize', '--documents', str(docs))
+                self.assertEqual(code, 2, text)
+                self.assertEqual(manifest_path.read_bytes(), manifest_before)
+                self.assertEqual(lifecycle.index_tree(self.internal), index_before)
+                self.assertFalse((self.run / 'resolutions/validation/finalization.json').exists())
+                (self.internal / path).unlink()
+
     def fake_toolchain(self):
         # Minimal deterministic llama-shaped programs exercise orchestration, not model quality.
         binary = self.root / 'fake-bin'

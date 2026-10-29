@@ -244,6 +244,7 @@ def deliver(args):
 
 def documentation(path, subdir):
     return ((path.startswith(subdir + '/docs/reex/') and path.endswith('.md'))
+            or (path.startswith(subdir + '/skills/reex/') and path.endswith('.md'))
             or (path.startswith(subdir + '/scripts/reex/skills/') and path.endswith('.md'))
             or path == subdir + '/docs/reex/official-merge-log/official-baseline.json')
 
