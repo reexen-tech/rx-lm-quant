@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "upstream_url": "https://github.com/ggml-org/llama.cpp.git",
-  "accepted_upstream": "5e1d74043eb84f5f82471a1c5d4c8171a4c0fcba",
+  "accepted_upstream": "7df8b876b91208a86a6d792e1140b3deec14535b",
   "subdir": "llama.cpp",
-  "source_log": "20261009-5e1d740.md"
+  "source_log": "20261029-7df8b87.md"
 }

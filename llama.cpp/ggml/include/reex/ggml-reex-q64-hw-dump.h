@@ -5,6 +5,8 @@
 
 #ifdef GGML_USE_REEX_Q64
 
+#include "ggml.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -33,21 +35,21 @@ typedef struct reex_q64_hw_psum_record {
     float   output_f32;
 } reex_q64_hw_psum_record;
 
-const reex_q64_hw_dump_cfg * reex_q64_hw_dump_get_cfg(void);
-bool reex_q64_hw_dump_should_record(const char * tensor, int layer, int token);
+GGML_API const reex_q64_hw_dump_cfg * reex_q64_hw_dump_get_cfg(void);
+GGML_API bool reex_q64_hw_dump_should_record(const char * tensor, int layer, int token);
 
 /** Arm CUDA device buffer before MUL_MAT (cb_eval ask=true). */
-void reex_q64_hw_dump_matmul_begin(const char * name, int layer);
+GGML_API void reex_q64_hw_dump_matmul_begin(const char * name, int layer);
 
 /** Download psum + write case bins after MUL_MAT (cb_eval ask=false). */
-void reex_q64_hw_dump_matmul_end(
+GGML_API void reex_q64_hw_dump_matmul_end(
     const char * name, int layer,
     const void * weight_data, int64_t weight_bytes,
     const void * act_data, int64_t act_bytes,
     const float * output_data, int64_t output_count);
 
 /** Write run-level meta.json at process exit. */
-void reex_q64_hw_dump_flush(void);
+GGML_API void reex_q64_hw_dump_flush(void);
 
 /** CUDA backend: arm/disarm device dump buffers around MUL_MAT. */
 void ggml_reex_q64_hw_dump_arm(int max_m);

@@ -21,13 +21,13 @@
 #define GGML_REEX_HALF_PI_D 1.5707963267948966192313216916398
 #define GGML_REEX_LOG2_E_D  1.4426950408889634073599246810019
 
-extern bool ggml_trig_lut_initialized;
+GGML_API bool ggml_trig_lut_initialized;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-void ggml_init_trigonometric_lut_REEX(void);
+GGML_API void ggml_init_trigonometric_lut_REEX(void);
 
 #ifdef __cplusplus
 }

@@ -30,8 +30,8 @@ extern "C" {
 // s0 is 16-bit. Default new packs are bf16 (matches scale.pt scale.0);
 // historical GGUF without qserve.s0_dtype is fp16. Set from GGUF metadata
 // or QSERVE_S0_DTYPE=bf16|fp16.
-void ggml_qserve_set_s0_bf16(int enabled);
-int  ggml_qserve_s0_is_bf16(void);
+GGML_API void ggml_qserve_set_s0_bf16(int enabled);
+GGML_API int  ggml_qserve_s0_is_bf16(void);
 
 static inline float ggml_qserve_s0_to_f32(ggml_fp16_t bits) {
     if (ggml_qserve_s0_is_bf16()) {
@@ -72,17 +72,17 @@ GGML_QSERVE_STATIC_ASSERT(sizeof(block_qserve_kv4_128) == 2 + 2 + QK_QSERVE_KV4_
 
 void quantize_row_qserve_g64_ref(const float * GGML_RESTRICT x, block_qserve_g64 * GGML_RESTRICT y, int64_t k);
 void dequantize_row_qserve_g64(const block_qserve_g64 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
-size_t quantize_qserve_g64(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
+GGML_API size_t quantize_qserve_g64(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
                            int64_t nrow, int64_t n_per_row, const float * quant_weights);
 
 void quantize_row_qserve_kv4_ref(const float * GGML_RESTRICT x, block_qserve_kv4 * GGML_RESTRICT y, int64_t k);
 void dequantize_row_qserve_kv4(const block_qserve_kv4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
-size_t quantize_qserve_kv4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
+GGML_API size_t quantize_qserve_kv4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
                            int64_t nrow, int64_t n_per_row, const float * quant_weights);
 
 void quantize_row_qserve_kv4_128_ref(const float * GGML_RESTRICT x, block_qserve_kv4_128 * GGML_RESTRICT y, int64_t k);
 void dequantize_row_qserve_kv4_128(const block_qserve_kv4_128 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
-size_t quantize_qserve_kv4_128(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
+GGML_API size_t quantize_qserve_kv4_128(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
                                int64_t nrow, int64_t n_per_row, const float * quant_weights);
 
 #ifdef __cplusplus

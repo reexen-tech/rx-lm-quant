@@ -130,7 +130,7 @@ static inline float op_softplus(float x) {
 #ifdef GGML_REEX_LUT
     return (x > 20.0f) ? x : ggml_log_lut_mixed_fp16_f32_REEX(1.0f + ggml_exp_lut_mixed_fp16_f32_REEX(x));
 #else
-    return (x > 20.0f) ? x : logf(1.0f + expf(x));
+    return (x > 20.0f) ? x : log1pf(expf(x));
 #endif
 }
 
