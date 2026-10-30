@@ -226,7 +226,7 @@ static __device__ __forceinline__ float op_softplus(float x) {
 #ifdef GGML_REEX_LUT
     return x > 20.0f ? x : ggml_cuda_log_lut_mixed_fp16_reex(1.0f + ggml_cuda_exp_lut_mixed_fp16_reex(x));
 #else
-    return (x > 20.0f) ? x : logf(1.0f + expf(x));
+    return (x > 20.0f) ? x : log1pf(expf(x));
 #endif
 // === REEX END ===
 }
@@ -250,7 +250,7 @@ static __device__ __forceinline__ float op_ceil(float x) {
 }
 
 static __device__ __forceinline__ float op_round(float x) {
-    return round(x);
+    return roundf(x);
 }
 
 static __device__ __forceinline__ float op_trunc(float x) {

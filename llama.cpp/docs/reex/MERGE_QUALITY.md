@@ -4,7 +4,7 @@
 
 完整矩阵见 [MERGE_CONSTRAINTS.md](MERGE_CONSTRAINTS.md)。本文保留 Q4/Q8 产品质量评测口径；通过 `reex-upstream-sync` 执行的默认同步范围由用户收窄为一个小模型、一份数据、原始 F16/BF16 与 `Q8_0_64 --pure`，以 [小模型回归](../../skills/reex/reex-upstream-sync/references/model-regression.md) 为准。
 
-同步前须编译、量化、两组冒烟和 PPL 成功，并保存两份对应模型的 logits；同步后 BF16 对 BF16、Q8 对 Q8 计算 KL，不做基线自比。两组均要求 PPL 增幅 ≤1%、Mean KL ≤0.001（缓存估计负值按同量级绝对值容差）。本期参数及一次性 KL 放行见 [精度表](official-merge-log/20260916-e13469a-quality-compare.md)，该例外不改变默认门限。
+同步前须编译、量化、两组冒烟和 PPL 成功，并保存两份对应模型的 logits；同步后 BF16 对 BF16、Q8 对 Q8 计算 KL，不做基线自比。两组均要求 PPL 增幅 ≤1%、Mean KL ≤0.001（缓存估计负值按同量级绝对值容差）。本期参数及通过结果见 [20261029 精度表](official-merge-log/20261029-7df8b87-quality-compare.md)，无质量例外；[20260916 精度表](official-merge-log/20260916-e13469a-quality-compare.md) 的一次性 KL 放行仅适用于当期，不改变默认门限。
 
 编译、量化命令细节见 [REEX_Q64_USAGE.md](REEX_Q64_USAGE.md)。某一期数字见 [official-merge-log/](official-merge-log/README.md)。
 

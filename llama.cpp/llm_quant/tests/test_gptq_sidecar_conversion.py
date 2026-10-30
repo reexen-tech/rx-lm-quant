@@ -267,6 +267,86 @@ def test_qwen4exp_fused_indexer_sidecar_splits_and_restores(
         list(hf_model.modify_tensors(weight[:-1], source, 3))
 
 
+def test_qwen4exp_hc_sidecar_keeps_independent_packed_tensors(tmp_path: Path) -> None:
+    model = Qwen4ExpTextModel.__new__(Qwen4ExpTextModel)
+    model.hparams = {"layer_types": ["linear_attention"]}
+    model._merge_parts = {}
+    down_name = model.format_tensor_name(validator.gguf.MODEL_TENSOR.HC_ATTN_DOWN, 0)
+    inject_name = model.format_tensor_name(validator.gguf.MODEL_TENSOR.HC_ATTN_INJECT, 0)
+
+    entries = {}
+    weights = {}
+    for name, rows in ((down_name, 64), (inject_name, 4)):
+        codes = (torch.arange(rows * 64).reshape(rows, 64) % 255 - 127).to(torch.int8)
+        scales = (torch.arange(rows).reshape(rows, 1) + 1).to(torch.bfloat16)
+        entries[name] = {
+            "gguf_name": name,
+            "codes": codes,
+            "scales": scales,
+            "packed": Q8_0_64.pack(codes, scales),
+        }
+        weights[name] = Q8_0_64.dequantize(codes, scales)
+
+    adapter = GPTQGGUFAdapter(entries, Q8_0_64, model.hparams)
+    model._gptq_adapter = adapter
+    outputs = []
+    for name, weight in weights.items():
+        outputs.extend(model._merge_shared_input(name, weight, 0))
+
+    assert [name for name, _ in outputs] == [down_name, inject_name]
+    assert model._merge_parts == {}
+    for name, weight in outputs:
+        assert weight is weights[name]
+        assert tuple(weight.shape) == tuple(entries[name]["codes"].shape)
+
+    path = tmp_path / "hc-sidecar.gguf"
+    writer = validator.gguf.GGUFWriter(
+        path, validator.gguf.MODEL_ARCH_NAMES[model.model_arch]
+    )
+    try:
+        for name, weight in outputs:
+            assert adapter.emit_if_present(
+                writer=writer,
+                source_name=name,
+                gguf_name=name,
+                weight=weight,
+                old_dtype=weight.dtype,
+                max_name_len=64,
+            )
+        adapter.finish()
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+    finally:
+        writer.close()
+
+    tensors = {tensor.name: tensor for tensor in validator.gguf.GGUFReader(path).tensors}
+    assert set(tensors) == {down_name, inject_name}
+    for name, tensor in tensors.items():
+        assert tensor.tensor_type == validator.gguf.GGMLQuantizationType.Q8_0_64
+        assert tuple(tensor.shape) == tuple(reversed(weights[name].shape))
+        assert np.array_equal(tensor.data, entries[name]["packed"].numpy())
+
+
+def test_qwen4exp_hc_without_sidecar_still_merges_shared_input() -> None:
+    model = Qwen4ExpTextModel.__new__(Qwen4ExpTextModel)
+    model.hparams = {"layer_types": ["linear_attention"]}
+    model._gptq_adapter = None
+    model._merge_parts = {}
+    down_name = model.format_tensor_name(validator.gguf.MODEL_TENSOR.HC_ATTN_DOWN, 0)
+    inject_name = model.format_tensor_name(validator.gguf.MODEL_TENSOR.HC_ATTN_INJECT, 0)
+    merged_name = model.format_tensor_name(validator.gguf.MODEL_TENSOR.HC_ATTN_DOWN_INJECT, 0)
+    down = torch.arange(64 * 64, dtype=torch.float32).reshape(64, 64)
+    inject = torch.ones((4, 64), dtype=torch.float32)
+
+    assert list(model._merge_shared_input(down_name, down, 0)) == []
+    [(name, merged)] = list(model._merge_shared_input(inject_name, inject, 0))
+    assert name == merged_name
+    assert merged.shape == (68, 64)
+    assert torch.equal(merged, torch.cat((down, inject), dim=0))
+    assert model._merge_parts == {}
+
+
 def test_validator_accepts_text_only_qwen35_projection_names(tmp_path: Path, monkeypatch) -> None:
     codes = (torch.arange(2 * 64).reshape(2, 64) % 16 - 8).to(torch.int8)
     scales = torch.ones((2, 1), dtype=torch.float16)

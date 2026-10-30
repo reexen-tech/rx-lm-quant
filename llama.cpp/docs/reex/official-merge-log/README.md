@@ -12,11 +12,12 @@
 
 | 期次 | 目标官方 | 内部基线 | 旧官方参照 | 状态 |
 |------|----------|----------|------------|------|
+| [20261029-7df8b87](20261029-7df8b87.md) | `7df8b87` | `rx-lm-quant@a8ad29a` (`auto-upstream-sync`) | `5e1d740` | 已完成并接纳；19 项门禁全部通过，12 个侧车测试通过，无例外 |
 | [20261009-5e1d740](20261009-5e1d740.md) | `5e1d740` | `rx-lm-quant@5094db7` (`auto-upstream-sync`) | `e13469a` | 已完成并接纳；18 项门禁全部通过，无例外 |
 | [20260916-e13469a](20260916-e13469a.md) | `e13469a` | `rx-lm-quant@a1229ff` (`auto-upstream-sync`) | `ece963f` | 已完成并接纳；GDN KL 本次例外放行 |
 | [20260816-ece963f](20260816-ece963f.md) | `ece963f` | `rx-lm-quant@1b1ed20` (`tmp-merge`) | `e583f3b` | 已接纳（上一轮官方基线） |
 
-精度表：[20261009-5e1d740-quality-compare.md](20261009-5e1d740-quality-compare.md)；上一期：[20260916-e13469a-quality-compare.md](20260916-e13469a-quality-compare.md)。
+精度表：[20261029-7df8b87-quality-compare.md](20261029-7df8b87-quality-compare.md)；上一期：[20261009-5e1d740-quality-compare.md](20261009-5e1d740-quality-compare.md)。20260916 的限定 KL 例外仅适用于当期，不影响后续默认门限。
 
 ## 新开一期
 
