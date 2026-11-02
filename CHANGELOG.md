@@ -18,6 +18,8 @@
 
 ### Fixed
 
+- 修复 GLM-ASR-Nano-2512 新版 `GlmAsrForConditionalGeneration` checkpoint 的语言解码器
+  转换注册和 tokenizer 路由，支持基础 block-64 量化；音频编码器与 `mmproj` 不包含在该产物中。
 - 公共 build/runtime 为任意数值 UID 提供可覆盖的用户名和临时 HOME 默认值，避免非 root 模型流程查询不存在的 passwd 用户时失败。
 - 修复 Python 3.10 下发布、环境构建与验收、环境导出与加载入口省略变体时的参数解析错误，
   恢复默认处理 `cu118`、`cu126`、`cu130` 的行为。

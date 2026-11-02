@@ -23,11 +23,20 @@
 
 ## 修改规则
 
-往官方树上加能力时按下面做。目标是：开关关掉后热路径仍等于官方；下次合官方时能按标记把增量贴回去。
+往官方树上加能力时按下面做。目标是：原生运行时扩展关闭后与官方等价，未选择新离线策略时保持既有行为，并能在下次合官方时按标记移植增量。隔离方式按代码实际参与的执行路径确定，不只看文件名、语言或「离线」标签。
 
-**1. 新功能必须有宏开关。** 在 `ggml/CMakeLists.txt` 或根 `CMakeLists.txt` 登记选项，默认 OFF。产品例外默认 ON：`GGML_USE_REEX_Q64`、`GGML_REEX_LUT`、`GGML_REEX_LUT_SFU`、`GGML_REEX_LUT_SFU_TANH`、`GGML_REEX_LUT_DIV_HIGH_PRECISION`、`GGML_REEX_BF16_PIPELINE`、`GGML_REEX_GDN_STEP_BF16`、`GGML_REEX_BF16_SCALE`、`REEX_SAGE_A8W8`。实现、头文件、CMake 源文件列表都包在对应宏里。关开关时：能编过；CPU/CUDA 热路径与官方等价；不得泄漏 `reex` / `REEX` 符号到官方路径。
+**1. 原生运行时扩展必须有编译开关，离线工具按入口和产物隔离。** 新增 kernel、算子、数值/精度路径、计算图、模型加载或运行时预处理等原生能力，在 `ggml/CMakeLists.txt` 或根 `CMakeLists.txt` 登记选项，默认 OFF。即使新图只由特定模型架构触发，原生实现仍受此规则约束。产品例外默认 ON：`GGML_USE_REEX_Q64`、`GGML_REEX_LUT`、`GGML_REEX_LUT_SFU`、`GGML_REEX_LUT_SFU_TANH`、`GGML_REEX_LUT_DIV_HIGH_PRECISION`、`GGML_REEX_BF16_PIPELINE`、`GGML_REEX_GDN_STEP_BF16`、`GGML_REEX_BF16_SCALE`、`REEX_SAGE_A8W8`；本规则不改变这些既有默认值。实现、头文件、注册/分发和 CMake 源文件列表都由对应开关控制。关闭后须能编译、原生运行时与官方等价，不得把 `reex` / `REEX` 符号或行为泄漏到关闭后的官方执行路径。
 
-**例外：只加 CLI / 运行时参数、且默认关闭时，可以不包 CMake 宏。** 不传该参数时行为必须等于官方。实现仍进 `reex_*` 文件，官方文件只留带 `REEX BEGIN/END` 的短接缝。不要用「默认关的 CLI」去绕过 kernel / 库热路径的宏要求。
+| 变更范围 | 隔离要求 | 默认行为与验收 |
+| --- | --- | --- |
+| 编译进原生运行时的计算、加载、分发或预处理扩展 | 默认 OFF 的编译开关；必要时另加运行时参数 | 开关关闭后与官方等价，既有产品例外另列 |
+| 仅增加 CLI/评测流程，未新增或替换共享原生运行路径 | 可通过默认关闭的参数或独立命令选择，无需为流程额外增加 CMake 宏 | 未选择时沿用原行为；不能借此绕过上一行的要求 |
+| 纯离线 Python、转换/量化/校准脚本、模型 adapter | 不要求 CMake 开关；通过独立入口、显式参数或精确的新模型架构选择 | 不覆盖旧注册、不隐式改变既有输入的格式/精度策略；检查生成产物与基线 |
+| 独立 C++ 离线工具 | 可用默认 OFF 的 target 构建选项控制工具及额外依赖，无需逐函数再包宏 | 未构建/未运行时不改变推理；若同时修改共享原生运行路径，相关修改仍按第一行处理 |
+
+纯 Python 的运行时逻辑也须隔离新行为，但不因其在运行时执行就引入无效的 CMake 宏。离线工具若在导入或调用时修改全局数值设置、运行时依赖或共享注册，其影响须按实际执行范围评估。
+
+新精度、格式或量化策略改变既有离线行为时，应显式选择并保持兼容入口。修复已确认的错误不要求永久保留错误默认值，也不机械新增开关；须说明影响、提供修复前后回归，失效受影响缓存并重建相应产物和基线，见规则 8。
 
 **2. 能新建文件就新建，放到** `reex/`**。** 算法、表、kernel、工具、测试不要摊进官方 `.c/.cu`。按层放：
 
@@ -40,7 +49,7 @@
 | 工具 / 测试 / 文档 / 技能 | `tools/reex*`、`tests/reex/`、`docs/reex/`、`scripts/reex/`、`skills/reex/` |
 | Python 量化包      | 根目录`llm_quant/`、`vision_quant/`（与官方转换器并列，不进 `reex/`）                    |
 
-文件名用 `reex_*` 或 `ggml-reex-*`。新文件在对应 `CMakeLists.txt` 里按开关加入编译。
+文件名用 `reex_*` 或 `ggml-reex-*`。原生运行时新文件在对应 `CMakeLists.txt` 中按能力开关加入编译；独立原生工具按 target 控制。Python/脚本不需要为此增加 CMake 登记或伪宏。
 
 **3. 只有必须和官方源码耦合时才改官方文件。** **接缝**：类型表、op 分发、`supports_op`、计算图、CLI、量化/加载。接缝尽量短，官方文件里只留 include、表项、`#ifdef` 分支、一次函数调用；大块逻辑放回 `reex/`。
 
@@ -54,13 +63,20 @@
 // === REEX END ===
 ```
 
-模块多时用 `REEX` / `REEX_Q64` / `REEX_TURBOQUANT` 区分。BEGIN 和 END 必须成对；不要只改官方代码不打标记。合官方时以目标官方为底稿，再按这些块移植。
+模块多时用 `REEX` / `REEX_Q64` / `REEX_TURBOQUANT` 区分。BEGIN 和 END 必须成对；Python 和无需编译开关的离线接缝也要标记，但不要求添加 `#ifdef`。不要只改官方代码不打标记。合官方时以目标官方为底稿，再按这些块移植。
 
 **5. 热路径替换写在调用点，不要新造通用包装。** 例如 LUT：每个 `expf`/`rsqrtf` 用 `#ifdef GGML_REEX_LUT` 直接调 `ggml_*_lut_*_REEX`，`#else` 走 native。不要再加一层 `GGML_EXPF` / `REEX_CPU_RSQRT` 之类全文件包装。官方已有的接缝宏（如 FATTN 里的 `FATTN_EXPF`）沿用，不另起一套。
 
 **6. 公开 ABI 和类型号。** `include/llama.h` 不增加内部 ftype。TurboQuant / Q64 / Q16_0 使用 500–530 私有号段，其中 `Q16_0=530`；具体分段见下表，C / 私有 `llama_ftype` / Python 必须同号。`ggml.h` 里占位的 `ggml_type` / `GGML_OP_REEX_WHT` 可以不包 ifdef（关开关时 ID 仍占位），但实现必须包开关。
 
 **7. 改完同步这份清单。** 新模块补「做什么 / 自有文件 / 官方接缝」；只动接缝就更新对应表。开关表、合官方优先文件列表一并改。
+
+**8. 离线产物属于评测和使用合同。** 离线源码不参与推理、且模型文件、运行时、输入和配置都保持冻结时，单独修改离线源码不会自行改变该模型的数值路径。重新转换/量化/校准后，张量映射、dtype、量化 scale/布局、tokenizer、processor 或元数据可能变化，必须重新验证，不能宣称「离线改动不影响基线」。
+
+- 比较运行时变更时使用冻结的模型与数据；比较转换/量化变更时从相同源模型和数据独立生成候选，保留原基线，分别报告产物和数值差异，不能混用两种口径。
+- 记录源权重/配置/数据、实际入口及导入模块的代码身份、有效参数、随机设置、格式/schema、tensor/dtype/scale 合同、产物内容 SHA 和配对关系。文件名相同不代表同一产物；纯元数据变化与数值变化应区分说明。
+- 未选择新策略的既有输入要有兼容回归；已确认的错误修复按修复后的语义验收并说明旧产物是否需重建。重新生成的产物须验证格式兼容、加载、推理和适用的 PPL/logits 或 ASR 指标。
+- 缓存必须覆盖实际实现依赖和产物身份；尚未覆盖时显式失效受影响缓存、使用新输出位置或强制重建，再核验内容 SHA。当前 `hf_convert` 签名没有直接覆盖全部导入的 `conversion/*.py` / `gguf-py`，不能仅以缓存命中代替验证；本规则未宣称该缓存缺口已经修复。
 
 ---
 
@@ -591,6 +607,31 @@ ISWA wrapper 提前跳过 attention。
 
 ---
 
+## GLM-ASR 语言解码器离线转换
+
+**做什么。** 为新版 `GlmAsrForConditionalGeneration` checkpoint 接入现有 Llama
+文本转换器及 GLM tokenizer 导出，用于语言解码器的 BF16 转换和基础 block-64
+量化。复用既有语言权重前缀归一化和多模态张量过滤，不导出音频编码器或投影层。
+旧版 `GlmasrModel` 的 tokenizer 路径保持不变。
+
+这是按精确新模型架构选择的离线 Python 适配，无需 CMake 开关或额外 CLI 开关，
+不修改原生运行时、公开 ABI 或类型号。完整音频 BF16/Q8/Q4 尚待实施，
+不能据此宣称完整 ASR 已支持。
+
+**自有文件。**
+
+- `llm_quant/tests/test_glmasr_conversion.py`：覆盖无嵌套 architectures 时的新版模型解析、语言权重前缀处理、音频/投影张量排除和新旧 tokenizer 路由。
+
+**官方接缝。** 三处均使用成对 `REEX_GLM_ASR BEGIN/END` 标记：
+
+- `conversion/__init__.py`：`TEXT_MODEL_MAP` 将新版架构路由到 `llama` 模块。
+- `conversion/llama.py`：`LlamaModel` 注册新版架构；`set_vocab()` 对新版架构复用 `_set_vocab_glmedge()`，保留旧架构分支。
+
+验证范围：已完成三个聚焦测试，以及当前模型语言解码器的 BF16/Q8 转换和 H200
+短前向冒烟；不包含完整 ASR、识别精度或 HF 数值对齐验收。
+
+---
+
 ## llm_quant、vision_quant 与 GGUF sidecar
 
 **做什么。** 官方 `convert_hf_to_gguf` 之前的文本塔与视觉塔权重量化预处理；
@@ -757,6 +798,9 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 
 运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`LLAMA_REEX_PAD_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype`、`--vision-quant-pad`。
 
+离线架构选择（不进 CMake）：`GlmAsrForConditionalGeneration` 语言解码器转换，
+由输入模型的精确架构选择，不新增 CLI 或原生编译开关。
+
 ---
 
 ## 合官方时优先看的接缝文件
@@ -771,11 +815,11 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 6. `src/models/models.h`（GDN 归一化 helper）、`qwen35.cpp`、`qwen35moe.cpp`、`qwen3next.cpp`、`qwen3moe.cpp`、`delta-net-base.cpp`
 7. `common/arg.cpp`、`common/common.cpp`、`common/debug.cpp`、`common/common.h`
 8. `tools/CMakeLists.txt`、`tools/quantize/quantize.cpp`、`tools/perplexity/perplexity.cpp`、`tools/perplexity/CMakeLists.txt`
-9. `conversion/base.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
+9. `conversion/base.py`、`conversion/__init__.py`、`conversion/llama.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
 11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
 
-更新日期：2026-10-09。
+更新日期：2026-11-02。
 
 ## 2026-09-16 上游同步的接口迁移
 

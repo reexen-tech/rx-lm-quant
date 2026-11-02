@@ -116,6 +116,9 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "Glm4vForConditionalGeneration": "glm",
     "Glm4vMoeForConditionalGeneration": "glm",
     "Glm5NextForConditionalGeneration": "glm",
+    # === REEX_GLM_ASR BEGIN: route modern GLM-ASR text checkpoints to Llama ===
+    "GlmAsrForConditionalGeneration": "llama",
+    # === REEX_GLM_ASR END ===
     "GlmForCausalLM": "chatglm",
     "GlmMoeDsaForCausalLM": "glm",
     "GlmOcrForConditionalGeneration": "glm",
