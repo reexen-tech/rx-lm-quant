@@ -4,6 +4,9 @@
 
 本文档是项目入口，说明支持范围、产物语义和使用流程。算法原理、实现细节和完整使用方法见 [`docs/`](docs/)。实验记录和评测结果不在 README 中维护。
 
+现代 GLM-ASR-Nano 的两份 BF16 GGUF 离线导出与结构验证见
+[`glmasr_nano/README.md`](glmasr_nano/README.md)；它不表示原生音频推理或完整 ASR 已通过。
+
 ## 1. 能力范围
 
 | 方法 | 作用 | 直接产物 | 后续步骤 |

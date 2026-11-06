@@ -132,6 +132,18 @@ if (CUDAToolkit_FOUND)
     # unconditional, so its implementation belongs to the core CUDA source set.
     list(APPEND GGML_SOURCES_CUDA reex/reex_q16_0.cu)
 
+    # === REEX BEGIN: explicitly selected precise math for audio adapters ===
+    if (REEX_AUDIO_ADAPTERS)
+        list(APPEND GGML_HEADERS_CUDA reex/reex_precise_trig.cuh ../../include/reex/ggml-reex-precise-trig.h
+            reex/reex_softmax_f32.cuh ../../include/reex/ggml-reex-softmax-f32.h reex/reex_softmax_f32.LICENSE
+            reex/reex_layer_norm_f32.cuh ../../include/reex/ggml-reex-layer-norm-f32.h)
+        list(APPEND GGML_SOURCES_CUDA reex/reex_softmax_f32.cu reex/reex_layer_norm_f32.cu)
+        set_source_files_properties(reex/reex_softmax_f32.cu PROPERTIES COMPILE_OPTIONS "--ftz=false")
+        set_source_files_properties(reex/reex_layer_norm_f32.cu PROPERTIES
+            COMPILE_OPTIONS "--ftz=false;--prec-div=true;--prec-sqrt=true")
+    endif()
+    # === REEX END ===
+
     if (GGML_REEX_LUT)
         list(APPEND GGML_SOURCES_CUDA reex/reex_lut.cu)
     endif()
@@ -204,6 +216,10 @@ if (CUDAToolkit_FOUND)
                             )
 
 # === REEX BEGIN: feature switches are target-local and fully isolatable ===
+    if (REEX_AUDIO_ADAPTERS)
+        target_compile_definitions(ggml-cuda PRIVATE REEX_AUDIO_ADAPTERS)
+    endif()
+
     if (GGML_USE_REEX_Q64)
         target_compile_definitions(ggml-cuda PRIVATE GGML_USE_REEX_Q64)
     endif()

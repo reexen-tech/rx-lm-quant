@@ -354,6 +354,9 @@ MMPROJ_MODEL_MAP: dict[str, str] = {
     "Glm5vForConditionalGeneration": "kimivl",
     "GlmOcrForConditionalGeneration": "qwen3vl",
     "GlmasrModel": "ultravox",
+    # === REEX BEGIN: exact modern GLM-ASR audio architecture ===
+    "GlmAsrForConditionalGeneration": "ultravox",
+    # === REEX END ===
     "Granite4VisionForConditionalGeneration": "granite",
     "GraniteSpeechForConditionalGeneration": "granite",
     "GraniteSpeechPlusForConditionalGeneration": "granite",

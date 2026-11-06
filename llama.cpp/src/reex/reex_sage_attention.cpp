@@ -91,7 +91,7 @@ void reex_sage_stamp_meta(ggml_tensor * node, int layout, int il, bool swa) {
 }
 
 void reex_sage_tag_mm(ggml_tensor * tensor, reex_sage_mm_kind kind, float q_scale_input) {
-    if (tensor == nullptr || tensor->op != GGML_OP_MUL_MAT || kind == REEX_SAGE_MM_PLAIN) {
+    if (!reex_sage_a8w8_enabled() || tensor == nullptr || tensor->op != GGML_OP_MUL_MAT || kind == REEX_SAGE_MM_PLAIN) {
         return;
     }
     const int32_t tag = int32_t(kind);

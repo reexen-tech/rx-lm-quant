@@ -1,0 +1,51 @@
+{
+  "schema": "glmasr-asr-text-policy-v4",
+  "normalization": "glmasr-engineering-text-v4-r1",
+  "revision": "V4-R1: proved numeric candidate containment and local literal conflict preservation",
+  "unit_version": "canonical-text-character-word-mixed-v1",
+  "scope": "Offline CER/WER/MER contract implementation pending independent review",
+  "numerical_equivalence_principle_confirmed": true,
+  "quality_budget_approved": false,
+  "formal_gate_enabled": false,
+  "step_order": [
+    "finite v2 mapping and NFC; explicit language/profile whitespace and ASCII-case rules",
+    "independent r1 finite exact numeric parsing and original ambiguous structure retention",
+    "render exact terminating decimal and explicit literal unit into readable canonical text",
+    "escape literal backslash; CER-only protected numeric whitespace uses printable backslash-s",
+    "split canonical text into actual character, whitespace word, or mixed script units",
+    "per-record RapidFuzz unit-cost minimum edit alignment and corpus micro sums"
+  ],
+  "canonical_numbers": {
+    "value": "Exact finite ASCII decimal, no float/epsilon, redundant decimal zeros removed; negative zero retained",
+    "zh": "Decimal adjacent to explicit Chinese literal unit; percentage uses %, calendar uses 年; 9.2% is four CER characters, 965000000元 is ten characters",
+    "en": "Decimal separated by a space from literal English unit, except % adjacent; 3 yuan is two whitespace words",
+    "zh-en": "Shared mixed base, Chinese and English finite grammar independently parsed; common currency/percentage types use fixed canonical units, other literal units are not translated",
+    "ambiguity": "Dates, identifiers, unknown syntax and NP1 lexical contexts retain their literal representation and diagnostic provenance"
+  },
+  "canonical_escaping": {
+    "literal_backslash": "Each input backslash becomes two printable backslashes before structural escaping",
+    "zh_protected_numeric_space": "A meaningful whitespace run inside a retained numeric opaque fragment becomes printable backslash-s; ordinary Chinese word-segmentation whitespace is removed",
+    "en_and_zh-en": "Retained numeric whitespace stays a real canonical word boundary",
+    "counting": "Escapes consist of actual canonical text code points, never one metadata/opaque atom; literal escape spellings cannot collide with structural escapes"
+  },
+  "candidate_resolution": {
+    "scope": "Strict-overlap connected components of independent numeric candidates; touching spans remain separate",
+    "same_span": "Deduplicate only equal type/kind/unit/exact rational value/negative-zero status and canonical text; preserve all grammar sources",
+    "containment": "A unique complete candidate must contain every other interpretation. Each different-span inner must be a unitless scalar covering the complete coefficient source span; known SCALES ratio, exact value multiplication and sign/negative-zero must agree",
+    "complete_interpretation": "Keep complete kind/unit/context and magnitude; choosing the longest span alone is insufficient",
+    "conflict": "Crossing spans, same-span different semantics or unproved containment retain the local component's base text and unsupported diagnostics, never a whole-sentence exemption or an exception for otherwise valid text",
+    "coordinates": "Only the emitted complete/literal component gets actual canonical offsets; un-emitted contributors retain source coordinates and represented_by proof, not invented canonical substrings"
+  },
+  "counting": {
+    "zh": "CER: every non-whitespace Unicode code point in canonical text, including rendered numbers and preserved symbols",
+    "en": "WER: nonempty whitespace-delimited canonical words, apostrophe/hyphen handling inherited from finite v2",
+    "zh-en": "MER: one mixed sequence; Han and unknown symbols are individual code points; Latin/digit runs are words with internal apostrophes/decimal points; signed numeric runs may end in %; whitespace separates words",
+    "selection": "Explicit frozen language zh/en/zh-en, never inferred from prediction; current real manifests remain monolingual zh/en",
+    "raw": "Separate unchanged NFC/whitespace literal auxiliary results; not a replacement for primary metrics"
+  },
+  "aggregation": "per-record minimum S/D/I then corpus sum-errors / sum-reference-units",
+  "rates": "rate is a ratio; rate_percent is 100*rate; insertion rates can exceed 100% and are not clipped",
+  "empty": "Empty hypothesis is full deletion; empty normalized reference explicitly rejects scoring and is not silently excluded",
+  "provenance": "Typed numeric analysis is diagnostic only; final units are real strings. Each final unit binds canonical text offsets and base-v2 source offsets, allowing many rendered characters per numeric source span.",
+  "limits": "MER rules are synthetically verified only; no new mixed audio dataset or real MER recognition-quality claim"
+}

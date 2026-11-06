@@ -84,6 +84,11 @@ class GlmASRWhisperEncoderModel(MmprojModel):
         yield from super().modify_tensors(data_torch, name, bid)
 
 
+# === REEX BEGIN: register the separate modern GLM-ASR audio converter ===
+from llm_quant.glmasr_nano.converter import GlmAsrNanoAudioModel  # noqa: E402, F401
+# === REEX END ===
+
+
 @ModelBase.register("Qwen2AudioForConditionalGeneration")
 @ModelBase.example("Qwen/Qwen2-Audio-7B-Instruct")
 class WhisperEncoderModel(MmprojModel):

@@ -562,6 +562,10 @@ F16 上传，不随 `vision_bf16_pipeline` 把 mask 改成 BF16；K/V dtype 独�
 - 公共头：`ggml/include/ggml-reex-sage.h`（1a per-channel V side-store 的 C API）
 - CUDA：`ggml/src/ggml-cuda/reex/reex_sage_*.cu/.cuh`，含 `reex_sage_fused_decode_1a.cu`、`reex_sage_v_pc_*.cu/.cuh/.cpp`
 - llama 上层：`src/reex/reex_sage_attention.cpp/.h`
+- 运行时关闭时，`reex_sage_tag_mm`不再给普通矩阵乘写Sage标签，修复编译ON/运行OFF的
+  eager attention误分发；运行ON的标签合同不变，不放宽CUDA strict fallback。
+  `tests/reex/src/test-reex-sage-runtime-gate.cpp`直接验证实际helper，独立兼容测试选项下
+  登记target，以独立进程覆盖环境变量状态，不修改共享图或公开ABI。
 
 **官方接缝。**
 
@@ -607,28 +611,156 @@ ISWA wrapper 提前跳过 attention。
 
 ---
 
-## GLM-ASR 语言解码器离线转换
+## GLM-ASR 离线转换与结构验证
 
 **做什么。** 为新版 `GlmAsrForConditionalGeneration` checkpoint 接入现有 Llama
 文本转换器及 GLM tokenizer 导出，用于语言解码器的 BF16 转换和基础 block-64
 量化。复用既有语言权重前缀归一化和多模态张量过滤，不导出音频编码器或投影层。
 旧版 `GlmasrModel` 的 tokenizer 路径保持不变。
 
-这是按精确新模型架构选择的离线 Python 适配，无需 CMake 开关或额外 CLI 开关，
-不修改原生运行时、公开 ABI 或类型号。完整音频 BF16/Q8/Q4 尚待实施，
-不能据此宣称完整 ASR 已支持。
+现代音频由独立 `llm_quant/glmasr_nano/converter.py` 精确注册，使用新版 `glmasr_nano`
+projector 类型，保持旧 GLMA 分支不变。全部 490 个音频/投影张量使用 BF16，保留源形状
+和 split-half partial RoPE；元数据记录 mel/分窗/有效长度、头及旋转维、stack、projector
+和文本边界 token 合同，不写虚构的旧权重。
+
+显式 `python -m llm_quant.glmasr_nano.export` 入口通过不注册的 Llama 子类和现代音频
+converter 生成全 BF16 配对；普通文本转换行为保持原样。两文件记录相同内容身份及
+兼容版本，源输入覆盖权重/配置/tokenizer/processor/template 和实际消费的模型卡等；
+独立 verifier 检查完整映射、shape、dtype、逐字节内容、配对身份以及缺失/损坏负例。
+
+验证器另从源 tokenizer JSON/config/template 独立派生实际词表、merge、token 类型、
+预处理及特殊 ID/停止集合，核对导出的内容而非只核对源摘要；仅允许已支持的模型
+计算语义与等效默认值，拒绝未经支持的 RoPE/causal/全局采样或精度覆盖，普通已知
+`general` 描述字段可保留。显式现代配对导出使用 `glm4` BPE pre 和第三停止 ID 的
+EOM 标记，旧产物须用增强后的验证器重新检查，不能沿用旧结构报告判定完整语义
+。
+
+这些是离线 Python 适配，无需 CMake 开关，不修改原生运行时、公开 ABI 或类型号。
+`REEX_GLM_ASR_NANO` 是已冻结 M1 配对元数据中的历史身份字符串，不是编译选项；
+原生模块采用下述通用音频适配能力，低比特音频 plan 和完整 ASR 尚待实施。
 
 **自有文件。**
 
 - `llm_quant/tests/test_glmasr_conversion.py`：覆盖无嵌套 architectures 时的新版模型解析、语言权重前缀处理、音频/投影张量排除和新旧 tokenizer 路由。
+- `llm_quant/glmasr_nano/`：现代音频 converter、源/配对合同、显式 BF16 export、独立 GGUF/source verifier 和使用说明；`tokenizer_validation.py` 负责源到实际 tokenizer 内容，`model_semantics.py` 负责受支持计算语义与覆盖字段边界。
+- `llm_quant/tests/test_glmasr_audio_conversion.py`、`test_glmasr_contract.py`：完整音频映射、BF16 存储和依赖/配对身份回归；仓库根 `tests/test_glmasr_pair_validation.py` 覆盖独立解析、结构/字节和损坏/错配负例。
+- 仓库根 `tests/test_glmasr_tokenizer_validation.py`、`test_glmasr_model_semantics.py`：在源/配对摘要和权重不变时篡改实际 GGUF tokenizer/计算字段，覆盖合法描述与等效默认、错误类型及 CLI 结构化拒绝。
+- `llm_quant/glmasr_nano/metrics.py`、`data_identity.py`、`normalization_v2.json` 及 `llm_quant/tests/test_glmasr_metrics.py`：人工标签 CER/WER 的 schema v2 计分和配对；绑定预期manifest、来源、顺序、实际音频/PCM和人工参考身份。有限规范化v2使用NFC、明确全半角/引号映射、ASCII英文大小写及保护数字的句读白名单，保留原样辅助结果；旧v1提案/结果保留。重复序列化身份严格比较类型，必需实现/Unicode/政策/代码身份不可缺失。按split/语言/子集汇总主/辅助S/D/I、可大于1的rate及配对新增/减少错误数；模型/预测可不同。政策已由M4开发合同确认，实际代码待审，质量预算未批准。
+- `llm_quant/glmasr_nano/numeric_equivalence.py`、`normalization_v3.json`、`metrics_v3.py`、`critical_spans_v3.py`：
+  显式离线数值等价版本，使用精确有理数、类型/单位和局部歧义保留；人工标签、HF/native一致性和关键span共用typed单位。
+  `v3-numeric-r1`对中文单位增加有限数量语境，拒绝将词内形似单位前缀直接当量值；原始有符号/带单位列表及畸形小数在v2句读处理前局部保留。
+  正常中文人工分词空白兼容；旧v2与历史v3结果保留，修复后重绑实现闭包、参考标注和新候选，不沿用旧accepted。
+  `text_normalization_v4.py`、`normalization_v4.json`、`metrics_v4.py`、`critical_spans_v4.py`提供独立v4字/词/MER合同：
+  对称数值预处理生成可读规范文本，实际字符/词序列使用固定RapidFuzz最小编辑和corpus micro；typed元数据不作一个CER字。
+  显式mixed base profile复用有限数字解析器，默认旧v2/r1入口不变；保护空白/字面转义有碰撞控制，原始结果/身份保留。
+  formal显式选择v4并绑定计数合同、规范坐标及新候选，旧v2/v3保持；MER仅合成验证，不代表真实混合识别质量通过。
+  `v4-r1`对双语数字候选按重叠分量进行语义去重与完整系数/倍率包含证明，完整单位/语境及所有来源保留；
+  无法证明的冲突局部字面保留为unsupported，不让合法MER数量表达因内部候选重叠异常，也不伪造未输出候选的canonical坐标。
+  原始/v2/新文本、单位分母/对齐/解析依据及未支持片段均保留，旧v2源码和默认行为不变。
+  `acceptance`通过bundle.evaluation_version显式选择，并核对完整实现闭包、迁移标注及新四卡身份；原生数学/权重/二进制不改。
+  新实现及基于冻结dev输出的重算待审，不自批预算、一致率阈值、姓名风险或holdout。
+- `llm_quant/glmasr_nano/acceptance/`：独立正式合同、HF worker、全覆盖计分/逐occurrence关键
+  消费者及无加载计划入口。复用已审有限规范化、身份和对齐核心；批准、真实确认来源、
+  预算/姓名事实与风险、独立审查、数据/标注/模型/代码/构建/配置任一缺失或变化均拒绝。
+  dry-run只核验元数据/SHA并输出计划，不导入推理引擎或调用driver；合成授权不能执行推理。
+  参考侧提案和未来输出歧义的人工裁决分开，所有生产模板保持未批准，不改旧dev入口语义。
+  HF源目录当前文件集合与冻结清单exact、native有效配置含环境完整匹配；人工输出裁决的确认
+  来源绑定完整record摘要，包含group/候选/对齐/理由及人类字段，不能跨配置重放。
+  `host_environment.py`将实际host解释器物理路径/字节SHA、Python/Unicode、无子进程平台指纹、
+  实现及字节序与冻结合同核对；runner及score读取producer前核验，observer/score使用已验解释器。
+  host合同的schema检查可用于HF容器，但实际host核验只在host入口执行，不要求容器Python等于host。
 
-**官方接缝。** 三处均使用成对 `REEX_GLM_ASR BEGIN/END` 标记：
+**官方接缝。** decoder 使用成对 `REEX_GLM_ASR BEGIN/END`；新增 mmproj 注册使用通用成对 `REEX BEGIN/END` 标记：
 
 - `conversion/__init__.py`：`TEXT_MODEL_MAP` 将新版架构路由到 `llama` 模块。
 - `conversion/llama.py`：`LlamaModel` 注册新版架构；`set_vocab()` 对新版架构复用 `_set_vocab_glmedge()`，保留旧架构分支。
+- `conversion/__init__.py` 的 `MMPROJ_MODEL_MAP` 和 `conversion/ultravox.py`：以最短注册表项/import 接入自有现代音频模块，不扩写旧 GLMA 实现。
 
-验证范围：已完成三个聚焦测试，以及当前模型语言解码器的 BF16/Q8 转换和 H200
-短前向冒烟；不包含完整 ASR、识别精度或 HF 数值对齐验收。
+验证范围：decoder 既有 BF16/Q8 短前向证据与新增离线结构验证分别记录；现代 BF16
+配对的结构/存储不代表原生图、完整 ASR、识别精度或 HF 数值对齐已验收。
+
+---
+
+## 原生音频适配模块
+
+**做什么。** 通用能力选项 `REEX_AUDIO_ADAPTERS` 默认 OFF，隔离新增音频 loader 和
+计算图适配模块。当前实现现代 GLM-ASR 的 BF16 存储验证、Conv1d、LayerNorm、精确
+GELU、partial split-half RoPE、全窗口非因果 attention、四帧 stack 和两层 projector。
+RoPE 频率按源公式分别做 F32 power 和 reciprocal；旋转表显式选择准确 sin/cos。
+CUDA attention 显式选择 F32 warp softmax；仿射 LayerNorm 使用源顺序 Welford 统计和
+FMA。它们通过私有 op 参数标记选择，普通节点保留既有路径；未扩展公开 op/type ABI。
+激活使用 F32 临时容器，在 HF 对应边界显式 BF16 RNE；H200 GEMM 使用 BF16 操作数
+与 F32 累加，LayerNorm/非线性等在 F32 容器中计算，并非全链路 BF16 算子。
+权重保持 BF16，不覆盖旧 GLMA 的绝对位置、额外 norm 或 BOI/EOI 行为。当前阶段使用
+固定 mel 图另由 M3 输入适配接入波形与文本边界；不包括完整生成、ASR 质量或低比特音频执行。
+
+**自有文件。** `tools/reex_mtmd/reex_glmasr_nano_loader.{h,cpp}` 核验完整 490 张量及
+语义/配对声明，加载独有头部。现代入口在同一已打开输入流上校验实际文件长度与全部
+payload 末端，并逐次检查 host/device 上传前的读取完整性，拒绝截断及 offset 溢出；
+纯 metadata 测试仍独立于实际 payload 校验。`reex_glmasr_nano_graph.{h,cpp}` 实现图和舍入边界；
+`reex_glmasr_nano_probe.cpp` 导出固定 mel 检查点；`reex_glmasr_nano_loader_test.cpp`
+覆盖合法及篡改合同。独立回归工具 `reex_audio_adapter_regression.cpp` 由另一默认 OFF
+的 `REEX_AUDIO_ADAPTER_TESTS` 控制，可在适配能力关闭时构建，不参与共享运行路径。
+准确三角函数定义在 `ggml/include/reex/ggml-reex-precise-trig.h` 和
+`ggml/src/ggml-cuda/reex/reex_precise_trig.cuh`；F32 softmax 和仿射 LayerNorm 分别在
+`ggml-reex-softmax-f32.h`、`ggml-reex-layer-norm-f32.h` 及 CUDA 自有
+`reex_softmax_f32.{cu,cuh}`、`reex_layer_norm_f32.{cu,cuh}`。
+两份规约实现保留对应 PyTorch 源码的 BSD 归属，许可证在相邻
+`reex_softmax_f32.LICENSE`。softmax 的自有 CUDA 文件关闭 FTZ；LayerNorm 自有文件
+另启准确 division/sqrt，不改变其他 CUDA 文件的编译精度。LayerNorm ADD 保留原输入
+和 gamma 的直接依赖，防止 allocator 在重计算前复用这些存储；CPU 继续执行普通
+NORM/MUL/ADD。三个 `reex_*_test.cpp` 工具验证真实后端、选择合同及普通路径。
+
+**官方接缝。** 根 `CMakeLists.txt` 登记能力与独立测试选项；`tools/mtmd/CMakeLists.txt`
+控制自有模块源列表/宏/探针 target；`clip-impl.h` 增加受控架构表项；`clip.cpp` 通过
+短调用接入 profile/完整校验/头部加载/图分发/输出维度和计数。新增块均有成对 REEX
+标记，能力关闭时不编译或引用新 runtime 模块。模型名用于适配与运行时架构识别，
+不作为编译选项。
+`ggml/src/ggml-cuda/CMakeLists.txt` 控制自有 kernel 源列表、定义和逐文件精度选项；
+`unary.cu`、`softmax.cu` 及 `ggml-cuda.cu` 只保留受控分发和融合排除接缝，避免
+Snake、MoE softmax 或 multi-ADD 融合吞掉显式精度选择。
+MoE 分发同时检查直接路由起点和 delayed 路由中间的 SOFT_MAX 标记，已选择精度时
+拒绝相应融合；未标记路由保持既有融合。独立 `reex_softmax_moe_fusion_test.cpp` 构造
+真实可融合 direct/delayed 图与 OUTPUT 控制，不为生产运行库引入 profiler 依赖。
+
+M3输入适配位于自有 `reex_glmasr_nano_audio.{h,cpp}`、`reex_glmasr_nano_prompt.{h,cpp}`、
+`reex_glmasr_nano_mtmd.{h,cpp}`，同由默认OFF通用能力控制。前者复用原有FFT/filter，
+按原始波形先切30秒窗、逐窗补齐及reflect STFT，明确有效mel/投影前缀；实际最多保留
+21窗（630秒）并警告截断，与源processor的实际窗口数一致。后两者核验实际文本/音频
+配对、词表/模板/EOG合同，规范化完整源音频span，先计算完整投影再裁剪有效行，并对
+训练及实际decoder上下文做预检。零有效token窗口不建零长度解码图，音频首尾仍是文本token。
+`mtmd.cpp`仅保留受控现代初始化、有效行/编码分发、span和配对调用；
+`mtmd-helper.cpp`仅保留实际上下文预检。未新增公开token/ftype编号或替换旧模型预处理。
+CLI自有 `reex_glmasr_nano_cli.{h,cpp}` 复用common消息与Jinja，准备默认转写请求和
+typed-audio消息；`mtmd-cli.cpp`仅保留受控调用、源span规范化及整prompt上下文预检。
+`reex_glmasr_nano_audio_test.cpp`、`reex_glmasr_nano_prompt_test.cpp` 和
+`reex_glmasr_nano_input_probe.cpp` 分别验证前端、合同及实际MTMD/decoder输入；探针的
+Jinja仅链接原有common工具库，不作为音频运行库新增依赖。
+
+M4独立开发工具 `reex_glmasr_nano_asr_probe.cpp` 在同一通用能力开启时按target构建，
+复用现有MTMD/llama API完成真实文件到冻结规范PCM校验、显式greedy和多步decode。
+默认dev/probe入口在加载模型前拒绝holdout，逐条记录`min(500,C-L)`有效预算、EOG/输出上限/
+context上限、输入截断和失败。独立teacher-forced context读取同一HF前缀，保存实际
+logits和带位置的decoder检查点；合法末层空裁剪明确N/A，不把空点当数值达标。
+工具链接原有common/hash，不新增共享图或kernel，官方仅CMake短target登记；
+`tools/reex_mtmd/reex_glmasr_nano_asr.md`描述入口和证据边界。
+
+新增自有`reex_acceptance_permit.{h,cpp}`仅静态编入该独立工具，沿用默认OFF的通用能力；
+`tools/mtmd/CMakeLists.txt`只增加受控源登记。显式`--acceptance-permit`验证结构化确认链、
+确切bundle/decision payload/独立审查、实际模型/数据/配置、self executable与/proc加载库后，
+才接受未改写split的正式holdout输入；没有许可仍执行原dev/probe限制。
+`--check-acceptance-permit`在backend/model之前返回，仅合成测试允许伪授权，实际推理拒绝test_fixture。
+未新增shared API、图、权重、dtype或采样路径。验收准备的组合候选使用新工具可执行文件与
+同组已审snapshot05共享库，实际来源和SHA逐文件固定，不把全新库重编差异称为数值通过。
+正式native许可当前只接受冻结自由生成配置，不接受未绑定teacher-only/reference选项。
+显式正式模式不调用backend目录搜索：拒绝任何已设置的`GGML_BACKEND_PATH`，只接受冻结常规文件目录
+及已链接CUDA/CPU registry；初始化backend后、模型加载前复核实际库与registry闭包。旧dev/probe仍沿用原搜索行为。
+合成双check可验证backend初始化和后置闭包，始终不加载模型；无加载Python计划器不调用该native工具。
+
+数值及开关/旧路径回归按独立阶段证据审核，不能据实现或单项测试宣称完整 ASR 通过。
+固定mel已在包含正确原有后端差异例外的M2约定范围通过，旧197/55及not_met保留；
+诊断注入不替代普通图，例外不自动外推到M4新输入或产品配置。M4当前仅开发和dev验证，
+正式质量预算及holdout验收尚未通过。
 
 ---
 
@@ -793,13 +925,17 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | `REEX_SAGE_A8W8`                                              | ON        | SageAttention A8W8                                      |
 | `REEX_SAGE_VISION`                                            | OFF       | 视觉 SageAttention                                      |
 | `REEX_VISION_PERPLEXITY`                                      | OFF       | MTMD 多模态 VLPPL 评测工具                              |
+| `REEX_AUDIO_ADAPTERS`                                         | OFF       | 原生音频 loader/图/输入适配及显式数学模块                |
+| `REEX_AUDIO_ADAPTER_TESTS`                                    | OFF       | 独立旧音频/视觉图兼容探针                               |
 | `REEX_HW_CONVERT` / `REEX_GEMM_DATAGEN`                     | OFF       | 离线工具                                                |
 | `REEX_Q64_HW_DUMP`                                            | 关        | 编译期 MMVQ dump                                        |
 
 运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`LLAMA_REEX_PAD_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype`、`--vision-quant-pad`。
 
-离线架构选择（不进 CMake）：`GlmAsrForConditionalGeneration` 语言解码器转换，
-由输入模型的精确架构选择，不新增 CLI 或原生编译开关。
+离线架构选择（不进 CMake）：`GlmAsrForConditionalGeneration` 语言解码器及现代音频
+转换，由精确架构选择；`llm_quant.glmasr_nano.export/verify` 为显式离线配对/校验入口，
+不新增离线编译选项。历史配对元数据的 `REEX_GLM_ASR_NANO` 身份字符串保留；原生
+扩展使用通用 `REEX_AUDIO_ADAPTERS`，不能将历史字符串当作 CMake 选项。
 
 ---
 
@@ -815,9 +951,9 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 6. `src/models/models.h`（GDN 归一化 helper）、`qwen35.cpp`、`qwen35moe.cpp`、`qwen3next.cpp`、`qwen3moe.cpp`、`delta-net-base.cpp`
 7. `common/arg.cpp`、`common/common.cpp`、`common/debug.cpp`、`common/common.h`
 8. `tools/CMakeLists.txt`、`tools/quantize/quantize.cpp`、`tools/perplexity/perplexity.cpp`、`tools/perplexity/CMakeLists.txt`
-9. `conversion/base.py`、`conversion/__init__.py`、`conversion/llama.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
+9. `conversion/base.py`、`conversion/__init__.py`、`conversion/llama.py`、`conversion/ultravox.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
-11. `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`
+11. `tools/mtmd/clip-graph.h`、`clip-impl.h`、`clip.cpp`、`CMakeLists.txt`、`mtmd.cpp`、`mtmd-helper.cpp`、`mtmd-cli.cpp`、`models/qwen3vl.cpp`
 
 更新日期：2026-11-02。
 

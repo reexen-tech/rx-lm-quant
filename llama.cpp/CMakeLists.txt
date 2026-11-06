@@ -176,6 +176,11 @@ endif()
 option(REEX_VISION_PERPLEXITY "llama: build the REEX multimodal vision perplexity tool" OFF)
 # === REEX END: optional vision perplexity evaluation tool ===
 
+# === REEX BEGIN: optional native audio adapter modules ===
+option(REEX_AUDIO_ADAPTERS "llama: enable REEX native audio loader and graph adapters" OFF)
+option(REEX_AUDIO_ADAPTER_TESTS "llama: build independent audio adapter compatibility probes" OFF)
+# === REEX END ===
+
 # Required for relocatable CMake package
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/build-info.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/common.cmake)

@@ -1,6 +1,11 @@
 #include "common.cuh"
 #include "ggml.h"
 #include "softmax.cuh"
+// === REEX BEGIN: explicitly selected source-order F32 softmax ===
+#ifdef REEX_AUDIO_ADAPTERS
+#include "reex/reex_softmax_f32.cuh"
+#endif
+// === REEX END ===
 // === REEX BEGIN: 为 softmax 引入可选 REEX 数学接口 ===
 #ifdef GGML_REEX_LUT
 #include "reex/reex_lut.cuh"
@@ -425,6 +430,14 @@ static void soft_max_back_f32_cuda(
 }
 
 void ggml_cuda_op_soft_max(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    // === REEX BEGIN: retain ordinary softmax for all unselected nodes ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (ggml_reex_is_softmax_f32(dst)) {
+        ggml_cuda_op_reex_softmax_f32(ctx, dst);
+        return;
+    }
+#endif
+    // === REEX END ===
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * src2 = dst->src[2];

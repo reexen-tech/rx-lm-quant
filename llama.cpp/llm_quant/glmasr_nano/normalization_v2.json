@@ -1,0 +1,36 @@
+{
+  "schema": "glmasr-asr-text-policy-v1",
+  "normalization": "glmasr-engineering-text-v2",
+  "raw_normalization": "glmasr-raw-nfc-whitespace-v1",
+  "scope": "M4 engineering development scoring; implementation pending independent review; no quality budget approval",
+  "step_order": [
+    "limited character mapping",
+    "NFC",
+    "English ASCII A-Z lowercase only",
+    "numeric and internal apostrophe protection, punctuation and English hyphen handling",
+    "language-specific whitespace handling",
+    "NFC"
+  ],
+  "mapping": {
+    "fullwidth_ascii": {"first": 65281, "last": 65374, "subtract": 65248},
+    "characters": {"\u3000": " ", "\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u2212": "-"}
+  },
+  "ignored_punctuation": ",.!?;:'\"()[]{}\u3001\u3002\u2026\u201c\u201d\u300c\u300d\u300e\u300f\u3010\u3011\u3014\u3015\u3008\u3009\u300a\u300b",
+  "numeric_rules": {
+    "digits": "Unicode decimal digits; no numeric parsing or compatibility folding",
+    "signs_percent": "Keep +, -, and %; the English ASCII-letter hyphen rule is the only minus exception",
+    "decimal_point": "Keep an ASCII period immediately before a decimal digit, including .5 and -.5; discard a trailing sentence period",
+    "comma_colon": "Keep comma or colon only when immediately between decimal digits",
+    "equivalence": "No digit/word, thousands-separator, date, currency, range, arithmetic, or identifier equivalence"
+  },
+  "apostrophe": "English apostrophe is internal only between alphanumeric code points; external apostrophe is punctuation",
+  "hyphen": "English ASCII hyphen between two ASCII letters becomes a word boundary; keep every other hyphen",
+  "whitespace": {"en": "Collapse whitespace to one ASCII space and trim", "zh": "Remove whitespace"},
+  "raw_steps": ["NFC", "language-specific whitespace handling", "NFC"],
+  "raw_preserves": "Case, punctuation, fullwidth characters, apostrophe variants, numeric spelling, and every non-whitespace symbol",
+  "units": {"zh": "Unicode code points", "en": "Whitespace-delimited tokens"},
+  "aggregation": "corpus-micro-sum-errors-over-sum-reference-units",
+  "rate": "Nonnegative and unbounded above; insertions can produce CER/WER greater than 1",
+  "undefined_boundaries": "Keep every symbol not listed, including em dash, middle dot, mathematical brackets, currency, circled digits, and superscripts",
+  "quality_budget_approved": false
+}

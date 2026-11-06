@@ -6,6 +6,14 @@
 #include "mtmd-image.h"
 #include "debug/mtmd-debug.h"
 
+// === REEX BEGIN: isolated modern audio input adapter ===
+#ifdef REEX_AUDIO_ADAPTERS
+#include "../reex_mtmd/reex_glmasr_nano_audio.h"
+#include "../reex_mtmd/reex_glmasr_nano_prompt.h"
+#include "../reex_mtmd/reex_glmasr_nano_mtmd.h"
+#endif
+// === REEX END ===
+
 #include "llama.h"
 #include "../src/llama-ext.h"
 
@@ -657,6 +665,11 @@ struct mtmd_context {
         };
 
         auto res = clip_init(mmproj_fname, ctx_clip_params);
+        // === REEX BEGIN: validate modern text/audio pairing with constructor-failure cleanup ===
+#ifdef REEX_AUDIO_ADAPTERS
+        reex_glmasr_nano_validate_loaded_pair(mmproj_fname, text_model, res, no_alloc);
+#endif
+        // === REEX END ===
         ctx_v = res.ctx_v;
         ctx_a = res.ctx_a;
         ctx_gen_a = res.ctx_gen_a;
@@ -1076,6 +1089,15 @@ struct mtmd_context {
                     aud_end = "<|audio_eos|>";
                     audio_preproc = std::make_unique<mtmd_audio_preprocessor_whisper>(ctx_a);
                 } break;
+            // === REEX BEGIN: waveform-first modern audio preprocessing and text boundaries ===
+#ifdef REEX_AUDIO_ADAPTERS
+            case PROJECTOR_TYPE_GLMASR_NANO:
+                aud_beg = "<|begin_of_audio|>";
+                aud_end = "<|end_of_audio|>";
+                audio_preproc = std::make_unique<reex_glmasr_nano_audio_preprocessor>(ctx_a);
+                break;
+#endif
+            // === REEX END ===
             case PROJECTOR_TYPE_MUSE_SPARK_AUDIO:
                 {
                     aud_beg = "<|soft_audio_start|>";
@@ -1251,6 +1273,14 @@ private:
     }
 };
 
+// === REEX BEGIN: private modern-adapter query for input/context helpers ===
+#ifdef REEX_AUDIO_ADAPTERS
+bool reex_glmasr_nano_is_modern_context(const mtmd_context * context) {
+    return context && context->proj_type_a() == PROJECTOR_TYPE_GLMASR_NANO;
+}
+#endif
+// === REEX END ===
+
 mtmd_context * mtmd_init_from_file(const char * mmproj_fname,
         const struct llama_model * text_model,
         const struct mtmd_context_params ctx_params) {
@@ -1328,6 +1358,13 @@ struct mtmd_tokenizer {
         vocab         = ctx->vocab;
 
         input_text.assign(text->text, text->text_len);
+        // === REEX BEGIN: preserve the source template while replacing only its audio span ===
+#ifdef REEX_AUDIO_ADAPTERS
+        if (reex_glmasr_nano_is_modern_context(ctx)) {
+            input_text = reex_glmasr_nano_normalize_prompt(input_text, ctx->media_marker);
+        }
+#endif
+        // === REEX END ===
 
         std::vector<const mtmd_bitmap *> bitmaps(bmps, bmps + n_bitmaps);
         auto parts_str = split_text(input_text, ctx->media_marker);
@@ -1367,6 +1404,13 @@ struct mtmd_tokenizer {
         for (size_t i = 0; i < n_parts; i++) {
             const mtmd_input_part * p = input_parts[i];
             if (p->text != nullptr) {
+                // === REEX BEGIN: explicit parts already provide the media boundary ===
+#ifdef REEX_AUDIO_ADAPTERS
+                if (reex_glmasr_nano_is_modern_context(ctx)) {
+                    reex_glmasr_nano_require_plain_part(std::string(p->text->text, p->text->text_len), ctx->media_marker);
+                }
+#endif
+                // === REEX END ===
                 parts.push_back({std::string(p->text->text, p->text->text_len), nullptr, p->text->parse_special});
             } else {
                 parts.push_back({"", p->bitmap});
@@ -1496,6 +1540,13 @@ struct mtmd_tokenizer {
             return 1;
         }
 
+        // === REEX BEGIN: check the modern decoder training context before committing chunks ===
+#ifdef REEX_AUDIO_ADAPTERS
+        if (reex_glmasr_nano_is_modern_context(ctx) && ctx->text_model) {
+            reex_glmasr_nano_require_chunks_context(&cur, 0, reex_glmasr_nano_text_context(ctx->text_model));
+        }
+#endif
+        // === REEX END ===
         *output = std::move(cur);
 
         return 0;
@@ -1808,7 +1859,14 @@ struct mtmd_tokenizer {
                     n_samples = dummy.size();
                 } else {
                     const auto & buf = bitmap->get_ro_buf();
-                    GGML_ASSERT(buf.size() > sizeof(float));
+                    // === REEX BEGIN: modern extremely short inputs include a single F32 sample ===
+#ifdef REEX_AUDIO_ADAPTERS
+                    if (reex_glmasr_nano_is_modern_context(ctx)) {
+                        GGML_ASSERT(buf.size() >= sizeof(float));
+                    } else
+#endif
+                    // === REEX END ===
+                    { GGML_ASSERT(buf.size() > sizeof(float)); }
                     GGML_ASSERT(buf.size() % sizeof(float) == 0);
 
                     samples = (const float *)buf.data();
@@ -1840,6 +1898,16 @@ struct mtmd_tokenizer {
                 mel_f32.cpy_buf(mel_spec.data);
 
                 size_t n_tokens = clip_n_output_tokens(ctx->ctx_a, &mel_f32);
+                // === REEX BEGIN: preserve only effective modern projection rows, skip empty tails ===
+#ifdef REEX_AUDIO_ADAPTERS
+                if (reex_glmasr_nano_is_modern_context(ctx)) {
+                    n_tokens = reex_glmasr_nano_valid_audio_tokens(mel_spec);
+                    if (n_tokens == 0) {
+                        continue;
+                    }
+                }
+#endif
+                // === REEX END ===
 
                 clip_image_f32_batch batch_f32;
                 batch_f32.is_audio = true;
@@ -2191,6 +2259,14 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
                             track->embd.begin() + off + (size_t) chunk->tokens_audio->n_tokens * n_mmproj_embd);
             return 0;
         }
+        // === REEX BEGIN: encode the padded modern window before cropping its valid prefix ===
+#ifdef REEX_AUDIO_ADAPTERS
+        if (reex_glmasr_nano_is_modern_context(ctx)) {
+            return reex_glmasr_nano_encode_valid_audio(ctx->ctx_a, &chunk->tokens_audio->batch_f32,
+                chunk->tokens_audio->n_tokens, ctx->n_threads, out_embd) ? 0 : 1;
+        }
+#endif
+        // === REEX END ===
         out_embd.resize((size_t)chunk->tokens_audio->n_tokens * n_mmproj_embd);
         bool ok = clip_image_batch_encode(
             ctx->ctx_a,

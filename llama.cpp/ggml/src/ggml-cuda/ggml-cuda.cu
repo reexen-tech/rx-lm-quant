@@ -2,6 +2,14 @@
 #include "ggml-impl.h"
 #include "ggml-backend-impl.h"
 
+// === REEX BEGIN: explicit audio-adapter math and precision-aware dispatch ===
+#ifdef REEX_AUDIO_ADAPTERS
+#include "reex/ggml-reex-precise-trig.h"
+#include "reex/ggml-reex-softmax-f32.h"
+#include "ggml-cuda/reex/reex_layer_norm_f32.cuh"
+#endif
+// === REEX END ===
+
 #include "ggml-cuda/allreduce.cuh"
 #include "ggml-cuda/common.cuh"
 #include "ggml-cuda/acc.cuh"
@@ -2913,6 +2921,14 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_ADD:
         case GGML_OP_ADD1: // TODO: more efficient implementation
+            // === REEX BEGIN: explicitly selected source-order affine LayerNorm ===
+#ifdef REEX_AUDIO_ADAPTERS
+            if (ggml_reex_is_layer_norm_f32(dst)) {
+                ggml_cuda_op_reex_layer_norm_f32(ctx, dst);
+                break;
+            }
+#endif
+            // === REEX END ===
             ggml_cuda_op_add(ctx, dst);
             break;
         case GGML_OP_ADD_ID:
@@ -3822,6 +3838,13 @@ static bool ggml_cuda_topk_moe_group_fusion(const struct ggml_cgraph * cgraph, i
 }
 
 static bool ggml_cuda_topk_moe_fusion(const struct ggml_cgraph * cgraph, int node_idx, ggml_cuda_topk_moe_args & args) {
+    // === REEX BEGIN: router fusion cannot override selected softmax precision ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (ggml_reex_is_softmax_f32(cgraph->nodes[node_idx])) {
+        return false;
+    }
+#endif
+    // === REEX END ===
     args.sigmoid         = false;
     args.sqrt_softplus   = false;
     args.softmax         = false;
@@ -3938,6 +3961,13 @@ static bool ggml_cuda_topk_moe_fusion(const struct ggml_cgraph * cgraph, int nod
             if (node_idx >= n_nodes || nodes[node_idx]->op != op || nodes[node_idx]->src[0] != nodes[node_idx - 1]) {
                 return false;
             }
+            // === REEX BEGIN: delayed router fusion must preserve selected intermediate softmax ===
+#ifdef REEX_AUDIO_ADAPTERS
+            if (ggml_reex_is_softmax_f32(nodes[node_idx])) {
+                return false;
+            }
+#endif
+            // === REEX END ===
             node_idx++;
         }
     }
@@ -4494,6 +4524,14 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
     ggml_tensor * node = cgraph->nodes[i];
 
+    // === REEX BEGIN: preserve explicitly selected LayerNorm math ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (ggml_reex_is_layer_norm_f32(node)) {
+        return 0;
+    }
+#endif
+    // === REEX END ===
+
     if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
             ggml_cuda_match_shared_expert(cgraph, i, i + 3) &&
             ggml_cuda_should_fuse_mul_mat_vec_q(cgraph->nodes[i + 2]->src[1])) {
@@ -4682,7 +4720,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         const bool contig_ok = ggml_is_contiguous(x) && ggml_is_contiguous(add) &&
                                ggml_is_contiguous(a) && ggml_is_contiguous(inv_b);
 
-        if (types_ok && shape_ok && dim_ok && contig_ok && x_in_add == x) {
+        if (types_ok && shape_ok && dim_ok && contig_ok && x_in_add == x
+            // === REEX BEGIN: fused Snake uses approximate sine ===
+#ifdef REEX_AUDIO_ADAPTERS
+            && !ggml_reex_is_precise_trig(sin1)
+#endif
+            // === REEX END ===
+        ) {
             ggml_cuda_op_snake_fused(*cuda_ctx, x, a, inv_b, add);
             return 4;
         }
@@ -4698,6 +4742,14 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
             if (!ggml_can_fuse(cgraph, i + n_fuse, ops + n_fuse, 2)) {
                 break;
             }
+            // === REEX BEGIN: a multi-ADD must not consume a tagged affine norm ===
+#ifdef REEX_AUDIO_ADAPTERS
+            if (ggml_reex_is_layer_norm_f32(cgraph->nodes[i + n_fuse]) ||
+                    ggml_reex_is_layer_norm_f32(cgraph->nodes[i + n_fuse + 1])) {
+                break;
+            }
+#endif
+            // === REEX END ===
             if (cgraph->nodes[i + n_fuse] != cgraph->nodes[i + n_fuse + 1]->src[0]) {
                 break;
             }

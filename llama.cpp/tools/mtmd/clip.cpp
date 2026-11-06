@@ -4,6 +4,13 @@
 #include "clip-graph.h"
 #include "models/models.h"
 
+// === REEX BEGIN: modern GLM-ASR-Nano modules ===
+#ifdef REEX_AUDIO_ADAPTERS
+#include "../reex_mtmd/reex_glmasr_nano_graph.h"
+#include "../reex_mtmd/reex_glmasr_nano_loader.h"
+#endif
+// === REEX END ===
+
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "ggml-alloc.h"
@@ -1211,6 +1218,13 @@ static std::unique_ptr<clip_graph> clip_get_graph_builder(clip_ctx * ctx, const 
             {
                 builder = std::make_unique<clip_graph_voxtral_rt>(ctx, img, params ? params->enc_state : nullptr);
             } break;
+        // === REEX BEGIN: modern audio graph dispatch ===
+#ifdef REEX_AUDIO_ADAPTERS
+        case PROJECTOR_TYPE_GLMASR_NANO:
+            builder = std::make_unique<reex_glmasr_nano_graph>(ctx, img);
+            break;
+#endif
+        // === REEX END ===
         case PROJECTOR_TYPE_ULTRAVOX:
         case PROJECTOR_TYPE_VOXTRAL:
         case PROJECTOR_TYPE_QWEN2A:
@@ -2414,6 +2428,14 @@ struct clip_model_loader {
                         get_u32(KEY_PROJ_SCALE_FACTOR, hparams.n_merge, false);
                         set_llava_uhd_res_candidates(model, 3);
                     } break;
+                // === REEX BEGIN: reviewed modern audio profile ===
+#ifdef REEX_AUDIO_ADAPTERS
+                case PROJECTOR_TYPE_GLMASR_NANO:
+                    reex_glmasr_nano_load_hparams(ctx_gguf.get(), hparams);
+                    log_ffn_op = "gelu_erf";
+                    break;
+#endif
+                // === REEX END ===
                 case PROJECTOR_TYPE_ULTRAVOX:
                 case PROJECTOR_TYPE_QWEN2A:
                 case PROJECTOR_TYPE_QWEN3A:
@@ -2820,6 +2842,13 @@ struct clip_model_loader {
     void load_tensors(clip_ctx & ctx_clip) {
         auto & model = ctx_clip.model;
         auto & hparams = model.hparams;
+        // === REEX BEGIN: validate complete modern audio contract before allocation ===
+#ifdef REEX_AUDIO_ADAPTERS
+        if (model.proj_type == PROJECTOR_TYPE_GLMASR_NANO) {
+            reex_glmasr_nano_validate(ctx_gguf.get(), ctx_meta.get());
+        }
+#endif
+        // === REEX END ===
         std::map<std::string, size_t> tensor_offset;
         std::vector<ggml_tensor *> tensors_to_load;
 
@@ -2827,6 +2856,13 @@ struct clip_model_loader {
         if (!fin) {
             throw std::runtime_error(string_format("%s: failed to open %s\n", __func__, fname.c_str()));
         }
+        // === REEX BEGIN: reject modern audio payloads beyond the actual open file ===
+#ifdef REEX_AUDIO_ADAPTERS
+        if (model.proj_type == PROJECTOR_TYPE_GLMASR_NANO) {
+            reex_glmasr_nano_validate_payload_extent(ctx_gguf.get(), fin);
+        }
+#endif
+        // === REEX END ===
 
         // TODO @ngxson : support both audio and video in the future
         const char * prefix = model.modality == CLIP_MODALITY_AUDIO ? "a"
@@ -4067,6 +4103,13 @@ struct clip_model_loader {
                     model.mm_1_w = get_tensor(string_format(TN_MVLM_PROJ_MLP, 1, "weight"));
                     model.mm_3_w = get_tensor(string_format(TN_MVLM_PROJ_MLP, 3, "weight"));
                 } break;
+            // === REEX BEGIN: modern audio head has no legacy norm or BOI/EOI ===
+#ifdef REEX_AUDIO_ADAPTERS
+            case PROJECTOR_TYPE_GLMASR_NANO:
+                reex_glmasr_nano_load_tensor_fields(model, get_tensor);
+                break;
+#endif
+            // === REEX END ===
             case PROJECTOR_TYPE_GLMA:
                 {
                     model.conv1d_1_w = get_tensor(string_format(TN_CONV1D, 1, "weight"));
@@ -4589,10 +4632,24 @@ struct clip_model_loader {
                     if (ggml_backend_buft_is_host(buft)) {
                         // for the CPU and Metal backend, we can read directly into the tensor
                         fin.read(reinterpret_cast<char *>(cur->data), num_bytes);
+                        // === REEX BEGIN: check every modern audio payload read ===
+#ifdef REEX_AUDIO_ADAPTERS
+                        if (model.proj_type == PROJECTOR_TYPE_GLMASR_NANO) {
+                            reex_glmasr_nano_require_payload_read(fin, t->name, num_bytes);
+                        }
+#endif
+                        // === REEX END ===
                     } else {
                         // read into a temporary buffer first, then copy to device memory
                         read_buf.resize(num_bytes);
                         fin.read(reinterpret_cast<char *>(read_buf.data()), num_bytes);
+                        // === REEX BEGIN: reject modern audio short reads before device upload ===
+#ifdef REEX_AUDIO_ADAPTERS
+                        if (model.proj_type == PROJECTOR_TYPE_GLMASR_NANO) {
+                            reex_glmasr_nano_require_payload_read(fin, t->name, num_bytes);
+                        }
+#endif
+                        // === REEX END ===
                         ggml_backend_tensor_set(cur, read_buf.data(), 0, num_bytes);
                     }
                     data_loaded += num_bytes;
@@ -5283,6 +5340,13 @@ int clip_n_output_tokens(const clip_ctx * ctx, const clip_image_f32 * img) {
                 const int tokens_per_chunk = 13;
                 n_patches = (img->nx() / chunk_size) * tokens_per_chunk;
             } break;
+        // === REEX BEGIN: modern audio full-window output count ===
+#ifdef REEX_AUDIO_ADAPTERS
+        case PROJECTOR_TYPE_GLMASR_NANO:
+            n_patches = ((img->nx() + 1) / 2) / ctx->model.hparams.proj_stack_factor;
+            break;
+#endif
+        // === REEX END ===
         case PROJECTOR_TYPE_GLMA:
             {
                 n_patches = img->nx();
@@ -6584,6 +6648,13 @@ bool clip_encode(struct clip_ctx * ctx, struct clip_encode_params * params) {
             {
                 // do nothing
             } break;
+        // === REEX BEGIN: populate source-order rotary constants for the audio adapter ===
+#ifdef REEX_AUDIO_ADAPTERS
+        case PROJECTOR_TYPE_GLMASR_NANO:
+            reex_glmasr_nano_set_inputs(gf, hparams);
+            break;
+#endif
+        // === REEX END ===
         case PROJECTOR_TYPE_LFM3A_GEN:
             {
                 const int64_t n_cb    = model.gen_code_embd_w->ne[2];
@@ -7405,6 +7476,12 @@ int clip_n_mmproj_embd(const struct clip_ctx * ctx) {
             return ctx->model.mm_fc_w->ne[1];
         case PROJECTOR_TYPE_QWEN3A:
             return ctx->model.mm_2_w->ne[1];
+        // === REEX BEGIN: modern audio projector output dimension ===
+#ifdef REEX_AUDIO_ADAPTERS
+        case PROJECTOR_TYPE_GLMASR_NANO:
+            return ctx->model.mm_2_w->ne[1];
+#endif
+        // === REEX END ===
         case PROJECTOR_TYPE_GLMA:
         case PROJECTOR_TYPE_LFM2:
         case PROJECTOR_TYPE_D1OMNI_V:
