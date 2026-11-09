@@ -8,6 +8,7 @@
 #ifdef REEX_AUDIO_ADAPTERS
 #include "../reex_mtmd/reex_glmasr_nano_graph.h"
 #include "../reex_mtmd/reex_glmasr_nano_loader.h"
+#include "../reex_mtmd/reex_audio_quant_plan.h"
 #endif
 // === REEX END ===
 
@@ -1473,6 +1474,13 @@ struct clip_model_loader {
         }
 
         validate_reex_vision_quant_plan();
+        // === REEX BEGIN: select and validate the independent pure-audio quant plan ===
+#ifdef REEX_AUDIO_ADAPTERS
+        if (reex_audio_quant_plan_present(ctx_gguf.get())) {
+            reex_glmasr_nano_validate(ctx_gguf.get(), ctx_meta.get());
+        }
+#endif
+        // === REEX END ===
 
         // tensors
         if (!skip_tensors) {

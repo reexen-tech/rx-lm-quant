@@ -691,12 +691,13 @@ CUDA attention 显式选择 F32 warp softmax；仿射 LayerNorm 使用源顺序 
 FMA。它们通过私有 op 参数标记选择，普通节点保留既有路径；未扩展公开 op/type ABI。
 激活使用 F32 临时容器，在 HF 对应边界显式 BF16 RNE；H200 GEMM 使用 BF16 操作数
 与 F32 累加，LayerNorm/非线性等在 F32 容器中计算，并非全链路 BF16 算子。
-权重保持 BF16，不覆盖旧 GLMA 的绝对位置、额外 norm 或 BOI/EOI 行为。当前阶段使用
-固定 mel 图另由 M3 输入适配接入波形与文本边界；不包括完整生成、ASR 质量或低比特音频执行。
+未选择量化时权重保持 BF16，不覆盖旧 GLMA 的绝对位置、额外 norm 或 BOI/EOI 行为。
+M3 输入适配接入波形与文本边界，独立开发工具支持完整生成；ASR 质量仍按单独评测合同验收。
+显式音频 plan 支持 BF16-scale Q8_0_64 Linear，卷积、norm、bias 保持 BF16。
 
 **自有文件。** `tools/reex_mtmd/reex_glmasr_nano_loader.{h,cpp}` 核验完整 490 张量及
-语义/配对声明，加载独有头部。现代入口在同一已打开输入流上校验实际文件长度与全部
-payload 末端，并逐次检查 host/device 上传前的读取完整性，拒绝截断及 offset 溢出；
+语义/配对声明，加载独有头部。现代入口在同一已打开输入流上按实际 type/block 校验文件长度、
+完整 payload 区间及摘要，并逐次检查 host/device 上传前的读取完整性，拒绝截断、重叠及 offset 溢出；
 纯 metadata 测试仍独立于实际 payload 校验。`reex_glmasr_nano_graph.{h,cpp}` 实现图和舍入边界；
 `reex_glmasr_nano_probe.cpp` 导出固定 mel 检查点；`reex_glmasr_nano_loader_test.cpp`
 覆盖合法及篡改合同。独立回归工具 `reex_audio_adapter_regression.cpp` 由另一默认 OFF
@@ -744,6 +745,23 @@ context上限、输入截断和失败。独立teacher-forced context读取同一
 logits和带位置的decoder检查点；合法末层空裁剪明确N/A，不把空点当数值达标。
 工具链接原有common/hash，不新增共享图或kernel，官方仅CMake短target登记；
 `tools/reex_mtmd/reex_glmasr_nano_asr.md`描述入口和证据边界。
+
+音频量化合同由自有 `reex_audio_quant_plan.{h,cpp}` 承载，使用独立
+`reex.audio.quant.*` v1 schema，核验纯音频模态、完整角色/形状/类型、block64、BF16 scale、
+build、源 BF16 配对、当前 packed payload 及 plan 摘要。当前量化产物使用独立 storage/file_type，
+保留共同源 pair_id；prompt 核验实际未改写 BF16 text 的 SHA，不能以源摘要代替当前 payload。
+`clip.cpp` 在既有 vision validator 前仅短调用音频 validator，保留原 vision schema 与 has_vision 约束。
+旧 BF16/无 plan 路径继续使用原存储合同；适配关闭后不编译或引用音频 plan。
+自有 `reex_audio_q64_linear.h` 检查已校验目标 weight 的 strict flag、矩阵/block 布局及 F32
+activation/dst 容器，沿用现有动态 A8/MMVQ，非目标 BF16 运算沿用原图。
+复用历史名 `GGML_TENSOR_FLAG_REEX_VISION_Q64`，不新增 kernel、类型号或公开 ABI。
+现有 opt-in CUDA trace 增补 weight/src1/dst shape；probe 的显式 `--q64-stats` 在完整图前 reset、
+执行后同步并读取原有计数，实际集合由 trace 与 plan 独立比对。普通未标记张量不计入 strict 命中。
+`reex_audio_quant_plan_test.cpp`、`reex_audio_q64_linear_test.cpp` 覆盖 schema/来源/布局/build 与
+标记控制；音频 adapters、Q64 和 BF16-scale 的关闭组合分别验证明确拒绝及 BF16 兼容。
+离线 `llm_quant/glmasr_nano/audio_quant_plan.py`、`audio_quant.py` 是独立显式入口，从冻结
+BF16 GGUF 配对导出并读回 Q8 音频，复用既有 packer，所有 scale 参数显式 BF16；不改变原转换器默认值。
+本轮 Q8 完整图及少量冻结 dev 的生成仅为 M5 工程验证，不批准 M4 holdout、Q8 ASR 质量或后续发布。
 
 新增自有`reex_acceptance_permit.{h,cpp}`仅静态编入该独立工具，沿用默认OFF的通用能力；
 `tools/mtmd/CMakeLists.txt`只增加受控源登记。显式`--acceptance-permit`验证结构化确认链、
@@ -853,6 +871,37 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 
 ---
 
+## 原始文本 Logits 评测
+
+**做什么。** 独立默认 OFF 的 `REEX_TEXT_LOGITS` target 选项构建 `llama-text-logits`，
+读取显式冻结的完整 token chunks、BOS、位置/目标 mask、词表及 bulk profile，逐块清 KV 并以
+相同 teacher-forced prefix 保存原始 F32 全词表 logits。正式文本协议严格要求 32x4096、
+每块2048至4094共2047评分位置，实际输入131072/评分65504，不按可用数据自动缩减。
+合成协议测试明确单列。原 `llama-perplexity` 的 uint16 压缩参考/近似 KL/Same top p 格式和行为保持。
+新工具没有 sampler，不改生成 top_p，不支持音频或冒充完整 ASR；未修改共享运行时数学和公开 ABI。
+
+**自有文件。** `tools/reex-text-logits/reex_text_logits.cpp` 和同目录 CMake/README；
+模型前 `--self-test` / `--validate-input` 验证完整协议，词表-only 检查实际 ID 顺序和 BOS。
+真实运行核验实际模型/输入 SHA、词表、容量、构建和运行 profile，原始输出按位置保存 F32LE 及摘要，
+拒绝 NaN/Inf、错位置或不完整块。词表-only 不加载 hparams，其容量占位不能代替实际 GGUF/源配置容量。
+
+离线自有 `llm_quant/logits_precision/` 的 `dataset.py`、`hf_reference.py`、`metrics.py` 分别冻结
+通用文本及源 tokenizer、原生 HF BF16 decoder 参考和原始 F32 全词表比较。参考/HF/native 的 token IDs、
+BOS、mask、词表与同一 profile 真实绑定，模型和 producer 可以不同。HF 完整来源模型以 BF16 加载，
+仅 language_model 前向；保留源 RMSNorm/softmax 内部 F32 规约，不外部升 F32 计算。
+HF 实际返回 BF16 logits 时无损扩展到 F32 容器保存，没有额外压缩参考步骤。
+指标采用稳定 log-softmax/F64，KL 方向 reference||candidate，原始 argmax 并列取低 ID；
+无 epsilon、低概率过滤或负 KL 归零，逐位置/块与 token-micro 结果及所有不一致完整保留。
+输入/producer/实际 imports、HF 映射库、模型/数据和产物身份单独冻结，不复用旧 candidate accepted。
+`llm_quant/tests/test_logits_precision.py`、`test_logits_dataset.py` 覆盖独立分布及协议正负控制。
+
+**官方接入。** 根 `CMakeLists.txt` 仅登记默认 OFF target 选项；`tools/CMakeLists.txt` 仅受控
+`add_subdirectory(reex-text-logits)`，均为短成对 REEX 标记。未选 target 不增加该工具或共享运行路径。
+新工具显式链接既有 `vendor::hash`，没有新增公共库 API。阈值和 Top-k 的 k 未批准时只报告测量，
+不代表 M4 ASR、M6完整组合、音频 Q4 或产品发布通过。
+
+---
+
 ## llama-vision-perplexity：多模态 VLPPL 评测
 
 **做什么。** `REEX_VISION_PERPLEXITY`（默认 OFF）控制独立工具 `llama-vision-perplexity`。工具读取 MTMD 多模态 JSONL，冻结文本、图像、chunk 顺序与 decoder position，以 teacher forcing 评估最终 assistant gold answer。主指标为完整答案 token 的 `T_ans`，诊断指标包含首个答案决策位 `T_first`，以及最终图像之后到答案结束的全部文本预测位 `T_post`。`VLPPL002` 保存逐 score row 的 FP32 全词表 logits，可生成 reference，也可计算精确 `KL(reference || candidate)`、Same-top、NLL/PPL 与概率偏移；候选与 reference 的样本、token、图像/MTMD chunk 和位置布局不一致时直接拒绝比较。
@@ -925,6 +974,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 | `REEX_SAGE_A8W8`                                              | ON        | SageAttention A8W8                                      |
 | `REEX_SAGE_VISION`                                            | OFF       | 视觉 SageAttention                                      |
 | `REEX_VISION_PERPLEXITY`                                      | OFF       | MTMD 多模态 VLPPL 评测工具                              |
+| `REEX_TEXT_LOGITS`                                           | OFF       | 独立原始 F32 文本 logits 评测工具                       |
 | `REEX_AUDIO_ADAPTERS`                                         | OFF       | 原生音频 loader/图/输入适配及显式数学模块                |
 | `REEX_AUDIO_ADAPTER_TESTS`                                    | OFF       | 独立旧音频/视觉图兼容探针                               |
 | `REEX_HW_CONVERT` / `REEX_GEMM_DATAGEN`                     | OFF       | 离线工具                                                |
@@ -955,7 +1005,7 @@ AWQ/SmoothQuant 不经过 sidecar 接缝。Vision PTQ 是离线显式 CLI 工作
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
 11. `tools/mtmd/clip-graph.h`、`clip-impl.h`、`clip.cpp`、`CMakeLists.txt`、`mtmd.cpp`、`mtmd-helper.cpp`、`mtmd-cli.cpp`、`models/qwen3vl.cpp`
 
-更新日期：2026-11-02。
+更新日期：2026-11-06。
 
 ## 2026-09-16 上游同步的接口迁移
 

@@ -1,8 +1,9 @@
-# GLM-ASR-Nano BF16 离线转换
+# GLM-ASR-Nano 离线转换与音频量化
 
 本入口为现代 `GlmAsrForConditionalGeneration` checkpoint 导出配对的文本 GGUF 和
 完整音频 GGUF，并核验源到目标的映射、形状、dtype、字节及配对身份。当前范围为
-M1 的结构性转换。原生音频适配另有默认关闭的模块入口，不表示完整语音识别或精度已通过。
+M1 的结构性转换及独立选择的 M5 音频 Q8 工程入口。原生音频适配另有默认关闭的模块入口，
+结构/工程验证不表示完整语音识别精度已通过。
 
 ## 导出和校验
 
@@ -85,6 +86,38 @@ LayerNorm trace 中的 `baseline_raw`/`baseline_weighted` 是未选择的普通�
 `affine` 才是 CUDA 选中实现的实际输出。M2 固定 mel 范围已经独立审查，正确原有
 cuBLAS/cuDNN 卷积后端差异接受例外；原 197 达标/55 未达及历史 `not_met` 记录保留。
 该例外不覆盖新输入处理错误，完整 ASR 尚未验收。
+
+## 独立音频 Q8 工程入口
+
+`audio_quant` 从经独立结构核验的冻结 BF16 GGUF 配对直接导出 Q8_0_64 音频，
+不修改 BF16 text、原转换器默认值或既有 BF16 产物。输入 SHA 是调用者提供的冻结信任锚，
+必须先核验其来源；输出目录必须全新。示例从 `llama.cpp/` 运行：
+
+```bash
+PYTHONPATH=.:gguf-py python3 -m llm_quant.glmasr_nano.audio_quant \
+  --source-audio /models/glm-asr-nano-audio-bf16.gguf \
+  --source-text /models/glm-asr-nano-text-bf16.gguf \
+  --source-audio-sha256 AUDIO_SHA256 --source-text-sha256 TEXT_SHA256 \
+  --output-dir /workspace/audio-q8-new
+```
+
+当前 checkpoint 完整 490 张量中，194 个 encoder/projector Linear 为 Q8_0_64，
+296 个卷积、norm 和 bias 保持 BF16；角色和形状由架构描述推导，数量不作为通用分发条件。
+`reex.audio.quant.*` v1 记录完整 logical/stored shape、源/目标 dtype、block64、BF16 scale、
+保留原因、源与当前逐张量摘要及 plan digest。共同 BF16 pair_id 与当前 Q8 storage/file_type 分开，
+原 BF16 text 无需改写。导出复用现有 packer 并显式选择 BF16 scale，读回以独立 NumPy 参考逐字节验证。
+
+添加 `--verify-artifact /workspace/audio-q8-new/glm-asr-nano-audio-q8_0_64.gguf` 并选择另一个
+新输出目录，可仅读回现有产物。输出包括 `plan.json`、`verification.json`、实际导入模块身份，
+导出还保存源码与产物 manifest。plan 的语义 digest 与 `plan.json` 文件 SHA 是不同身份。
+
+原生加载需 `REEX_AUDIO_ADAPTERS=ON`、`GGML_USE_REEX_Q64=ON` 和
+`GGML_REEX_BF16_SCALE=ON`，缺失或错配明确拒绝；使用原 BF16 text 与新 Q8 audio 配对。
+实际 Linear 设置 strict 标记并检查 F32 activation/dst 容器，沿用现有动态 A8/MMVQ；
+保留 BF16 张量是存储策略，不属于 strict fallback。显式探针 `--q64-stats` 在图前 reset、图后
+CUDA 同步，配合 `LLAMA_REEX_Q64_TRACE=1` 核验实际命中集合及形状，而非只比较计数。
+未选择量化的 BF16 和旧 vision/GLMA 继续使用原合同。Q8 误差仅报告测量事实，
+本入口不批准 Q8 CER/WER、M4 holdout、完整 Q4 或产品发布。
 
 ## 波形与输入诊断
 

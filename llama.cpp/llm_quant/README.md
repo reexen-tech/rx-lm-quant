@@ -4,8 +4,12 @@
 
 本文档是项目入口，说明支持范围、产物语义和使用流程。算法原理、实现细节和完整使用方法见 [`docs/`](docs/)。实验记录和评测结果不在 README 中维护。
 
-现代 GLM-ASR-Nano 的两份 BF16 GGUF 离线导出与结构验证见
+现代 GLM-ASR-Nano 的两份 BF16 GGUF 离线导出、结构验证及显式音频 Q8_0_64 工程入口见
 [`glmasr_nano/README.md`](glmasr_nano/README.md)；它不表示原生音频推理或完整 ASR 已通过。
+
+冻结通用文本、原生 HF BF16 decoder 参考与原始 F32 全词表 KL/Top-1 比较见
+[`logits_precision/README.md`](logits_precision/README.md)；独立 native 工具使用默认 OFF
+的 `REEX_TEXT_LOGITS` target，不改变原 perplexity 的近似参考格式，也不执行音频或 ASR holdout。
 
 ## 1. 能力范围
 

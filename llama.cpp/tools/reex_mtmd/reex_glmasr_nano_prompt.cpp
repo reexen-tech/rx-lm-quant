@@ -5,6 +5,7 @@
 #include "gguf.h"
 #include "hash/hash.h"
 #include "llama.h"
+#include "reex_audio_quant_plan.h"
 
 #include <algorithm>
 #include <cstring>
@@ -63,6 +64,14 @@ void reex_glmasr_nano_validate_pair_fields(
         invalid("audio metadata and text metadata reader are required");
     }
     const std::string prefix = "reex.glmasr.";
+    const bool quantized = reex_audio_quant_plan_present(audio);
+    if (quantized) {
+        reex_audio_quant_plan_validate_metadata(audio);
+        if (audio_string(audio, prefix + "storage_dtype") != "q8_0_64" ||
+                audio_string(audio, prefix + "source_storage_dtype") != "bf16") {
+            invalid("incompatible quantized artifact or source storage dtype");
+        }
+    }
     const int64_t version = gguf_find_key(audio, (prefix + "contract_version").c_str());
     if (version < 0 || gguf_get_kv_type(audio, version) != GGUF_TYPE_UINT32 ||
             gguf_get_val_u32(audio, version) != 1 || text_field(prefix + "contract_version") != "1") {
@@ -70,11 +79,15 @@ void reex_glmasr_nano_validate_pair_fields(
     }
     for (const auto & expected : std::vector<std::pair<std::string, std::string>> {
             {"architecture", "GlmAsrForConditionalGeneration"},
-            {"storage_dtype", "bf16"}, {"required_runtime", "REEX_GLM_ASR_NANO"}}) {
+            {"required_runtime", "REEX_GLM_ASR_NANO"}}) {
         if (audio_string(audio, prefix + expected.first) != expected.second ||
                 text_field(prefix + expected.first) != expected.second) {
             invalid("incompatible pair field " + expected.first);
         }
+    }
+    if ((!quantized && audio_string(audio, prefix + "storage_dtype") != "bf16") ||
+            text_field(prefix + "storage_dtype") != "bf16") {
+        invalid("incompatible BF16 source pair storage dtype");
     }
     if (audio_string(audio, prefix + "role") != "audio" || text_field(prefix + "role") != "text") {
         invalid("incorrect audio/text role");

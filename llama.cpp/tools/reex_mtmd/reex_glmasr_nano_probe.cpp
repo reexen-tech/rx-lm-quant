@@ -1,6 +1,10 @@
 #include "../mtmd/clip.h"
 #include "../mtmd/clip-impl.h"
 #include "../../vendor/nlohmann/json.hpp"
+#if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
+#include "../../ggml/src/ggml-cuda/reex/reex_q64_strict_trace.h"
+#include <cuda_runtime_api.h>
+#endif
 
 #include <cmath>
 #include <cstring>
@@ -25,6 +29,7 @@ struct dump_state {
     bool injection_applied = false;
     std::set<int> trace_layers;
     bool trace_attention = false;
+    bool q64_stats = false;
 };
 
 static bool wanted(const std::string & name) {
@@ -141,7 +146,7 @@ static bool dump_tensor(ggml_tensor * tensor, bool ask, void * userdata) {
 int main(int argc, char ** argv) {
     try {
         if (argc != 3 && argc < 6) {
-            throw std::runtime_error("usage: reex-glmasr-nano-probe MODEL MEL_F32 FRAMES NEW_OUTPUT_DIR cpu|gpu [--inject NODE F32_TC_FILE] [--trace-layers 0,1,...]\n"
+            throw std::runtime_error("usage: reex-glmasr-nano-probe MODEL MEL_F32 FRAMES NEW_OUTPUT_DIR cpu|gpu [--inject NODE F32_TC_FILE] [--trace-layers 0,1,...] [--q64-stats]\n"
                                      "       reex-glmasr-nano-probe MODEL --load-only");
         }
         const uint16_t endian = 1;
@@ -151,6 +156,11 @@ int main(int argc, char ** argv) {
         ggml_backend_load_all();
         dump_state state;
         for (int argument = 6; argument < argc;) {
+            if (std::string(argv[argument]) == "--q64-stats" && !state.q64_stats) {
+                state.q64_stats = true;
+                ++argument;
+                continue;
+            }
             if (std::string(argv[argument]) == "--trace-attention" && !state.trace_attention) {
                 state.trace_attention = true;
                 ++argument;
@@ -210,6 +220,14 @@ int main(int argc, char ** argv) {
                 throw std::runtime_error("GPU requested but unavailable");
             }
         }
+        if (state.q64_stats && (!params.use_gpu || !state.injection_node.empty())) {
+            throw std::runtime_error("Q64 execution statistics require the ordinary GPU graph");
+        }
+#if !defined(GGML_CUDA) || !defined(GGML_USE_REEX_Q64)
+        if (state.q64_stats) {
+            throw std::runtime_error("Q64 execution statistics require CUDA and Q64 build support");
+        }
+#endif
         const auto loaded = clip_init(argv[1], params);
         std::unique_ptr<clip_ctx, decltype(&clip_free)> audio(loaded.ctx_a, clip_free);
         std::unique_ptr<clip_ctx, decltype(&clip_free)> vision(loaded.ctx_v, clip_free);
@@ -251,9 +269,30 @@ int main(int argc, char ** argv) {
         clip_image_f32_batch batch;
         batch.is_audio = true;
         batch.entries.push_back(std::move(image));
+#if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
+        if (state.q64_stats) {
+            ggml_reex_cuda_reset_q64_w8a8_stats();
+            std::cerr << "M5_AUDIO_Q64_EXEC_BEGIN\n" << std::flush;
+        }
+#endif
         if (!clip_image_batch_encode(audio.get(), 8, &batch, output) || !state.error.empty()) {
             throw std::runtime_error("native encode failed: " + state.error);
         }
+        json strict_stats = nullptr;
+#if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
+        if (state.q64_stats) {
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                throw std::runtime_error("CUDA synchronization failed before Q64 statistics readback");
+            }
+            strict_stats = {{"hits", ggml_reex_cuda_get_q64_w8a8_hits()},
+                {"unique_hits", ggml_reex_cuda_get_q64_w8a8_unique_hits()},
+                {"fallbacks", ggml_reex_cuda_get_q64_w8a8_fallbacks()}, {"synchronized", true}};
+            std::cerr << "M5_AUDIO_Q64_EXEC_END\n" << std::flush;
+            std::ofstream stats_file(state.directory / "q64-statistics.json");
+            stats_file.exceptions(std::ios::badbit | std::ios::failbit);
+            stats_file << strict_stats.dump(2) << '\n';
+        }
+#endif
         const size_t ordinary_checkpoints = std::count_if(state.names.begin(), state.names.end(), wanted);
         if (ordinary_checkpoints != 41) {
             throw std::runtime_error("missing checkpoints; expected 41 got " + std::to_string(ordinary_checkpoints));
@@ -275,6 +314,9 @@ int main(int argc, char ** argv) {
             {"trace_layers", state.trace_layers},
             {"trace_attention", state.trace_attention},
             {"flash_attention", false}, {"checkpoints", state.checkpoints}};
+        if (state.q64_stats) {
+            manifest["q64_stats"] = strict_stats;
+        }
         std::ofstream report(state.directory / "probe.json");
         report.exceptions(std::ios::badbit | std::ios::failbit);
         report << manifest.dump(2) << '\n';

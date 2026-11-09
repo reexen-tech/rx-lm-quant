@@ -3,6 +3,8 @@
 #ifdef REEX_AUDIO_ADAPTERS
 
 #include "clip-model.h"
+#include "reex_audio_quant_plan.h"
+#include "../../src/llama-reex-ftype.h"
 #include "gguf.h"
 #include "hash/hash.h"
 
@@ -21,7 +23,7 @@
 namespace {
 
 [[noreturn]] void invalid(const std::string & message) {
-    throw std::runtime_error("GLM-ASR-Nano BF16 loader: " + message);
+    throw std::runtime_error("GLM-ASR-Nano loader: " + message);
 }
 
 struct metadata_contract {
@@ -101,6 +103,9 @@ struct metadata_contract {
             if (allowed.count(name)) {
                 continue;
             }
+            if (reex_audio_quant_plan_metadata_key(name)) {
+                continue;
+            }
             if (name.compare(0, 8, "general.") == 0) {
                 const std::string suffix = name.substr(8);
                 if (descriptive.count(suffix) || suffix.compare(0, 11, "base_model.") == 0 ||
@@ -153,9 +158,14 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
         invalid("expected GGUF v3 with 32-byte alignment");
     }
     metadata_contract check { metadata, {} };
+    const bool quantized = reex_audio_quant_plan_present(metadata);
+    if (quantized) {
+        reex_audio_quant_plan_validate_metadata(metadata);
+    }
     check.text("general.architecture", "clip");
     check.text("general.type", "mmproj");
-    check.u32("general.file_type", 32);
+    check.u32("general.file_type", quantized ?
+        static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_Q8_0_64) : static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_BF16));
     check.u32("general.quantization_version", 2, false);
     check.u32("general.alignment", 32, false);
     check.boolean("clip.has_audio_encoder", true);
@@ -191,13 +201,14 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
         { "valid_mel_formula", "ceil(valid_samples/hop_length)" },
         { "valid_projection_formula", "floor(ceil(valid_mel/2)/stack_factor)" },
         { "windowing", "waveform-first-no-empty-tail" }, { "stft.window", "hann-periodic" },
-        { "stft.padding", "center-reflect" }, { "weight_storage", "BF16" },
+        { "stft.padding", "center-reflect" },
         { "source_tensor_transform", "identity" },
         { "default_transcription_prompt", "Please transcribe this audio into text" },
     };
     for (const auto & item : strings) {
         check.text(prefix + item.first, item.second);
     }
+    check.text(prefix + "weight_storage", quantized ? "Q8_0_64+BF16" : "BF16");
     check.f32(prefix + "rope.theta", 10000.0f);
     check.f32(prefix + "rope.partial_factor", 0.5f);
     check.f32(prefix + "mel.floor", 1e-10f);
@@ -207,7 +218,10 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
 
     check.u32("reex.glmasr.contract_version", 1);
     check.text("reex.glmasr.architecture", "GlmAsrForConditionalGeneration");
-    check.text("reex.glmasr.storage_dtype", "bf16");
+    check.text("reex.glmasr.storage_dtype", quantized ? "q8_0_64" : "bf16");
+    if (quantized) {
+        check.text("reex.glmasr.source_storage_dtype", "bf16");
+    }
     // Preserve the reviewed M1 identity string; it is not the build option name.
     check.text("reex.glmasr.required_runtime", "REEX_GLM_ASR_NANO");
     check.text("reex.glmasr.role", "audio");
@@ -237,6 +251,10 @@ void reex_glmasr_nano_validate(const gguf_context * metadata, ggml_context * ten
     }
     std::set<std::string> names;
     std::vector<std::pair<size_t, size_t>> intervals;
+    const bool quantized = reex_audio_quant_plan_present(metadata);
+    if (quantized) {
+        reex_audio_quant_plan_validate(metadata, tensors);
+    }
     for (int64_t index = 0; index < gguf_get_n_tensors(metadata); ++index) {
         const std::string name = gguf_get_tensor_name(metadata, index);
         const auto spec = expected.find(name);
@@ -244,28 +262,44 @@ void reex_glmasr_nano_validate(const gguf_context * metadata, ggml_context * ten
             invalid("unexpected or duplicate tensor: " + name);
         }
         const ggml_tensor * tensor = ggml_get_tensor(tensors, name.c_str());
-        if (!tensor || tensor->type != GGML_TYPE_BF16 || gguf_get_tensor_type(metadata, index) != GGML_TYPE_BF16) {
-            invalid("tensor must retain BF16 storage: " + name);
+        const ggml_type type = gguf_get_tensor_type(metadata, index);
+        if (!tensor || tensor->type != type ||
+                (type != GGML_TYPE_BF16 && (!quantized || type != GGML_TYPE_Q8_0_64))) {
+            invalid("tensor storage disagrees with the BF16/quant plan contract: " + name);
         }
-        size_t elements = 1;
         const int64_t * dimensions = gguf_get_tensor_ne(metadata, index);
         for (int axis = 0; axis < GGML_MAX_DIMS; ++axis) {
             if (tensor->ne[axis] != spec->second[axis] || dimensions[axis] != spec->second[axis]) {
                 invalid("tensor shape/layout mismatch: " + name);
             }
-            elements *= static_cast<size_t>(spec->second[axis]);
         }
-        if (gguf_get_tensor_size(metadata, index) != elements * 2 || ggml_nbytes(tensor) != elements * 2) {
-            invalid("tensor BF16 payload byte count mismatch: " + name);
+        const size_t block = static_cast<size_t>(ggml_blck_size(type));
+        if (!block || dimensions[0] % block != 0) {
+            invalid("tensor row is not aligned to its actual type block: " + name);
+        }
+        size_t bytes = static_cast<size_t>(dimensions[0]) / block;
+        const size_t type_bytes = ggml_type_size(type);
+        if (!type_bytes || bytes > std::numeric_limits<size_t>::max() / type_bytes) {
+            invalid("tensor row byte count overflow: " + name);
+        }
+        bytes *= type_bytes;
+        for (int axis = 1; axis < GGML_MAX_DIMS; ++axis) {
+            if (bytes > std::numeric_limits<size_t>::max() / static_cast<size_t>(dimensions[axis])) {
+                invalid("tensor payload byte count overflow: " + name);
+            }
+            bytes *= static_cast<size_t>(dimensions[axis]);
+        }
+        if (gguf_get_tensor_size(metadata, index) != bytes || ggml_nbytes(tensor) != bytes) {
+            invalid("actual tensor type/block payload byte count mismatch: " + name);
         }
         const size_t offset = gguf_get_tensor_offset(metadata, index);
         if (offset % 32 != 0) {
             invalid("unaligned tensor payload: " + name);
         }
-        if (offset > std::numeric_limits<size_t>::max() - elements * 2) {
+        if (offset > std::numeric_limits<size_t>::max() - bytes) {
             invalid("tensor payload offset overflow: " + name);
         }
-        intervals.emplace_back(offset, offset + elements * 2);
+        intervals.emplace_back(offset, offset + bytes);
     }
     std::sort(intervals.begin(), intervals.end());
     size_t cursor = 0;
@@ -313,6 +347,9 @@ void reex_glmasr_nano_validate_payload_extent(const gguf_context * metadata, std
         if (static_cast<uintmax_t>(payload_end) > static_cast<uintmax_t>(file_bytes)) {
             invalid(std::string("truncated tensor payload: ") + gguf_get_tensor_name(metadata, index));
         }
+    }
+    if (reex_audio_quant_plan_present(metadata)) {
+        reex_audio_quant_plan_validate_payload(metadata, source);
     }
 }
 

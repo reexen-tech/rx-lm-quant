@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <cmath>
 #include "ggml-backend.h"
+#include "reex_audio_q64_linear.h"
 #include "reex/ggml-reex-precise-trig.h"
 #include "reex/ggml-reex-softmax-f32.h"
 #include "reex/ggml-reex-layer-norm-f32.h"
@@ -36,7 +37,7 @@ ggml_tensor * reex_glmasr_nano_graph::round_bf16(ggml_tensor * tensor) const {
 
 ggml_tensor * reex_glmasr_nano_graph::linear(
         ggml_tensor * input, ggml_tensor * weight, ggml_tensor * bias) const {
-    ggml_tensor * result = ggml_mul_mat(ctx0, weight, input);
+    ggml_tensor * result = reex_audio_q64_mul_mat(ctx0, weight, input);
     if (bias != nullptr) {
         result = ggml_add(ctx0, result, f32(bias));
     }
