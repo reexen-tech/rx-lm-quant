@@ -1,4 +1,4 @@
-"""Audio Q8 format tests use tiny descriptor-driven models and literal blocks."""
+"""Audio Q64 format tests use tiny descriptor-driven models and literal blocks."""
 
 import hashlib
 from pathlib import Path
@@ -12,8 +12,8 @@ import numpy as np
 import torch
 
 from llm_quant.glmasr_nano.audio_quant import (
-    describe_audio_tensors, export_audio_q8, metadata_values, read_audio_gguf,
-    reference_q8_payload, verify_audio_export,
+    describe_audio_tensors, export_audio_q8, export_audio_q4, metadata_values, read_audio_gguf,
+    reference_q8_payload, reference_q4_payload, verify_audio_export,
 )
 from llm_quant.glmasr_nano.audio_quant_plan import AudioQuantPlan, AudioTensorPlan, PREFIX
 from llm_quant.glmasr_nano.contract import _digest, pair_metadata_keys, sha256_file
@@ -21,6 +21,10 @@ from llm_quant.gptq.q8_0_64 import (
     dequantize_q8_0_64, pack_q8_0_64 as pack_codes, quantize_with_scales, unpack_q8_0_64,
 )
 from vision_quant.q8_0_64 import fake_quantize_q8_0_64, pack_q8_0_64
+from llm_quant.gptq.q4_0_64 import (
+    dequantize_q4_0_64, pack_q4_0_64 as pack_q4_codes, quantize_q4_0_64,
+    quantize_with_scales as quantize_q4_with_scales, unpack_q4_0_64,
+)
 
 
 def fixture_metadata(layers=2):
@@ -198,8 +202,107 @@ class AudioPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pure audio"):
             describe_audio_tensors(metadata)
 
+    def test_q4_has_explicit_v2_policy_and_rejects_mixed_or_disguised_formats(self):
+        q8 = self.plan()
+        target, retained = q8.tensors
+        q4_target = AudioTensorPlan(target.name, target.role, "BF16", "Q4_0_64", target.logical_shape,
+                                    target.stored_shape, target.reason, target.source_payload_sha256, target.payload_sha256)
+        q4 = AudioQuantPlan(q8.source_bf16_audio_sha256, q8.source_bf16_text_sha256, (q4_target, retained), mode="w4a8")
+        self.assertTrue(q4.canonical_bytes().startswith(b"reex-audio-quant-plan-v2\naudio\nw4a8\n64\nbf16\n"))
+        self.assertEqual(q4_target.payload_bytes, 128 * 34)
+        self.assertEqual(q4.to_metadata()[PREFIX + "schema_version"], 2)
+        self.assertEqual(AudioQuantPlan.from_metadata(q4.to_metadata()), q4)
+        for mode, tensors in (("w8a8", (q4_target, retained)), ("w4a8", q8.tensors), ("w4a8", (target, q4_target, retained))):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                AudioQuantPlan(q8.source_bf16_audio_sha256, q8.source_bf16_text_sha256, tensors, mode=mode)
+        for key, value in (("schema_version", 1), ("mode", "w8a8"), ("scale_dtype", "fp16"), ("block_size", 32)):
+            metadata = q4.to_metadata()
+            metadata[PREFIX + key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                AudioQuantPlan.from_metadata(metadata)
+
+
+class AudioQ4PackTests(unittest.TestCase):
+    def test_literal_zero_and_signed_nibble_order(self):
+        zero = quantize_q4_0_64(torch.zeros(1, 64), scale_dtype="bf16").packed
+        self.assertEqual(zero.numpy().tobytes(), b"\x00\x80" + bytes(32))
+        values = torch.zeros(1, 64)
+        values[0, :8] = torch.tensor([-8, 7, .5, -.5, 1.5, -1.5, 2.5, -2.5])
+        values[0, 32:40] = torch.tensor([7, -8, -.5, .5, -1.5, 1.5, -2.5, 2.5])
+        packed = quantize_q4_0_64(values, scale_dtype="bf16").packed
+        self.assertEqual(packed.numpy().tobytes(), b"\x80\x3f" + bytes([0x78, 0x87, 0, 0, 0xe2, 0x2e, 0xe2, 0x2e]) + bytes(24))
+        codes, scales = unpack_q4_0_64(packed, scale_dtype="bf16")
+        self.assertEqual(codes[0, :8].tolist(), [-8, 7, 0, 0, 2, -2, 2, -2])
+        self.assertTrue(torch.equal(dequantize_q4_0_64(codes, scales), codes.float()))
+
+    def test_bf16_scale_rne_and_unrounded_scale_search(self):
+        values = torch.zeros(2, 64)
+        values[:, 0] = torch.tensor([-8 * 1.00390625, -8 * 1.01171875])
+        result = quantize_q4_0_64(values, scale_dtype="bf16")
+        self.assertEqual(result.packed[:, :2].tolist(), [[0x80, 0x3f], [0x82, 0x3f]])
+        self.assertEqual(result.codes[:, 0].tolist(), [-8, -8])
+        self.assertEqual(result.scales.dtype, torch.bfloat16)
+        values[0, 1] = 0.501
+        self.assertEqual(quantize_q4_0_64(values, scale_dtype="bf16").codes[0, 1].item(), 0)
+        self.assertEqual(quantize_q4_with_scales(values.reshape(2, 1, 64), result.scales[..., None])[0, 0, 1].item(), 1)
+
+    def test_clip_boundary_and_all_signed_codes_roundtrip(self):
+        values = torch.tensor([[100, -100, .5, 1.5, 2.5, -.5, -1.5, -2.5] + [0] * 56])
+        scales = torch.ones(1, 1, dtype=torch.bfloat16)
+        codes = quantize_q4_with_scales(values.reshape(1, 1, 64), scales[..., None]).reshape(1, 64)
+        self.assertEqual(codes[0, :8].tolist(), [7, -8, 0, 2, 2, 0, -2, -2])
+        codes = torch.arange(-8, 8, dtype=torch.int8).repeat(4).reshape(1, 64)
+        packed = pack_q4_codes(codes, -scales)
+        unpacked, restored = unpack_q4_0_64(packed)
+        self.assertTrue(torch.equal(codes, unpacked))
+        self.assertTrue(torch.equal(restored, -scales))
+        self.assertTrue(torch.equal(dequantize_q4_0_64(unpacked, restored), -codes.float()))
+
+    def test_independent_oracle_and_nonfinite_rejection(self):
+        values = (torch.arange(3 * 128, dtype=torch.float32).reshape(3, 128) - 177).to(torch.bfloat16)
+        expected = reference_q4_payload(values.view(torch.uint16).numpy())
+        np.testing.assert_array_equal(quantize_q4_0_64(values, scale_dtype="bf16").packed.numpy(), expected)
+        for bad in (float("nan"), float("inf"), -float("inf")):
+            values[0, 0] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "NaN|Inf"):
+                quantize_q4_0_64(values, scale_dtype="bf16")
+            with self.subTest(reference=bad), self.assertRaisesRegex(ValueError, "finite"):
+                reference_q4_payload(values.view(torch.uint16).numpy())
+
 
 class AudioExportTests(unittest.TestCase):
+    def test_full_q4_direct_export_and_all_tensor_oracle(self):
+        torch.set_num_threads(2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_audio, source_text = create_fixture_pair(root)
+            kwargs = {"expected_audio_sha256": sha256_file(source_audio), "expected_text_sha256": sha256_file(source_text)}
+            report = export_audio_q4(source_audio, source_text, root / "q4", **kwargs)
+            self.assertEqual(report["dtype_counts"], {"Q4_0_64": 14, "BF16": 26})
+            self.assertTrue(all(row["independent_payload_match"] for row in report["tensors"]))
+            artifact = Path(report["artifact"]["path"])
+            plan = AudioQuantPlan.from_metadata(metadata_values(read_audio_gguf(artifact)))
+            self.assertEqual(plan.mode, "w4a8")
+            for case in ("payload-bit", "truncate", "overlap", "unaligned", "type", "shape"):
+                candidate = root / (case + ".gguf")
+                shutil.copy2(artifact, candidate)
+                reader = read_audio_gguf(candidate)
+                tensor = next(item for item in reader.tensors if item.tensor_type == gguf.GGMLQuantizationType.Q4_0_64
+                              and item.data_offset > reader.data_offset)
+                with candidate.open("r+b") as stream:
+                    if case == "payload-bit":
+                        stream.seek(tensor.data_offset + 3)
+                        stream.write(bytes([int(tensor.data.view(np.uint8).reshape(-1)[3]) ^ 1]))
+                    elif case == "truncate":
+                        stream.truncate(reader.tensors[-1].data_offset + reader.tensors[-1].n_bytes - 1)
+                    else:
+                        part = tensor.field.parts[5 if case in ("overlap", "unaligned") else 4 if case == "type" else 3]
+                        stream.seek(part.ctypes.data - reader.data.ctypes.data)
+                        stream.write(struct.pack("<Q", 0 if case == "overlap" else 1) if case in ("overlap", "unaligned") else
+                                     struct.pack("<I", int(gguf.GGMLQuantizationType.Q8_0_64)) if case == "type" else struct.pack("<Q", int(tensor.shape[0]) + 1))
+                with self.subTest(case=case), self.assertRaises(ValueError):
+                    verify_audio_export(source_audio, source_text, candidate, **kwargs)
+
     def test_full_direct_export_readback_and_physical_negative_cases(self):
         torch.set_num_threads(2)
         with tempfile.TemporaryDirectory() as directory:

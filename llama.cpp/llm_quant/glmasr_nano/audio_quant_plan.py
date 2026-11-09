@@ -21,6 +21,7 @@ POLICY = {
     "pad": False,
     "weight_quantization": "basic-quantization",
 }
+Q4_POLICY = POLICY | {"schema_version": 2, "mode": "w4a8"}
 GLOBAL_ORDER = (
     "modality", "mode", "block_size", "scale_dtype", "fallback_dtype", "pad",
     "weight_quantization", "source_bf16_audio_sha256", "source_bf16_text_sha256",
@@ -78,9 +79,9 @@ class AudioTensorPlan:
         parse_shape(shape_text(self.stored_shape))
         if self.logical_shape != self.stored_shape:
             raise ValueError("audio v1 plan does not permit padding or shape changes")
-        if self.target_type == "Q8_0_64":
+        if self.target_type in ("Q8_0_64", "Q4_0_64"):
             if self.role not in TARGET_ROLES or self.reason != "target-linear":
-                raise ValueError("Q8 audio tensor must be a declared target Linear")
+                raise ValueError("Q64 audio tensor must be a declared target Linear")
             if len(self.stored_shape) != 2 or self.stored_shape[0] % 64 or self.stored_shape[1] <= 1:
                 raise ValueError("audio target Linear requires rank two and block64-aligned K")
         elif self.target_type == "BF16":
@@ -98,7 +99,8 @@ class AudioTensorPlan:
     @property
     def payload_bytes(self) -> int:
         elements = math.prod(self.stored_shape)
-        return elements // 64 * 66 if self.target_type == "Q8_0_64" else elements * 2
+        block_bytes = {"Q8_0_64": 66, "Q4_0_64": 34}.get(self.target_type)
+        return elements // 64 * block_bytes if block_bytes is not None else elements * 2
 
     def canonical_fields(self) -> tuple[str, ...]:
         return (
@@ -110,8 +112,8 @@ class AudioTensorPlan:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self) | {
             "logical_shape_order": "ggml", "source_dtype": self.source_type,
-            "target_dtype": self.target_type, "block_size": 64 if self.target_type == "Q8_0_64" else 0,
-            "scale_dtype": "bf16" if self.target_type == "Q8_0_64" else "none",
+            "target_dtype": self.target_type, "block_size": 64 if self.target_type != "BF16" else 0,
+            "scale_dtype": "bf16" if self.target_type != "BF16" else "none",
             "payload_bytes": self.payload_bytes,
         }
 
@@ -121,6 +123,7 @@ class AudioQuantPlan:
     source_bf16_audio_sha256: str
     source_bf16_text_sha256: str
     tensors: tuple[AudioTensorPlan, ...]
+    mode: str = "w8a8"
 
     def __post_init__(self) -> None:
         require_digest(self.source_bf16_audio_sha256)
@@ -128,24 +131,41 @@ class AudioQuantPlan:
         names = [tensor.name for tensor in self.tensors]
         if not names or names != sorted(set(names)):
             raise ValueError("audio plan requires nonempty, sorted, unique tensor names")
-        if not any(tensor.target_type == "Q8_0_64" for tensor in self.tensors):
+        target_type = self.target_type
+        if not any(tensor.target_type == target_type for tensor in self.tensors):
             raise ValueError("audio quant plan must select target Linear weights")
+        if any(tensor.target_type not in (target_type, "BF16") for tensor in self.tensors):
+            raise ValueError("audio quant policy does not permit mixed target formats")
+
+    @property
+    def target_type(self) -> str:
+        if self.mode not in ("w8a8", "w4a8"):
+            raise ValueError("unsupported audio quant mode")
+        return "Q8_0_64" if self.mode == "w8a8" else "Q4_0_64"
+
+    @property
+    def policy(self) -> dict[str, Any]:
+        return POLICY if self.mode == "w8a8" else Q4_POLICY
+
+    @property
+    def schema(self) -> str:
+        return f"reex-audio-quant-plan-v{self.policy['schema_version']}"
 
     def canonical_bytes(self) -> bytes:
-        globals_ = POLICY | {
+        globals_ = self.policy | {
             "source_bf16_audio_sha256": self.source_bf16_audio_sha256,
             "source_bf16_text_sha256": self.source_bf16_text_sha256,
         }
         lines = [str(int(globals_[key])) if type(globals_[key]) is bool else str(globals_[key]) for key in GLOBAL_ORDER]
         lines.extend("\t".join(tensor.canonical_fields()) for tensor in self.tensors)
-        return (HEADER + "\n".join(lines) + "\n").encode("ascii")
+        return (self.schema + "\n" + "\n".join(lines) + "\n").encode("ascii")
 
     @property
     def digest(self) -> str:
         return hashlib.sha256(self.canonical_bytes()).hexdigest()
 
     def to_metadata(self) -> dict[str, Any]:
-        values = POLICY | {
+        values = self.policy | {
             "source_bf16_audio_sha256": self.source_bf16_audio_sha256,
             "source_bf16_text_sha256": self.source_bf16_text_sha256,
             "plan_sha256": self.digest,
@@ -159,7 +179,10 @@ class AudioQuantPlan:
         values = {key[len(PREFIX):]: value for key, value in metadata.items() if key.startswith(PREFIX)}
         if set(values) != expected:
             raise ValueError("audio plan metadata field set mismatch")
-        for key, expected_value in POLICY.items():
+        policy = POLICY if values.get("mode") == "w8a8" else Q4_POLICY if values.get("mode") == "w4a8" else None
+        if policy is None:
+            raise ValueError("unsupported audio quant mode")
+        for key, expected_value in policy.items():
             if type(values[key]) is not type(expected_value) or values[key] != expected_value:
                 raise ValueError(f"incompatible audio quant policy: {key}")
         arrays = [values[key] for key in ARRAY_FIELDS]
@@ -167,7 +190,7 @@ class AudioQuantPlan:
             raise ValueError("audio plan metadata arrays have different lengths or types")
         tensors = tuple(AudioTensorPlan(name, role, source, target, parse_shape(logical), parse_shape(stored), reason, source_sha, sha)
                         for name, role, source, target, logical, stored, reason, source_sha, sha in zip(*arrays))
-        plan = cls(values["source_bf16_audio_sha256"], values["source_bf16_text_sha256"], tensors)
+        plan = cls(values["source_bf16_audio_sha256"], values["source_bf16_text_sha256"], tensors, mode=values["mode"])
         if values["plan_sha256"] != plan.digest:
             raise ValueError("audio plan digest mismatch")
         return plan

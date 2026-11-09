@@ -4,6 +4,8 @@
 
 #include "ggml.h"
 #include "gguf.h"
+#include "ggml-backend.h"
+#include "llama.h"
 #include "../../vendor/hash/hash.h"
 
 #include <array>
@@ -64,7 +66,8 @@ void set_array(gguf_context * metadata, const char * field, const std::vector<st
 }
 
 void update_digest(gguf_context * metadata) {
-    std::string canonical = "reex-audio-quant-plan-v1\n";
+    const uint32_t version = gguf_get_val_u32(metadata, gguf_find_key(metadata, (prefix + "schema_version").c_str()));
+    std::string canonical = "reex-audio-quant-plan-v" + std::to_string(version) + "\n";
     for (const char * field : {"modality", "mode", "block_size", "scale_dtype", "fallback_dtype", "pad",
             "weight_quantization", "source_bf16_audio_sha256", "source_bf16_text_sha256"}) {
         const int64_t id = gguf_find_key(metadata, (prefix + field).c_str());
@@ -123,8 +126,25 @@ struct checks {
 } // namespace
 
 int main(int argc, char ** argv) {
+    if (argc == 4 && std::string(argv[3]) == "--full-text-pair") {
+        try {
+            ggml_backend_load_all();
+            llama_backend_init();
+            llama_model_params params = llama_model_default_params();
+            params.n_gpu_layers = 0;
+            std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
+                llama_model_load_from_file(argv[2], params), llama_model_free);
+            require(model != nullptr, "cannot load full text model");
+            reex_glmasr_nano_validate_text_pair(argv[1], model.get());
+            std::cout << "full loaded text/audio pair accepted; no graph executed\n";
+            return 0;
+        } catch (const std::exception & error) {
+            std::cerr << error.what() << '\n';
+            return 2;
+        }
+    }
     if (argc != 3) {
-        std::cerr << "usage: reex-audio-quant-plan-test Q8_AUDIO_GGUF BF16_TEXT_GGUF\n";
+        std::cerr << "usage: reex-audio-quant-plan-test Q64_AUDIO_GGUF TEXT_GGUF [--full-text-pair]\n";
         return 2;
     }
     checks check;
@@ -138,7 +158,7 @@ int main(int argc, char ** argv) {
         }
         return std::to_string(gguf_get_val_u32(text.metadata, id));
     };
-    check.test("real-q8-plan-types-shapes-flags-and-source-pair", [&] {
+    check.test("real-q64-plan-types-shapes-flags-and-source-pair", [&] {
         model_metadata audio(audio_path);
         reex_glmasr_nano_validate(audio.metadata, audio.tensors);
         reex_glmasr_nano_validate_pair_fields(audio.metadata, text_field);
@@ -146,8 +166,10 @@ int main(int argc, char ** argv) {
         size_t retained = 0;
         for (int64_t id = 0; id < gguf_get_n_tensors(audio.metadata); ++id) {
             const ggml_tensor * tensor = ggml_get_tensor(audio.tensors, gguf_get_tensor_name(audio.metadata, id));
-            if (tensor->type == GGML_TYPE_Q8_0_64) {
-                require(tensor->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64, "Q8 target was not marked");
+            if (tensor->type == GGML_TYPE_Q8_0_64 || tensor->type == GGML_TYPE_Q4_0_64) {
+                require(tensor->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64, "Q64 target was not marked");
+                require(ggml_blck_size(tensor->type) == 64 && ggml_type_size(tensor->type) ==
+                    (tensor->type == GGML_TYPE_Q4_0_64 ? 34 : 66), "actual Q64 block byte size changed");
                 ++quantized;
             } else {
                 require(tensor->type == GGML_TYPE_BF16 && !(tensor->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64),
@@ -157,6 +179,24 @@ int main(int argc, char ** argv) {
         }
         require(quantized == 194 && retained == 296, "current checkpoint inventory changed");
     });
+    for (const auto & storage : {"q8_0_64", "q4_0_64"}) {
+        check.test(std::string("quantized-text-current-storage-") + storage, [&] {
+            model_metadata audio(audio_path);
+            reex_glmasr_nano_validate_pair_fields(audio.metadata, [&](const std::string & name) {
+                if (name == "reex.glmasr.storage_dtype") { return std::string(storage); }
+                if (name == "reex.glmasr.source_storage_dtype") { return std::string("bf16"); }
+                return text_field(name);
+            });
+        });
+        check.reject(std::string("quantized-text-wrong-source-storage-") + storage, [&] {
+            model_metadata audio(audio_path);
+            reex_glmasr_nano_validate_pair_fields(audio.metadata, [&](const std::string & name) {
+                if (name == "reex.glmasr.storage_dtype") { return std::string(storage); }
+                if (name == "reex.glmasr.source_storage_dtype") { return std::string("q8_0_64"); }
+                return text_field(name);
+            });
+        });
+    }
     check.test("all-real-payload-sha256-and-stream-position", [&] {
         model_metadata audio(audio_path);
         std::ifstream source(audio_path, std::ios::binary);
@@ -197,7 +237,7 @@ int main(int argc, char ** argv) {
         });
     }
     mutate("unknown-schema", [&](model_metadata & audio) {
-        gguf_set_val_u32(audio.metadata, (prefix + "schema_version").c_str(), 2);
+        gguf_set_val_u32(audio.metadata, (prefix + "schema_version").c_str(), 3);
     });
     mutate("wrong-block", [&](model_metadata & audio) {
         gguf_set_val_u32(audio.metadata, (prefix + "block_size").c_str(), 32);
@@ -221,7 +261,7 @@ int main(int argc, char ** argv) {
         gguf_set_val_u32(audio.metadata, "general.file_type", 32);
         gguf_set_val_str(audio.metadata, "reex.glmasr.storage_dtype", "bf16");
     });
-    mutate("q8-payload-without-plan", [&](model_metadata & audio) {
+    mutate("q64-payload-without-plan", [&](model_metadata & audio) {
         for (const auto & name : mandatory) {
             gguf_remove_key(audio.metadata, name.c_str());
         }
@@ -230,7 +270,7 @@ int main(int argc, char ** argv) {
         const auto names = array(audio.metadata, "tensor_names");
         const auto types = array(audio.metadata, "tensor_types");
         for (size_t row = 0; row < names.size(); ++row) {
-            if (types[row] == "Q8_0_64") {
+            if (types[row] == "Q8_0_64" || types[row] == "Q4_0_64") {
                 ggml_get_tensor(audio.tensors, names[row].c_str())->type = GGML_TYPE_BF16;
                 break;
             }
@@ -271,7 +311,7 @@ int main(int argc, char ** argv) {
         auto values = array(audio.metadata, "payload_sha256");
         const auto types = array(audio.metadata, "tensor_types");
         for (size_t row = 0; row < values.size(); ++row) {
-            if (types[row] == "Q8_0_64") {
+            if (types[row] == "Q8_0_64" || types[row] == "Q4_0_64") {
                 values[row] = std::string(64, '0');
                 break;
             }

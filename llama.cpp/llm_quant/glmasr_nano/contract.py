@@ -157,3 +157,54 @@ def pair_metadata_keys() -> tuple[str, ...]:
         "weights_sha256", "pair_id", "role", "config_sha256", "tokenizer_sha256",
         "tokenizer_config_sha256", "processor_sha256", "chat_template_sha256", "generation_config_sha256",
     ))
+
+
+def validate_current_pair_metadata(
+    text: dict[str, Any], audio: dict[str, Any], expected_source: str | None = None,
+) -> dict[str, str]:
+    """Validate current BF16/Q64 metadata against the common BF16 origin.
+
+    This opt-in metadata check does not verify tensor payloads. Callers must
+    separately read and validate each artifact's actual types, shapes and bytes.
+    The original BF16-only source/export API above remains unchanged.
+    """
+    required = set(pair_metadata_keys())
+    current: dict[str, str] = {}
+    for role, metadata in (("text", text), ("audio", audio)):
+        missing = required - metadata.keys()
+        if missing:
+            raise ValueError(f"{role} GGUF missing pair metadata: {sorted(missing)}")
+        if type(metadata[PREFIX + "contract_version"]) is not int or metadata[PREFIX + "contract_version"] != CONTRACT_VERSION:
+            raise ValueError(f"Unsupported {role} GLM-ASR pair contract version")
+        if metadata[PREFIX + "role"] != role or metadata[PREFIX + "architecture"] != ARCHITECTURE:
+            raise ValueError(f"Incorrect {role} role or source architecture")
+        storage = metadata[PREFIX + "storage_dtype"]
+        if not isinstance(storage, str) or storage not in {"bf16", "q8_0_64", "q4_0_64"} or metadata[PREFIX + "required_runtime"] != REQUIRED_RUNTIME:
+            raise ValueError(f"Unsupported {role} current storage/runtime contract")
+        if storage != "bf16" and metadata.get(PREFIX + "source_storage_dtype") != "bf16":
+            raise ValueError(f"Quantized {role} artifact requires an explicit BF16 source storage")
+        current[role] = storage
+        for name in required - {PREFIX + field for field in (
+            "contract_version", "architecture", "role", "storage_dtype", "required_runtime",
+        )}:
+            value = metadata[name]
+            if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+                raise ValueError(f"Invalid {role} SHA256 field: {name}")
+    for key in required - {PREFIX + "role", PREFIX + "storage_dtype"}:
+        if text[key] != audio[key]:
+            raise ValueError(f"Mismatched GLM-ASR source pair field: {key}")
+    if expected_source is not None and text[PREFIX + "source_sha256"] != expected_source:
+        raise ValueError("GLM-ASR pair does not match the expected source identity")
+    origin = {field: text[PREFIX + field] for field in (
+        "contract_version", "architecture", "source_sha256", "required_runtime",
+    )} | {"storage_dtype": "bf16"}
+    if text[PREFIX + "pair_id"] != _digest(origin):
+        raise ValueError("GLM-ASR source pair ID does not match its BF16 origin contract")
+    has_plan = any(key.startswith("reex.audio.quant.") for key in audio)
+    if has_plan or current["audio"] != "bf16":
+        from .audio_quant_plan import AudioQuantPlan
+
+        plan = AudioQuantPlan.from_metadata(audio)
+        if current["audio"] != plan.target_type.lower():
+            raise ValueError("Current audio storage disagrees with its validated quant plan")
+    return current

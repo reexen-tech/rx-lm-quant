@@ -11,6 +11,10 @@
 #include "../../vendor/nlohmann/json.hpp"
 #include "ggml-backend.h"
 #include "hash/hash.h"
+#if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
+#include "../../ggml/src/ggml-cuda/reex/reex_q64_strict_trace.h"
+#include <cuda_runtime_api.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -249,7 +253,7 @@ json runtime_environment() {
     json result = json::object();
     for (const auto * name : {"NVIDIA_TF32_OVERRIDE", "CUDA_VISIBLE_DEVICES", "CUBLAS_WORKSPACE_CONFIG",
             "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_VISION", "LLAMA_REEX_SAGE_FUSED_PREFILL",
-            "LLAMA_REEX_SAGE_TC", "LLAMA_REEX_A16W4G64", "REEX_Q64_PSUM_BITS"}) {
+            "LLAMA_REEX_SAGE_TC", "LLAMA_REEX_A16W4G64", "REEX_Q64_PSUM_BITS", "GGML_CUDA_DISABLE_GRAPHS"}) {
         const char * value = std::getenv(name);
         result[name] = value ? json(value) : json(nullptr);
     }
@@ -303,6 +307,10 @@ struct options {
     fs::path acceptance_permit;
     bool check_acceptance_permit = false;
     bool check_acceptance_backends = false;
+    fs::path audio_logits_profile;
+    std::string audio_logits_profile_sha256;
+    json frozen_audio_profile;
+    bool check_audio_logits_input = false;
 };
 
 struct capture_state {
@@ -314,6 +322,9 @@ struct capture_state {
     json records = json::array();
     json observed = json::array();
     std::string error;
+    bool placement_only = false;
+    bool capture_enabled = true;
+    std::string file_prefix;
 };
 
 bool is_embedding_source(const ggml_tensor * tensor) {
@@ -363,9 +374,10 @@ std::vector<float> tensor_f32(const ggml_tensor * tensor) {
 
 bool capture_checkpoint(ggml_tensor * tensor, bool ask, void * opaque) {
     auto & state = *static_cast<capture_state *>(opaque);
+    if (!state.capture_enabled) { return false; }
     const bool embedding = is_embedding_source(tensor);
-    const bool selected = embedding || std::strcmp(tensor->name, "l_out-0") == 0 ||
-        std::strcmp(tensor->name, "l_out-27") == 0 || std::strcmp(tensor->name, "result_norm") == 0;
+    const bool selected = embedding || (!state.placement_only && (std::strcmp(tensor->name, "l_out-0") == 0 ||
+        std::strcmp(tensor->name, "l_out-27") == 0 || std::strcmp(tensor->name, "result_norm") == 0));
     if (ask) {
         if (state.observed.size() < 128 && (embedding || selected || std::strstr(tensor->name, "embd"))) {
             state.observed.push_back({{"name", tensor->name}, {"op", ggml_op_name(tensor->op)}});
@@ -393,7 +405,7 @@ bool capture_checkpoint(ggml_tensor * tensor, bool ask, void * opaque) {
         }
         const auto values = tensor_f32(value);
         const std::string name = embedding ? "input_embedding" : tensor->name;
-        const std::string filename = "checkpoint-" + std::to_string(state.records.size()) + "-" + name + ".f32";
+        const std::string filename = state.file_prefix + "checkpoint-" + std::to_string(state.records.size()) + "-" + name + ".f32";
         json record = write_f32(state.directory / filename, values, json::array({value->ne[1], value->ne[0]}));
         record["checkpoint"] = name;
         record["status"] = "captured";
@@ -426,6 +438,268 @@ bool capture_checkpoint(ggml_tensor * tensor, bool ask, void * opaque) {
         return false;
     }
     return true;
+}
+
+struct audio_capture_state {
+    fs::path directory;
+    std::string id;
+    std::string phase;
+    std::string error;
+    json operations = json::array();
+    json stages = json::array();
+};
+
+bool capture_audio_execution(ggml_tensor * tensor, bool ask, void * opaque) {
+    auto & state = *static_cast<audio_capture_state *>(opaque);
+    const bool linear = tensor->op == GGML_OP_MUL_MAT && tensor->src[0] && tensor->src[1] &&
+        (tensor->src[0]->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64) != 0;
+    const bool stage = std::strcmp(tensor->name, "glmasr_input_mel") == 0 ||
+        std::strcmp(tensor->name, "glmasr_encoder_norm") == 0 || std::strcmp(tensor->name, "projected") == 0;
+    if (ask) { return linear || stage; }
+    try {
+        if (linear) {
+            require((tensor->src[0]->type == GGML_TYPE_Q8_0_64 || tensor->src[0]->type == GGML_TYPE_Q4_0_64) &&
+                    tensor->src[1]->type == GGML_TYPE_F32 && tensor->type == GGML_TYPE_F32,
+                    "actual audio strict weight/activation/destination type mismatch");
+            state.operations.push_back({{"weight", tensor_descriptor(tensor->src[0])},
+                {"activation", tensor_descriptor(tensor->src[1])}, {"destination", tensor_descriptor(tensor)},
+                {"weight_strict_flag", true}, {"role", "actual_audio_encoder_or_projector_graph"}});
+        }
+        if (stage) {
+            const auto values = tensor_f32(tensor);
+            auto descriptor = write_f32(state.directory / (state.phase + "-audio-stage-" +
+                std::to_string(state.stages.size()) + ".f32"), values, json::array({tensor->ne[1], tensor->ne[0]}));
+            descriptor["tensor"] = tensor_descriptor(tensor);
+            state.stages.push_back(descriptor);
+        }
+    } catch (const std::exception & error) {
+        state.error = error.what();
+        return false;
+    }
+    return true;
+}
+
+void begin_audio_phase(audio_capture_state * state, const std::string & phase) {
+    if (!state) { return; }
+    state->phase = phase;
+    state->error.clear();
+    state->operations = json::array();
+    state->stages = json::array();
+#if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
+    require(cudaDeviceSynchronize() == cudaSuccess, "CUDA synchronization failed before audio statistics reset");
+    ggml_reex_cuda_reset_q64_w8a8_stats();
+#endif
+    std::cerr << "M6_M7_AUDIO_EXEC_BEGIN id=" << state->id << " phase=" << phase << '\n' << std::flush;
+}
+
+json finish_audio_phase(audio_capture_state * state) {
+    if (!state) { return nullptr; }
+    require(state->error.empty(), "audio execution observer failed: " + state->error);
+    json result {{"id", state->id}, {"phase", state->phase}, {"operations", state->operations},
+        {"stages", state->stages}, {"source", "actual audio-only MTMD scheduler post-evaluation callback"},
+        {"text_operations_included", false}};
+#if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
+    require(cudaDeviceSynchronize() == cudaSuccess, "CUDA synchronization failed before audio statistics readback");
+    result["q64_stats"] = {{"hits", ggml_reex_cuda_get_q64_w8a8_hits()},
+        {"unique_hits", ggml_reex_cuda_get_q64_w8a8_unique_hits()},
+        {"fallbacks", ggml_reex_cuda_get_q64_w8a8_fallbacks()}, {"synchronized", true}};
+    require(result["q64_stats"]["fallbacks"] == 0, "audio strict Q64 fallback observed");
+#endif
+    require(state->stages.size() >= 3, "actual audio encoder/projector stages were not executed");
+    write_json(state->directory / (state->phase + "-audio-execution.json"), result);
+    std::cerr << "M6_M7_AUDIO_EXEC_END id=" << state->id << " phase=" << state->phase << '\n' << std::flush;
+    return result;
+}
+
+std::string stable_identity_sha(const json & value) {
+    const std::string bytes = nlohmann::json::parse(value.dump()).dump(-1, ' ', true);
+    return hash_sha256_hex(bytes.data(), bytes.size());
+}
+
+json audio_vocabulary() {
+    return {{"size", 59264}, {"algorithm", "sha256-json-utf8-token-id-order-v1"},
+        {"sha256", "06863d0c7f868974e264f8d5605b6698084cf563a16359cc404c8f3255e97a5f"}};
+}
+
+void validate_audio_profile(options & opt, bool gpu) {
+    if (opt.audio_logits_profile.empty()) {
+        require(opt.audio_logits_profile_sha256.empty() && !opt.check_audio_logits_input,
+                "audio logits profile options require an explicit profile");
+        return;
+    }
+    check_digest(opt.audio_logits_profile_sha256, "audio_logits_profile_sha256");
+    const auto bytes = read_bytes(opt.audio_logits_profile, 1024 * 1024);
+    require(hash_sha256_hex(bytes.data(), bytes.size()) == opt.audio_logits_profile_sha256,
+            "audio logits profile SHA differs");
+    const json profile = json::parse(bytes.begin(), bytes.end());
+    const json fixed {{"profile_id", "audio-serving-structure-bf16kv-v1"}, {"execution", "serving"},
+        {"kv_type", "bf16"}, {"max_new_tokens", 500}, {"flash_attention", false}, {"lut", false},
+        {"bf16_pipeline", false}, {"sage", false}, {"tf32", false}, {"cuda_graphs", false},
+        {"a16w4", false}, {"psum_bits", nullptr}};
+    for (const auto & item : fixed.items()) {
+        require(profile.contains(item.key()) && stable_identity_sha(profile.at(item.key())) == stable_identity_sha(item.value()),
+                "audio logits profile differs at " + item.key());
+    }
+    for (const auto * key : {"context_length", "n_batch", "n_ubatch", "threads"}) {
+        require(profile.contains(key) && profile.at(key).is_number_integer() && profile.at(key).get<int64_t>() > 0,
+                "audio logits profile requires positive integer " + std::string(key));
+    }
+    require(profile.at("context_length") == opt.n_ctx && profile.at("n_batch") == opt.n_batch &&
+            profile.at("n_ubatch") == opt.n_ubatch && profile.at("threads") == opt.threads &&
+            opt.max_new_tokens == 500 && opt.kv_type == GGML_TYPE_BF16 && !opt.file_input && gpu &&
+            opt.group == "structure" && !opt.teacher_reference.empty() && opt.acceptance_permit.empty(),
+            "actual audio logits invocation differs from frozen serving profile");
+    require(opt.n_ubatch <= opt.n_batch, "audio ubatch exceeds batch");
+    const auto env = runtime_environment();
+    for (const auto * key : {"NVIDIA_TF32_OVERRIDE", "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_VISION",
+                             "LLAMA_REEX_A16W4G64"}) {
+        require(env.at(key) == "0", "audio logits runtime requires " + std::string(key) + "=0");
+    }
+    require(env.at("GGML_CUDA_DISABLE_GRAPHS") == "1", "audio logits runtime requires CUDA graphs OFF");
+    require(env.at("REEX_Q64_PSUM_BITS").is_null(), "audio logits runtime requires Psum truncation unset");
+    opt.frozen_audio_profile = profile;
+}
+
+std::vector<float> check_audio_f32_payload(const fs::path & directory, const json & descriptor,
+        const std::vector<size_t> & shape, const std::string & label) {
+    require(descriptor.at("dtype") == "float32-le" && stable_identity_sha(descriptor.at("shape")) == stable_identity_sha(shape),
+            "audio reference payload dtype/shape differs: " + label);
+    size_t count = 1;
+    for (size_t dimension : shape) {
+        require(dimension > 0 && count <= std::numeric_limits<size_t>::max() / dimension,
+                "audio reference payload shape overflow: " + label);
+        count *= dimension;
+    }
+    require(count <= (256 * 1024 * 1024) / sizeof(float) &&
+            stable_identity_sha(descriptor.at("bytes")) == stable_identity_sha(count * sizeof(float)),
+            "audio reference payload byte count differs: " + label);
+    const fs::path path = resolve(directory, descriptor.at("path").get<std::string>());
+    const auto bytes = read_bytes(path, 256 * 1024 * 1024);
+    require(bytes.size() == count * sizeof(float), "truncated or extra audio reference payload bytes: " + label);
+    require(hash_sha256_hex(bytes.data(), bytes.size()) == descriptor.at("sha256"),
+            "audio reference payload SHA differs: " + label);
+    std::vector<float> result(count);
+    std::memcpy(result.data(), bytes.data(), bytes.size());
+    require(std::all_of(result.begin(), result.end(), [](float value) { return std::isfinite(value); }),
+            "audio reference payload contains nonfinite values: " + label);
+    return result;
+}
+
+void validate_complete_reference(const json & reference, const json & sample, const options & opt,
+                                const fs::path & directory) {
+    require(reference.at("schema") == "reex.audio-logits-reference.v1", "complete audio reference schema required");
+    for (const auto * key : {"id", "pcm_sha256", "samples"}) {
+        require(stable_identity_sha(reference.at(key)) == stable_identity_sha(sample.at(key)),
+                "audio reference identity differs at " + std::string(key));
+    }
+    require(stable_identity_sha(reference.at("comparison_profile")) == stable_identity_sha(opt.frozen_audio_profile),
+            "audio reference profile differs");
+    require(stable_identity_sha(reference.at("vocabulary")) == stable_identity_sha(audio_vocabulary()),
+            "audio reference vocabulary order differs");
+    require(stable_identity_sha(sample.at("sampling_rate")) == stable_identity_sha(16000) &&
+            stable_identity_sha(sample.at("channels")) == stable_identity_sha(1),
+            "canonical PCM sampling rate/channels require integer mono16k values");
+    require(reference.at("prefix_source_truncated") == false && reference.at("input_truncated") == false,
+            "truncated HF input/prefix cannot be a complete audio reference");
+    const auto ids = reference.at("input_ids").get<std::vector<llama_token>>();
+    const auto prefix = reference.at("teacher_prefix").get<std::vector<llama_token>>();
+    const auto targets = reference.at("target_ids").get<std::vector<llama_token>>();
+    require(!ids.empty() && !targets.empty(), "empty audio prompt or targets");
+    for (const auto * key : {"input_ids", "teacher_prefix", "target_ids"}) {
+        for (const auto & token : reference.at(key)) {
+            require(token.is_number_integer() && !token.is_boolean() && token.get<int64_t>() >= 0 &&
+                    token.get<int64_t>() < 59264, "noninteger or outside-vocabulary audio token");
+        }
+    }
+    require(stable_identity_sha(reference.at("prompt_length")) == stable_identity_sha(ids.size()), "audio prompt length differs");
+    require(targets.size() == prefix.size() + 1 && is_eog(targets.back()) &&
+            std::equal(prefix.begin(), prefix.end(), targets.begin()) &&
+            std::none_of(prefix.begin(), prefix.end(), is_eog), "complete audio prefix/targets/EOG mapping differs");
+    require(targets.size() <= token_budget(ids.size(), opt.n_ctx, opt.max_new_tokens),
+            "complete audio targets exceed generation/context capacity");
+    require(stable_identity_sha(reference.at("score_mask")) == stable_identity_sha(std::vector<int>(targets.size(), 1)),
+            "complete body+EOG audio score mask differs");
+    json rows = json::array();
+    for (size_t index = 0; index < targets.size(); ++index) {
+        rows.push_back({{"step", index}, {"prefix_length", index}, {"prediction_position", ids.size() + index - 1},
+            {"target_position", ids.size() + index}, {"target_id", targets[index]},
+            {"part", index + 1 == targets.size() ? "eog" : "body"}, {"score", true}});
+    }
+    require(stable_identity_sha(reference.at("rows")) == stable_identity_sha(rows),
+            "absolute audio next-token prediction positions differ");
+    std::vector<size_t> audio_positions;
+    for (size_t index = 0; index < ids.size(); ++index) {
+        if (ids[index] == 59260) { audio_positions.push_back(index); }
+    }
+    require(!audio_positions.empty() && stable_identity_sha(reference.at("audio_positions")) == stable_identity_sha(audio_positions),
+            "audio reference placeholder span missing or differs");
+    std::vector<llama_token> expected_ids {59253, 10, 59261};
+    expected_ids.insert(expected_ids.end(), audio_positions.size(), 59260);
+    const std::vector<llama_token> typed_suffix {59262, 59253, 10, 14215, 1700, 8091, 643, 14812, 1636, 2815, 59254, 10};
+    expected_ids.insert(expected_ids.end(), typed_suffix.begin(), typed_suffix.end());
+    require(ids == expected_ids, "audio typed prompt skeleton/audio placement differs");
+    require(stable_identity_sha(reference.at("attention_mask")) == stable_identity_sha(std::vector<int>(ids.size(), 1)),
+            "audio prompt attention mask differs");
+    const auto & front = reference.at("front_end");
+    require(front.at("windows").is_array() && !front.at("windows").empty(), "audio frontend windows missing");
+    require(sample.at("samples").is_number_integer() && !sample.at("samples").is_boolean(),
+            "canonical PCM sample count must be an integer");
+    const size_t pcm_samples = sample.at("samples").get<size_t>();
+    require(pcm_samples > 0 && pcm_samples <= retained_sample_limit, "canonical PCM requires nontruncated effective input");
+    const size_t windows = (pcm_samples + 480000 - 1) / 480000;
+    require(front.at("windows").size() == windows, "audio frontend window count differs from canonical PCM");
+    size_t valid_tokens = 0;
+    for (size_t index = 0; index < windows; ++index) {
+        const auto & window = front.at("windows").at(index);
+        const size_t offset = index * 480000;
+        const size_t samples = std::min(size_t(480000), pcm_samples - offset);
+        const auto mel = window.at("valid_mel_frames").get<int64_t>();
+        require(window.at("valid_mel_frames").is_number_integer() && mel > 0 && mel <= 3000,
+                "audio valid mel window length invalid");
+        const auto expected_mel = static_cast<int64_t>((samples + 159) / 160);
+        const json expected_window {{"index", index}, {"sample_offset", offset}, {"valid_samples", samples},
+            {"valid_mel_frames", expected_mel}, {"valid_projector_frames", ((expected_mel + 1) / 2) / 4}};
+        require(stable_identity_sha(window) == stable_identity_sha(expected_window),
+                "audio frontend window geometry differs from canonical PCM");
+        const auto count = ((mel + 1) / 2) / 4;
+        require(window.at("valid_projector_frames") == count, "audio valid projector length differs");
+        valid_tokens += static_cast<size_t>(count);
+    }
+    require(valid_tokens == audio_positions.size(), "audio valid length differs from prompt span");
+    for (const auto * name : {"input_mel_f32", "input_mel_bf16_as_f32", "input_features_mask"}) {
+        check_digest(front.at(name).at("sha256").get<std::string>(), name);
+    }
+    check_audio_f32_payload(directory, front.at("input_mel_f32"), {windows, 128, 3000}, "input_mel_f32");
+    check_audio_f32_payload(directory, front.at("input_mel_bf16_as_f32"), {windows, 128, 3000}, "input_mel_bf16_as_f32");
+    const auto feature_mask = check_audio_f32_payload(directory, front.at("input_features_mask"), {windows, 3000},
+                                                     "input_features_mask");
+    for (size_t index = 0; index < windows; ++index) {
+        const auto mel = front.at("windows").at(index).at("valid_mel_frames").get<size_t>();
+        for (size_t frame = 0; frame < 3000; ++frame) {
+            require(feature_mask[index * 3000 + frame] == (frame < mel ? 1.0f : 0.0f),
+                    "audio frontend feature mask differs from valid frame lengths");
+        }
+    }
+    std::vector<size_t> steps(targets.size());
+    for (size_t index = 0; index < steps.size(); ++index) { steps[index] = index; }
+    require(stable_identity_sha(reference.at("logit_steps")) == stable_identity_sha(steps),
+            "complete audio cached logits steps differ");
+    const auto cached_logits = check_audio_f32_payload(directory, reference.at("cached_logits"),
+                                                      {targets.size(), 59264}, "cached_logits");
+    std::vector<llama_token> raw_argmax;
+    for (size_t index = 0; index < targets.size(); ++index) {
+        const auto begin = cached_logits.begin() + index * 59264;
+        const auto best = std::max_element(begin, begin + 59264);
+        raw_argmax.push_back(static_cast<llama_token>(std::distance(begin, best)));
+    }
+    require(raw_argmax == targets && stable_identity_sha(reference.at("cached_argmax_ids")) == stable_identity_sha(raw_argmax),
+            "complete audio HF targets differ from actual raw F32 greedy argmax");
+    json target = json::object();
+    for (const auto * key : {"id", "input_ids", "teacher_prefix", "target_ids", "score_mask", "rows",
+            "pcm_sha256", "samples", "audio_positions", "front_end", "comparison_profile", "vocabulary"}) {
+        target[key] = reference.at(key);
+    }
+    require(reference.at("target_identity_sha256") == stable_identity_sha(target), "audio target identity SHA differs");
 }
 
 context_ptr make_context(llama_model * model, const options & opt, capture_state * capture = nullptr) {
@@ -481,12 +755,28 @@ void prefill(mtmd_context * audio, llama_context * context, const mtmd_input_chu
 }
 
 json generate(mtmd_context * audio, llama_model * model, const mtmd_input_chunks * chunks,
-              size_t positions, const options & opt, double audio_seconds, time_point sample_start) {
+              size_t positions, const options & opt, double audio_seconds, time_point sample_start,
+              audio_capture_state * audio_capture = nullptr) {
     const auto total_start = std::chrono::steady_clock::now();
-    auto context = make_context(model, opt);
+    capture_state placement;
+    if (audio_capture) {
+        placement.directory = audio_capture->directory;
+        placement.phase = "ordinary-prefill";
+        placement.placement_only = true;
+        placement.file_prefix = "ordinary-";
+    }
+    auto context = make_context(model, opt, audio_capture ? &placement : nullptr);
     const size_t budget = token_budget(positions, opt.n_ctx, opt.max_new_tokens);
     const auto prefill_start = std::chrono::steady_clock::now();
+    begin_audio_phase(audio_capture, "ordinary");
     prefill(audio, context.get(), chunks, positions);
+    placement.capture_enabled = false;
+    if (audio_capture) {
+        require(placement.error.empty(), "ordinary embedding placement capture failed: " + placement.error);
+        require(placement.next_input_position == positions && !placement.records.empty(),
+                "ordinary actual embedding placement omitted or duplicated prompt positions");
+    }
+    const json audio_execution = finish_audio_phase(audio_capture);
     const double prefill_ms = elapsed_ms(prefill_start);
     const llama_vocab * vocab = llama_model_get_vocab(model);
     sampler_ptr sampler(llama_sampler_init_greedy(), llama_sampler_free);
@@ -537,12 +827,15 @@ json generate(mtmd_context * audio, llama_model * model, const mtmd_input_chunks
         {"rtf_including_input_io_and_tokenize", audio_seconds > 0 ? json(end_to_end_ms / 1000.0 / audio_seconds) : json(nullptr)},
         {"llama_perf", {{"prefill_ms", performance.t_p_eval_ms}, {"decode_ms", performance.t_eval_ms},
             {"prompt_tokens", performance.n_p_eval}, {"decoded_tokens", performance.n_eval}}},
-        {"resources_after_decode", memory_snapshot()}};
+        {"resources_after_decode", memory_snapshot()}, {"audio_execution", audio_execution},
+        {"embedding_placement", placement.records},
+        {"embedding_placement_scope", audio_capture ? "actual ordinary context prefill inputs, all prompt positions; separate from teacher" : "not_selected"}};
 }
 
 json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_chunks * chunks,
                     size_t positions, const std::vector<llama_token> & ids,
-                    const json & reference, const options & opt, const fs::path & directory, bool checkpoints) {
+                    const json & reference, const options & opt, const fs::path & directory, bool checkpoints,
+                    audio_capture_state * audio_capture = nullptr) {
     require(ids == reference.at("input_ids").get<std::vector<llama_token>>(),
             "actual full native prompt token IDs differ from HF teacher-forced reference");
     const auto prefix = reference.at("teacher_prefix").get<std::vector<llama_token>>();
@@ -551,13 +844,17 @@ json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_
         require(token >= 0 && token < llama_vocab_n_tokens(vocab) && !is_eog(token),
                 "invalid or terminal token in the common teacher-forced prefix");
     }
-    require(prefix.size() <= token_budget(positions, opt.n_ctx, opt.max_new_tokens),
+    require(prefix.size() + (opt.audio_logits_profile.empty() ? 0 : 1) <= token_budget(positions, opt.n_ctx, opt.max_new_tokens),
             "teacher-forced prefix exceeds effective generation capacity");
     capture_state capture;
     capture.directory = directory;
     capture.phase = "prefill";
-    auto context = make_context(model, opt, checkpoints ? &capture : nullptr);
+    capture.placement_only = !checkpoints;
+    const auto teacher_start = std::chrono::steady_clock::now();
+    auto context = make_context(model, opt, checkpoints || audio_capture ? &capture : nullptr);
+    begin_audio_phase(audio_capture, "teacher");
     prefill(audio, context.get(), chunks, positions);
+    const json audio_execution = finish_audio_phase(audio_capture);
     require(capture.error.empty(), capture.error);
     std::vector<float> all_logits = logits(context.get(), vocab);
     json rows = json::array({{{"step", 0}, {"prefix_length", 0}, {"prediction_position", positions - 1}}});
@@ -577,6 +874,20 @@ json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_
         {"observed_checkpoint_names", capture.observed}, {"capture_error", capture.error}};
     result["logits"] = write_f32(directory / "teacher-logits.f32", all_logits,
         json::array({prefix.size() + 1, llama_vocab_n_tokens(vocab)}));
+    result["teacher_ms_including_context_init_and_observer"] = elapsed_ms(teacher_start);
+    result["audio_execution"] = audio_execution;
+    if (!opt.audio_logits_profile.empty()) {
+        result["schema"] = "reex.audio-logits-reference.v1";
+        result["rows"] = reference.at("rows");
+        result["target_ids"] = reference.at("target_ids");
+        result["score_mask"] = reference.at("score_mask");
+        result["target_identity_sha256"] = reference.at("target_identity_sha256");
+        result["comparison_profile"] = opt.frozen_audio_profile;
+        result["vocabulary"] = reference.at("vocabulary");
+        result["kv_reset"] = "new independent context for this sample and phase; absolute position0";
+        result["embedding_placement"] = capture.records;
+        result["resources_after_teacher"] = memory_snapshot();
+    }
     if (checkpoints) {
         require(capture.next_input_position == positions + prefix.size(),
                 "actual decoder embedding capture omitted or duplicated token positions");
@@ -598,16 +909,20 @@ int main(int argc, char ** argv) {
             "[--teacher-reference HF_DIR] [--teacher-only] [--input-mode file|pcm] [--kv-type f16|bf16] "
             "[--n-ctx 8192] [--max-new-tokens 500] [--n-batch 512] [--n-ubatch 512] [--threads 4] "
             "[--group structure|product] [--acceptance-permit PERMIT] [--check-acceptance-permit] "
-            "[--check-acceptance-backends]");
+            "[--check-acceptance-backends] [--audio-logits-profile PROFILE --audio-logits-profile-sha256 SHA] "
+            "[--check-audio-logits-input]");
         options opt;
         for (int index = 6; index < argc; ++index) {
             const std::string key(argv[index]);
             if (key == "--teacher-only") { opt.teacher_only = true; continue; }
             if (key == "--check-acceptance-permit") { opt.check_acceptance_permit = true; continue; }
             if (key == "--check-acceptance-backends") { opt.check_acceptance_backends = true; continue; }
+            if (key == "--check-audio-logits-input") { opt.check_audio_logits_input = true; continue; }
             require(index + 1 < argc, "missing option value for " + key);
             const std::string value(argv[++index]);
             if (key == "--teacher-reference") { opt.teacher_reference = fs::absolute(value); }
+            else if (key == "--audio-logits-profile") { opt.audio_logits_profile = fs::absolute(value); }
+            else if (key == "--audio-logits-profile-sha256") { opt.audio_logits_profile_sha256 = value; }
             else if (key == "--acceptance-permit") { opt.acceptance_permit = fs::absolute(value); }
             else if (key == "--kv-type") {
                 require(value == "f16" || value == "bf16", "KV type must be f16 or bf16");
@@ -628,6 +943,7 @@ int main(int argc, char ** argv) {
         require(!opt.teacher_only || !opt.teacher_reference.empty(), "teacher-only requires HF references");
         const bool gpu = std::string(argv[5]) == "gpu";
         require(gpu || std::string(argv[5]) == "cpu", "backend must be cpu or gpu");
+        validate_audio_profile(opt, gpu);
         const fs::path manifest_path = fs::absolute(argv[3]);
         const auto manifest_bytes = read_bytes(manifest_path, 64 * 1024 * 1024);
         const json specification = json::parse(manifest_bytes.begin(), manifest_bytes.end());
@@ -671,6 +987,15 @@ int main(int argc, char ** argv) {
         std::map<std::string, json> hf_inputs;
         if (!opt.teacher_reference.empty()) {
             const auto selected = read_json(opt.teacher_reference / "selected-inputs.json");
+            if (!opt.audio_logits_profile.empty()) {
+                require(selected.at("schema") == "reex.audio-logits-selected.v1" &&
+                        stable_identity_sha(selected.at("mode")) == stable_identity_sha(specification.at("mode")) &&
+                        stable_identity_sha(selected.at("comparison_profile")) == stable_identity_sha(opt.frozen_audio_profile) &&
+                        stable_identity_sha(selected.at("vocabulary")) == stable_identity_sha(audio_vocabulary()),
+                        "complete audio HF selected-input header identity differs");
+                require(stable_identity_sha(selected.at("samples")) == stable_identity_sha(specification.at("samples")),
+                        "complete audio HF selection has missing/extra/reordered/changed samples");
+            }
             for (const auto & sample : selected.at("samples")) {
                 const std::string id = sample.at("id").get<std::string>();
                 require(hf_inputs.emplace(id, sample).second, "duplicate sample ID in frozen HF inputs: " + id);
@@ -682,6 +1007,26 @@ int main(int argc, char ** argv) {
                     require(hf_inputs.at(id).at(field) == sample.at(field),
                             "frozen HF canonical input identity differs at " + std::string(field) + ": " + id);
                 }
+            }
+        }
+        if (!opt.audio_logits_profile.empty()) {
+            for (const auto & sample : specification.at("samples")) {
+                const auto reference = read_json(opt.teacher_reference / sample.at("id").get<std::string>() / "reference.json");
+                validate_complete_reference(reference, sample, opt,
+                    opt.teacher_reference / sample.at("id").get<std::string>());
+                const auto path = resolve(manifest_path.parent_path(), sample.at("pcm_f32").get<std::string>());
+                const auto pcm = read_bytes(path, 256 * 1024 * 1024);
+                require(pcm.size() == sample.at("samples").get<size_t>() * sizeof(float), "canonical PCM byte count differs");
+                require(hash_sha256_hex(pcm.data(), pcm.size()) == sample.at("pcm_sha256"), "canonical PCM SHA differs");
+                for (size_t offset = 0; offset < pcm.size(); offset += sizeof(float)) {
+                    float value; std::memcpy(&value, pcm.data() + offset, sizeof(float));
+                    require(std::isfinite(value), "canonical PCM contains nonfinite values");
+                }
+            }
+            if (opt.check_audio_logits_input) {
+                std::cout << "complete audio input/profile/prefix/target/mask preflight passed samples=" <<
+                    specification.at("samples").size() << "; no backend/model initialized\n";
+                return 0;
             }
         }
         const fs::path output = fs::absolute(argv[4]);
@@ -704,6 +1049,17 @@ int main(int argc, char ** argv) {
         require(model != nullptr, "cannot load text GGUF");
         reex_glmasr_nano_validate_text_pair(argv[2], model.get());
         const auto * vocab = llama_model_get_vocab(model.get());
+        if (!opt.audio_logits_profile.empty()) {
+            json tokens = json::array();
+            for (int index = 0; index < llama_vocab_n_tokens(vocab); ++index) {
+                const char * token = llama_vocab_get_text(vocab, index);
+                require(token != nullptr, "actual audio vocabulary has missing token string");
+                tokens.push_back(token);
+            }
+            const auto serialized = tokens.dump(-1, ' ', false);
+            require(tokens.size() == 59264 && hash_sha256_hex(serialized.data(), serialized.size()) ==
+                    audio_vocabulary().at("sha256"), "actual loaded audio vocabulary order differs");
+        }
         for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
             require(llama_vocab_is_eog(vocab, token) == is_eog(token), "loaded vocabulary EOG set differs from source");
         }
@@ -712,6 +1068,11 @@ int main(int argc, char ** argv) {
         audio_params.warmup = false;
         audio_params.n_threads = opt.threads;
         audio_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        audio_capture_state audio_capture;
+        if (!opt.audio_logits_profile.empty()) {
+            audio_params.cb_eval = capture_audio_execution;
+            audio_params.cb_eval_user_data = &audio_capture;
+        }
         if (gpu) {
             audio_params.device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
             require(audio_params.device != nullptr, "requested GPU is unavailable");
@@ -746,6 +1107,13 @@ int main(int argc, char ** argv) {
             manifest["status"] = "formal_holdout_execution_not_acceptance_verdict";
             manifest["acceptance_permit"] = acceptance;
         }
+        if (!opt.audio_logits_profile.empty()) {
+            const auto selected = read_bytes(opt.teacher_reference / "selected-inputs.json", 64 * 1024 * 1024);
+            manifest["audio_logits"] = {{"schema", "reex.audio-logits-f32-output.v1"},
+                {"kind", "native"}, {"comparison_profile", opt.frozen_audio_profile}, {"vocabulary", audio_vocabulary()},
+                {"hf_selected_inputs_sha256", hash_sha256_hex(selected.data(), selected.size())},
+                {"profile_sha256", opt.audio_logits_profile_sha256}, {"complete_target_contract", true}};
+        }
         size_t failures = 0;
         for (const auto & sample : specification.at("samples")) {
             const std::string id = sample.at("id").get<std::string>();
@@ -753,6 +1121,8 @@ int main(int argc, char ** argv) {
             require(fs::create_directory(directory), "duplicate sample output directory");
             json record {{"id", id}, {"source", sample}, {"status", "error"}};
             try {
+                audio_capture.id = id;
+                audio_capture.directory = directory;
                 const auto sample_start = std::chrono::steady_clock::now();
                 const fs::path pcm_path = resolve(manifest_path.parent_path(), sample.at("pcm_f32").get<std::string>());
                 const auto pcm_bytes = read_bytes(pcm_path, 256 * 1024 * 1024);
@@ -841,11 +1211,13 @@ int main(int argc, char ** argv) {
                 }
                 if (!opt.teacher_only) {
                     record["generation"] = generate(audio.get(), model.get(), chunks.get(), positions, opt,
-                        static_cast<double>(std::min(pcm.size(), retained_sample_limit)) / 16000.0, sample_start);
+                        static_cast<double>(std::min(pcm.size(), retained_sample_limit)) / 16000.0, sample_start,
+                        opt.audio_logits_profile.empty() ? nullptr : &audio_capture);
                 }
                 if (!reference.is_null() && reference.contains("teacher_prefix")) {
                     record["teacher_forced"] = teacher_forced(audio.get(), model.get(), chunks.get(), positions,
-                        ids, reference, opt, directory, sample.value("capture_checkpoints", false));
+                        ids, reference, opt, directory, sample.value("capture_checkpoints", false),
+                        opt.audio_logits_profile.empty() ? nullptr : &audio_capture);
                 } else { require(!opt.teacher_only, "HF reference lacks teacher_prefix"); }
                 record["status"] = "completed";
             } catch (const std::exception & error) {

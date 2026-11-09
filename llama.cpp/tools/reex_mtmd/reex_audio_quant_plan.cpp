@@ -114,13 +114,16 @@ plan read_plan(const gguf_context * metadata) {
             invalid("audio and vision quant plans cannot be combined");
         }
     }
-    if (gguf_get_val_u32(metadata, key(metadata, "schema_version", GGUF_TYPE_UINT32)) != 1 ||
-            text(metadata, "modality") != "audio" || text(metadata, "mode") != "w8a8" ||
+    const uint32_t version = gguf_get_val_u32(metadata, key(metadata, "schema_version", GGUF_TYPE_UINT32));
+    const std::string mode = text(metadata, "mode");
+    const bool q4 = version == 2 && mode == "w4a8";
+    if ((!q4 && (version != 1 || mode != "w8a8")) ||
+            text(metadata, "modality") != "audio" ||
             gguf_get_val_u32(metadata, key(metadata, "block_size", GGUF_TYPE_UINT32)) != 64 ||
             text(metadata, "scale_dtype") != "bf16" || text(metadata, "fallback_dtype") != "bf16" ||
             gguf_get_val_bool(metadata, key(metadata, "pad", GGUF_TYPE_BOOL)) ||
             text(metadata, "weight_quantization") != "basic-quantization") {
-        invalid("unsupported v1 policy");
+        invalid("unsupported audio Q64 schema/mode policy");
     }
 #ifndef GGML_USE_REEX_Q64
     invalid("requires a GGML_USE_REEX_Q64 build");
@@ -169,7 +172,7 @@ plan read_plan(const gguf_context * metadata) {
         }
         const std::string & reason = result.columns[6][row];
         if ((linear && (reason != "target-linear" || stored.size() != 2 || stored[0] % 64 != 0 ||
-                        stored[1] <= 1 || result.columns[3][row] != "Q8_0_64")) ||
+                        stored[1] <= 1 || result.columns[3][row] != (q4 ? "Q4_0_64" : "Q8_0_64"))) ||
                 (!linear && ((reason != "convolution" && reason != "normalization" && reason != "bias") ||
                              result.columns[1][row] != reason || result.columns[3][row] != "BF16")) ||
                 (!linear && ((reason == "convolution" && stored.size() < 3) ||
@@ -184,7 +187,9 @@ plan read_plan(const gguf_context * metadata) {
     if (!target_count) {
         invalid("quant plan has no target Linear tensors");
     }
-    std::string canonical = "reex-audio-quant-plan-v1\naudio\nw8a8\n64\nbf16\nbf16\n0\n"
+    // Version 1 remains byte-for-byte canonical with the reviewed M5 plans.
+    std::string canonical = std::string(q4 ? "reex-audio-quant-plan-v2\naudio\nw4a8\n" :
+        "reex-audio-quant-plan-v1\naudio\nw8a8\n") + "64\nbf16\nbf16\n0\n"
         "basic-quantization\n" + source_audio + "\n" + source_text + "\n";
     for (const auto & item : ordered) {
         for (size_t column = 0; column < array_fields.size(); ++column) {
@@ -236,7 +241,8 @@ void reex_audio_quant_plan_validate(const gguf_context * metadata, ggml_context 
         const std::string & name = parsed.columns[0][row];
         const int64_t id = gguf_find_tensor(metadata, name.c_str());
         ggml_tensor * tensor = ggml_get_tensor(tensors, name.c_str());
-        const ggml_type expected = parsed.columns[3][row] == "Q8_0_64" ? GGML_TYPE_Q8_0_64 : GGML_TYPE_BF16;
+        const ggml_type expected = parsed.columns[3][row] == "Q8_0_64" ? GGML_TYPE_Q8_0_64 :
+            parsed.columns[3][row] == "Q4_0_64" ? GGML_TYPE_Q4_0_64 : GGML_TYPE_BF16;
         if (!tensor || tensor->type != expected || gguf_get_tensor_type(metadata, id) != expected) {
             invalid("actual tensor type disagrees with plan: " + name);
         }
@@ -248,7 +254,7 @@ void reex_audio_quant_plan_validate(const gguf_context * metadata, ggml_context 
                 invalid("actual tensor shape disagrees with plan: " + name);
             }
         }
-        if (expected == GGML_TYPE_Q8_0_64) {
+        if (expected == GGML_TYPE_Q8_0_64 || expected == GGML_TYPE_Q4_0_64) {
             targets.push_back(tensor);
         } else if (tensor->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64) {
             invalid("BF16 retained tensor has a strict Q64 flag: " + name);

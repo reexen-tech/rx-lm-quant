@@ -637,7 +637,7 @@ EOM 标记，旧产物须用增强后的验证器重新检查，不能沿用旧�
 
 这些是离线 Python 适配，无需 CMake 开关，不修改原生运行时、公开 ABI 或类型号。
 `REEX_GLM_ASR_NANO` 是已冻结 M1 配对元数据中的历史身份字符串，不是编译选项；
-原生模块采用下述通用音频适配能力，低比特音频 plan 和完整 ASR 尚待实施。
+原生模块采用下述通用音频适配能力，低比特音频 plan 和 ASR 工程入口见后文，质量另行验收。
 
 **自有文件。**
 
@@ -693,7 +693,7 @@ FMA。它们通过私有 op 参数标记选择，普通节点保留既有路径�
 与 F32 累加，LayerNorm/非线性等在 F32 容器中计算，并非全链路 BF16 算子。
 未选择量化时权重保持 BF16，不覆盖旧 GLMA 的绝对位置、额外 norm 或 BOI/EOI 行为。
 M3 输入适配接入波形与文本边界，独立开发工具支持完整生成；ASR 质量仍按单独评测合同验收。
-显式音频 plan 支持 BF16-scale Q8_0_64 Linear，卷积、norm、bias 保持 BF16。
+显式音频 plan 支持 BF16-scale Q8_0_64/Q4_0_64 Linear，卷积、norm、bias 保持 BF16。
 
 **自有文件。** `tools/reex_mtmd/reex_glmasr_nano_loader.{h,cpp}` 核验完整 490 张量及
 语义/配对声明，加载独有头部。现代入口在同一已打开输入流上按实际 type/block 校验文件长度、
@@ -747,9 +747,13 @@ logits和带位置的decoder检查点；合法末层空裁剪明确N/A，不把�
 `tools/reex_mtmd/reex_glmasr_nano_asr.md`描述入口和证据边界。
 
 音频量化合同由自有 `reex_audio_quant_plan.{h,cpp}` 承载，使用独立
-`reex.audio.quant.*` v1 schema，核验纯音频模态、完整角色/形状/类型、block64、BF16 scale、
+`reex.audio.quant.*` v1/w8a8 及显式 v2/w4a8 schema，核验纯音频模态、完整角色/形状/类型、block64、BF16 scale、
 build、源 BF16 配对、当前 packed payload 及 plan 摘要。当前量化产物使用独立 storage/file_type，
-保留共同源 pair_id；prompt 核验实际未改写 BF16 text 的 SHA，不能以源摘要代替当前 payload。
+保留共同源 pair_id；prompt 区分当前 BF16/Q8/Q4 storage 与共同 BF16 来源，不能以源摘要代替当前 payload。
+自有 `src/reex/llama-reex-audio-model.{h,cpp}` 在同一默认 OFF 能力下读取已加载文本的完整
+tensor inventory，核验类型、形状及 embedding/output；prompt 还核验完整词表 ID 顺序，
+保留来源、config、template 和 EOG 拒绝合同。`src/CMakeLists.txt` 仅增加成对受控源登记，
+不扩展公开 `llama.h` 或量化类型号。
 `clip.cpp` 在既有 vision validator 前仅短调用音频 validator，保留原 vision schema 与 has_vision 约束。
 旧 BF16/无 plan 路径继续使用原存储合同；适配关闭后不编译或引用音频 plan。
 自有 `reex_audio_q64_linear.h` 检查已校验目标 weight 的 strict flag、矩阵/block 布局及 F32
@@ -760,8 +764,15 @@ activation/dst 容器，沿用现有动态 A8/MMVQ，非目标 BF16 运算沿用
 `reex_audio_quant_plan_test.cpp`、`reex_audio_q64_linear_test.cpp` 覆盖 schema/来源/布局/build 与
 标记控制；音频 adapters、Q64 和 BF16-scale 的关闭组合分别验证明确拒绝及 BF16 兼容。
 离线 `llm_quant/glmasr_nano/audio_quant_plan.py`、`audio_quant.py` 是独立显式入口，从冻结
-BF16 GGUF 配对导出并读回 Q8 音频，复用既有 packer，所有 scale 参数显式 BF16；不改变原转换器默认值。
-本轮 Q8 完整图及少量冻结 dev 的生成仅为 M5 工程验证，不批准 M4 holdout、Q8 ASR 质量或后续发布。
+BF16 GGUF 配对导出并读回 Q8/Q4 音频，复用既有 basic packer，所有 scale 参数显式 BF16；
+Q4 使用 34B/block64，Q8 使用 66B/block64，保留 Q8 原 canonical 摘要，不改变原转换器默认值。
+独立 `llm_quant/glmasr_nano/audio_logits/` 提供变长音频输入/profile/完整 HF BF16 prefix 和
+原始 F32 全词表分布合同，复用文本 F64 KL/Top-1 数值核心，不改变文本 32 块协议。
+`reex_glmasr_nano_asr_probe.cpp` 以显式参数消费完整共同历史和正文/EOG mask，保留普通
+greedy 转写；各样本 ordinary/teacher 分别 reset、执行音频图、同步和读回 strict 集合及计数，
+记录真实音频权重 flag、F32 activation/dst 与 embedding 置入证据，不混文本 Q64 命中。
+`tools/mtmd/CMakeLists.txt` 仅为该独立探针条件链接既有 CUDA 统计能力；未新增共享数学路径。
+完整 D/A/DA dev 测量是工程事实，不批准 M4 holdout、量化质量预算或后续发布。
 
 新增自有`reex_acceptance_permit.{h,cpp}`仅静态编入该独立工具，沿用默认OFF的通用能力；
 `tools/mtmd/CMakeLists.txt`只增加受控源登记。显式`--acceptance-permit`验证结构化确认链、

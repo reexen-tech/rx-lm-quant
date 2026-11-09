@@ -83,6 +83,12 @@ endif()
 if (GGML_USE_REEX_Q64)
     target_compile_definitions(llama PRIVATE GGML_USE_REEX_Q64)
 endif()
+# === REEX BEGIN: verify loaded text storage for modern audio pairs ===
+if (REEX_AUDIO_ADAPTERS)
+    target_compile_definitions(llama PRIVATE REEX_AUDIO_ADAPTERS)
+    target_sources(llama PRIVATE reex/llama-reex-audio-model.h reex/llama-reex-audio-model.cpp)
+endif()
+# === REEX END ===
 if (GGML_REEX_BF16_PIPELINE)
     target_compile_definitions(llama PRIVATE GGML_REEX_BF16_PIPELINE)
 endif()

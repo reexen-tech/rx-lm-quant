@@ -2,7 +2,7 @@
 
 本入口为现代 `GlmAsrForConditionalGeneration` checkpoint 导出配对的文本 GGUF 和
 完整音频 GGUF，并核验源到目标的映射、形状、dtype、字节及配对身份。当前范围为
-M1 的结构性转换及独立选择的 M5 音频 Q8 工程入口。原生音频适配另有默认关闭的模块入口，
+M1 的结构性转换及独立选择的音频 Q8/Q4 工程入口。原生音频适配另有默认关闭的模块入口，
 结构/工程验证不表示完整语音识别精度已通过。
 
 ## 导出和校验
@@ -87,7 +87,7 @@ LayerNorm trace 中的 `baseline_raw`/`baseline_weighted` 是未选择的普通�
 cuBLAS/cuDNN 卷积后端差异接受例外；原 197 达标/55 未达及历史 `not_met` 记录保留。
 该例外不覆盖新输入处理错误，完整 ASR 尚未验收。
 
-## 独立音频 Q8 工程入口
+## 独立音频 Q8/Q4 工程入口
 
 `audio_quant` 从经独立结构核验的冻结 BF16 GGUF 配对直接导出 Q8_0_64 音频，
 不修改 BF16 text、原转换器默认值或既有 BF16 产物。输入 SHA 是调用者提供的冻结信任锚，
@@ -117,7 +117,22 @@ PYTHONPATH=.:gguf-py python3 -m llm_quant.glmasr_nano.audio_quant \
 保留 BF16 张量是存储策略，不属于 strict fallback。显式探针 `--q64-stats` 在图前 reset、图后
 CUDA 同步，配合 `LLAMA_REEX_Q64_TRACE=1` 核验实际命中集合及形状，而非只比较计数。
 未选择量化的 BF16 和旧 vision/GLMA 继续使用原合同。Q8 误差仅报告测量事实，
-本入口不批准 Q8 CER/WER、M4 holdout、完整 Q4 或产品发布。
+本入口不批准量化 ASR 质量、M4 holdout 或产品发布。
+
+显式选择 `--quantization q4_0_64` 从同一批准 BF16 源直接导出完整 basic Q4；
+默认仍为 Q8，不需要 GPTQ 或校准，不接受 Q8 重量化来源。Q4 使用独立 v2/w4a8 plan，
+194 个目标矩阵全部 Q4_0_64（34 字节/block64，BF16 scale），296 个非目标保持源 BF16 字节。
+旧 Q8 的 v1/w8a8 规范摘要保持兼容。独立读回使用 NumPy pack oracle 检查全部目标 payload，
+并将 pack 正确性与相对 BF16 的量化误差分别报告。
+
+配对来源仍以共同 BF16 pair_id 绑定；当前 text/audio 的 storage 与实际 artifact 身份单独核验。
+支持 BF16/Q8/Q4 的 D/A/DA 组合，文本 embedding/output 必须与所选完整目标位宽一致。
+原生配对核验实际加载的全部文本张量类型和形状、完整词表顺序及模板/EOG；
+来源错误、伪 BF16 或损坏的量化产物明确拒绝。
+完整音频条件分布测量采用独立 [audio_logits](audio_logits/README.md) 合同，
+以 HF 原生 BF16 完整 greedy 历史冻结正文与首个自然 EOG 目标，再由所有候选消费同一历史。
+Q8/Q4 都比较同一 native BF16 参考；普通转写另按已审 v4-r1 CER/WER 规则计分。
+这些入口仅提供工程和 dev 事实，独立审查、质量预算与正式运行授权分别处理。
 
 ## 波形与输入诊断
 

@@ -6,6 +6,9 @@
 #include "hash/hash.h"
 #include "llama.h"
 #include "reex_audio_quant_plan.h"
+#include "../../src/llama-reex-ftype.h"
+#include "../../src/reex/llama-reex-audio-model.h"
+#include "../../vendor/nlohmann/json.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -64,13 +67,35 @@ void reex_glmasr_nano_validate_pair_fields(
         invalid("audio metadata and text metadata reader are required");
     }
     const std::string prefix = "reex.glmasr.";
+    const std::string audio_storage = audio_string(audio, prefix + "storage_dtype");
+    const std::string text_storage = text_field(prefix + "storage_dtype");
+    const std::set<std::string> supported_storage {"bf16", "q8_0_64", "q4_0_64"};
+    if (!supported_storage.count(audio_storage) || !supported_storage.count(text_storage)) {
+        invalid("unsupported current audio/text storage dtype");
+    }
     const bool quantized = reex_audio_quant_plan_present(audio);
     if (quantized) {
         reex_audio_quant_plan_validate_metadata(audio);
-        if (audio_string(audio, prefix + "storage_dtype") != "q8_0_64" ||
+        const std::string expected_storage = audio_string(audio, "reex.audio.quant.mode") == "w4a8" ?
+            "q4_0_64" : "q8_0_64";
+        if (audio_storage != expected_storage ||
                 audio_string(audio, prefix + "source_storage_dtype") != "bf16") {
             invalid("incompatible quantized artifact or source storage dtype");
         }
+    }
+    if (!quantized && audio_storage != "bf16") {
+        invalid("quantized audio storage requires a validated audio quant plan");
+    }
+    if (text_storage != "bf16" && text_field(prefix + "source_storage_dtype") != "bf16") {
+        invalid("incompatible quantized text source storage dtype");
+    }
+    if (text_storage != "bf16") {
+#ifndef GGML_USE_REEX_Q64
+        invalid("quantized text requires a GGML_USE_REEX_Q64 build");
+#endif
+#ifndef GGML_REEX_BF16_SCALE
+        invalid("quantized text requires a GGML_REEX_BF16_SCALE build");
+#endif
     }
     const int64_t version = gguf_find_key(audio, (prefix + "contract_version").c_str());
     if (version < 0 || gguf_get_kv_type(audio, version) != GGUF_TYPE_UINT32 ||
@@ -84,10 +109,6 @@ void reex_glmasr_nano_validate_pair_fields(
                 text_field(prefix + expected.first) != expected.second) {
             invalid("incompatible pair field " + expected.first);
         }
-    }
-    if ((!quantized && audio_string(audio, prefix + "storage_dtype") != "bf16") ||
-            text_field(prefix + "storage_dtype") != "bf16") {
-        invalid("incompatible BF16 source pair storage dtype");
     }
     if (audio_string(audio, prefix + "role") != "audio" || text_field(prefix + "role") != "text") {
         invalid("incorrect audio/text role");
@@ -123,6 +144,13 @@ void reex_glmasr_nano_validate_text_pair(const char * audio_path, const llama_mo
     reex_glmasr_nano_validate_pair_fields(audio.get(), [&](const std::string & key) {
         return model_string(text_model, key);
     });
+    const std::string storage = model_string(text_model, "reex.glmasr.storage_dtype");
+    const uint32_t file_type = storage == "bf16" ? LLAMA_FTYPE_MOSTLY_BF16 :
+        storage == "q8_0_64" ? LLAMA_FTYPE_MOSTLY_Q8_0_64 : LLAMA_FTYPE_MOSTLY_Q4_0_64;
+    if (model_string(text_model, "general.file_type") != std::to_string(file_type)) {
+        invalid("current text file type disagrees with storage dtype");
+    }
+    llama_reex_glmasr_validate_text_storage(text_model, storage.c_str());
     if (model_string(text_model, "general.architecture") != "llama" ||
             model_string(text_model, "llama.embedding_length") != "2048" ||
             (llama_model_n_embd_inp(text_model) != 0 && llama_model_n_embd_inp(text_model) != 2048) ||
@@ -133,6 +161,19 @@ void reex_glmasr_nano_validate_text_pair(const char * audio_path, const llama_mo
     if (!vocab || llama_vocab_n_tokens(vocab) != 59264 ||
             llama_vocab_get_add_bos(vocab) || llama_vocab_get_add_eos(vocab)) {
         invalid("actual tokenizer size or automatic special-token policy mismatch");
+    }
+    nlohmann::json token_order = nlohmann::json::array();
+    for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
+        const char * piece = llama_vocab_get_text(vocab, token);
+        if (!piece) {
+            invalid("actual tokenizer contains a missing token string");
+        }
+        token_order.push_back(piece);
+    }
+    const std::string vocabulary = token_order.dump(-1, ' ', false, nlohmann::json::error_handler_t::strict);
+    if (hash_sha256_hex(vocabulary.data(), vocabulary.size()) !=
+            "06863d0c7f868974e264f8d5605b6698084cf563a16359cc404c8f3255e97a5f") {
+        invalid("actual tokenizer token-ID order differs from the supported source vocabulary");
     }
     require_token(vocab, "<|endoftext|>", 59246);
     require_token(vocab, "<|user|>", 59253);

@@ -10,6 +10,10 @@
 
 ### Added
 
+- 音频量化增加显式 basic Q4_0_64 导出、v2/w4a8 plan 与完整读回，保留原 v1/w8a8 Q8 入口和摘要；
+  默认关闭的音频适配支持 BF16/Q8/Q4 文本与音频配对，并核验实际文本张量类型、形状和完整词表顺序。
+  新增变长音频完整 HF BF16 prefix、原始 F32 目标行和全词表 KL/Top-1 dev 入口，
+  普通生成与 teacher forcing 分别记录音频 strict 执行和资源；工程结果仍待独立审查，质量预算未批准。
 - 新增默认关闭的独立 `llama-text-logits` 工具及文本数据/HF BF16/离线指标入口，
   严格绑定完整 token 块、BOS、评分位置、词表和 profile，保存原始 F32 logits，
   报告全词表 F64 KL 与 Top-1 的逐位置及 micro 统计；旧近似 perplexity 格式保持。

@@ -1,4 +1,4 @@
-"""Explicit Q8 audio export and readback from a checked, frozen BF16 GGUF pair."""
+"""Explicit Q8/Q4 audio export and readback from a checked BF16 GGUF pair."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from llm_quant.gptq.q8_0_64 import dequantize_q8_0_64, unpack_q8_0_64
+from llm_quant.gptq.q4_0_64 import dequantize_q4_0_64, quantize_q4_0_64, unpack_q4_0_64
 from vision_quant.q8_0_64 import pack_q8_0_64
 
 from .audio_quant_plan import AudioQuantPlan, AudioTensorPlan, PREFIX, require_digest
@@ -105,7 +106,8 @@ class _AudioGGUFReader(_BoundedGGUFReader):
                 block, block_bytes = gguf.GGML_QUANT_SIZES[tensor_type]
             except (ValueError, KeyError) as exc:
                 raise VerificationError(f"unsupported audio tensor type: {field.name}") from exc
-            if tensor_type not in (gguf.GGMLQuantizationType.BF16, gguf.GGMLQuantizationType.Q8_0_64) or shape[0] % block:
+            if tensor_type not in (gguf.GGMLQuantizationType.BF16, gguf.GGMLQuantizationType.Q8_0_64,
+                                   gguf.GGMLQuantizationType.Q4_0_64) or shape[0] % block:
                 raise VerificationError(f"invalid audio type/block alignment: {field.name}")
             offset = int(raw_offset[0])
             begin = start_offs + offset
@@ -169,6 +171,29 @@ def reference_q8_payload(source_bits: np.ndarray) -> np.ndarray:
     return packed.reshape(*values.shape[:-1], -1)
 
 
+def reference_q4_payload(source_bits: np.ndarray) -> np.ndarray:
+    """Independent NumPy basic Q4 oracle, including unrounded-scale code search."""
+    bits = np.asarray(source_bits, dtype=np.uint16)
+    values = (bits.astype(np.uint32) << 16).view(np.float32)
+    if not np.isfinite(values).all() or values.shape[-1] % 64:
+        raise ValueError("reference requires finite block64 source values")
+    groups = values.reshape(*values.shape[:-1], -1, 64)
+    maximum = np.take_along_axis(groups, np.abs(groups).argmax(axis=-1)[..., None], axis=-1)[..., 0]
+    scales = maximum / np.float32(-8)
+    scale_bits = scales.view(np.uint32)
+    bf16_bits = ((scale_bits + np.uint32(0x7fff) + ((scale_bits >> 16) & 1)) >> 16).astype("<u2")
+    inverse = np.zeros_like(scales)
+    np.divide(np.float32(1), scales, out=inverse, where=scales != 0)
+    projected = groups * inverse[..., None]
+    if not np.isfinite(projected).all():
+        raise ValueError("reference Q4 reciprocal is outside finite F32 capacity")
+    codes = np.rint(projected).clip(-8, 7).astype(np.int8).view(np.uint8)
+    packed = np.empty((*scales.shape, 34), dtype=np.uint8)
+    packed[..., :2] = bf16_bits[..., None].view(np.uint8).reshape(*scales.shape, 2)
+    packed[..., 2:] = (codes[..., :32] & 15) | ((codes[..., 32:] & 15) << 4)
+    return packed.reshape(*values.shape[:-1], -1)
+
+
 def _check_source_pair(source_audio: Path, source_text: Path, audio_sha: str, text_sha: str) -> tuple[Any, Any]:
     for path, digest in ((source_audio, audio_sha), (source_text, text_sha)):
         require_digest(digest)
@@ -209,9 +234,10 @@ def _write_metadata(writer: Any, metadata: dict[str, Any]) -> None:
 
 def validate_quantized_pair(text: Any, audio: Any, plan: AudioQuantPlan) -> None:
     text_meta, audio_meta = metadata_values(text), metadata_values(audio)
-    if audio_meta.get("reex.glmasr.storage_dtype") != "q8_0_64" or audio_meta.get("reex.glmasr.source_storage_dtype") != "bf16":
+    target = plan.target_type
+    if audio_meta.get("reex.glmasr.storage_dtype") != target.lower() or audio_meta.get("reex.glmasr.source_storage_dtype") != "bf16":
         raise ValueError("quantized audio must declare actual storage and the BF16 source contract")
-    if audio_meta.get("reex.glmasr.audio.weight_storage") != "Q8_0_64+BF16" or audio_meta.get("general.file_type") != int(gguf.LlamaFileType.MOSTLY_Q8_0_64):
+    if audio_meta.get("reex.glmasr.audio.weight_storage") != target + "+BF16" or audio_meta.get("general.file_type") != int(getattr(gguf.LlamaFileType, "MOSTLY_" + target)):
         raise ValueError("quantized audio file type/storage mismatch")
     common_source = {key: audio_meta[key] for key in pair_metadata_keys()}
     common_source["reex.glmasr.storage_dtype"] = audio_meta["reex.glmasr.source_storage_dtype"]
@@ -253,7 +279,7 @@ def verify_audio_export(source_audio: Path, source_text: Path, artifact: Path, *
     results = []
     for entry in plan.tensors:
         tensor, original, description = tensors[entry.name], source_tensors[entry.name], descriptions[entry.name]
-        if entry.role != description.role or entry.target_type != ("Q8_0_64" if description.quantize else "BF16"):
+        if entry.role != description.role or entry.target_type != (plan.target_type if description.quantize else "BF16"):
             raise ValueError(f"audio plan semantic role/type mismatch: {entry.name}")
         if tuple(tensor.shape) != entry.stored_shape or entry.logical_shape != description.shape:
             raise ValueError(f"audio plan physical/logical shape mismatch: {entry.name}")
@@ -262,12 +288,16 @@ def verify_audio_export(source_audio: Path, source_text: Path, artifact: Path, *
         if _payload_hash(original.data) != entry.source_payload_sha256 or _payload_hash(tensor.data) != entry.payload_sha256:
             raise ValueError(f"audio plan payload hash mismatch: {entry.name}")
         if description.quantize:
-            expected = reference_q8_payload(original.data.view("<u2"))
+            q8 = plan.target_type == "Q8_0_64"
+            reference = reference_q8_payload if q8 else reference_q4_payload
+            unpack = unpack_q8_0_64 if q8 else unpack_q4_0_64
+            dequantize = dequantize_q8_0_64 if q8 else dequantize_q4_0_64
+            expected = reference(original.data.view("<u2"))
             if not np.array_equal(tensor.data, expected):
-                raise ValueError(f"independent BF16-scale Q8 payload comparison failed: {entry.name}")
+                raise ValueError(f"independent BF16-scale {plan.target_type} payload comparison failed: {entry.name}")
             packed = torch.from_numpy(np.array(tensor.data, copy=True))
-            codes, scales = unpack_q8_0_64(packed, scale_dtype="bf16")
-            dequant = dequantize_q8_0_64(codes, scales, scale_dtype="bf16")
+            codes, scales = unpack(packed, scale_dtype="bf16")
+            dequant = dequantize(codes, scales, scale_dtype="bf16")
             values = _bf16_values(original).to(torch.float32)
             error = (dequant - values).to(torch.float64)
             stats = {"max_abs_error": error.abs().max().item(), "mean_abs_error": error.abs().mean().item(),
@@ -279,8 +309,8 @@ def verify_audio_export(source_audio: Path, source_text: Path, artifact: Path, *
                 raise ValueError(f"retained BF16 payload changed: {entry.name}")
             stats = {"exact_source_match": True}
         results.append(entry.to_dict() | stats | {"payload_offset": tensor.data_offset, "independent_payload_match": True})
-    return {"schema": "reex-audio-q8-export-verification-v1", "status": "passed",
-            "scope": "M5 format, direct-source identity and pack correctness; ASR quality unverified",
+    return {"schema": "reex-audio-" + ("q8" if plan.mode == "w8a8" else "q4") + "-export-verification-v1", "status": "passed",
+            "scope": ("M5" if plan.mode == "w8a8" else "M7") + " format, direct-source identity and pack correctness; ASR quality unverified",
             "plan_sha256": plan.digest, "tensor_count": len(plan.tensors),
             "dtype_counts": dict(Counter(entry.target_type for entry in plan.tensors)),
             "source_audio": {"path": str(source_audio.resolve()), "sha256": expected_audio_sha256},
@@ -306,12 +336,16 @@ def _imported_sources() -> list[dict[str, Any]]:
     return [records[path] for path in sorted(records)]
 
 
-def export_audio_q8(source_audio: Path, source_text: Path, output_dir: Path, *, expected_audio_sha256: str, expected_text_sha256: str) -> dict[str, Any]:
+def export_audio_quantized(source_audio: Path, source_text: Path, output_dir: Path, *, expected_audio_sha256: str,
+                           expected_text_sha256: str, quantization: str = "q8_0_64") -> dict[str, Any]:
+    if quantization not in ("q8_0_64", "q4_0_64"):
+        raise ValueError("unsupported explicit audio quantization strategy")
+    target_type = getattr(gguf.GGMLQuantizationType, quantization.upper())
     audio, _ = _check_source_pair(source_audio, source_text, expected_audio_sha256, expected_text_sha256)
     descriptions = describe_audio_tensors(metadata_values(audio))
     output_dir.mkdir(parents=True, exist_ok=False)
-    destination = output_dir / "glm-asr-nano-audio-q8_0_64.gguf"
-    temporary = output_dir / "glm-asr-nano-audio-q8_0_64.gguf.partial"
+    destination = output_dir / ("glm-asr-nano-audio-" + quantization + ".gguf")
+    temporary = destination.with_suffix(".gguf.partial")
     writer = gguf.GGUFWriter(temporary, "clip", use_temp_file=True)
     for key, field in audio.fields.items():
         if key.startswith("GGUF.") or key in {"general.architecture", "general.file_type", "reex.glmasr.storage_dtype", "reex.glmasr.audio.weight_storage"}:
@@ -321,32 +355,45 @@ def export_audio_q8(source_audio: Path, source_text: Path, output_dir: Path, *, 
     for tensor in sorted(audio.tensors, key=lambda value: value.name):
         description = descriptions[tensor.name]
         if description.quantize:
-            payload = pack_q8_0_64(_bf16_values(tensor), scale_dtype="bf16").cpu().numpy()
-            target_type = gguf.GGMLQuantizationType.Q8_0_64
+            values = _bf16_values(tensor)
+            payload = (pack_q8_0_64(values, scale_dtype="bf16") if quantization == "q8_0_64" else
+                       quantize_q4_0_64(values, scale_dtype="bf16").packed).cpu().numpy()
+            tensor_type = target_type
         else:
             payload = tensor.data
-            target_type = gguf.GGMLQuantizationType.BF16
-        entry = AudioTensorPlan(tensor.name, description.role, "BF16", target_type.name, description.shape, description.shape,
+            tensor_type = gguf.GGMLQuantizationType.BF16
+        entry = AudioTensorPlan(tensor.name, description.role, "BF16", tensor_type.name, description.shape, description.shape,
                                 "target-linear" if description.quantize else description.role, _payload_hash(tensor.data), _payload_hash(payload))
         entries.append(entry)
-        writer.add_tensor(tensor.name, payload, raw_dtype=target_type)
-    plan = AudioQuantPlan(expected_audio_sha256, expected_text_sha256, tuple(entries))
+        writer.add_tensor(tensor.name, payload, raw_dtype=tensor_type)
+    plan = AudioQuantPlan(expected_audio_sha256, expected_text_sha256, tuple(entries),
+                          mode="w8a8" if quantization == "q8_0_64" else "w4a8")
     _write_metadata(writer, plan.to_metadata() | {
-        "general.file_type": int(gguf.LlamaFileType.MOSTLY_Q8_0_64),
-        "reex.glmasr.storage_dtype": "q8_0_64", "reex.glmasr.source_storage_dtype": "bf16",
-        "reex.glmasr.audio.weight_storage": "Q8_0_64+BF16",
+        "general.file_type": int(getattr(gguf.LlamaFileType, "MOSTLY_" + target_type.name)),
+        "reex.glmasr.storage_dtype": quantization, "reex.glmasr.source_storage_dtype": "bf16",
+        "reex.glmasr.audio.weight_storage": target_type.name + "+BF16",
     })
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file(progress=False)
     writer.close()
     temporary.rename(destination)
-    _json_exclusive(output_dir / "plan.json", {"schema": "reex-audio-quant-plan-v1", "plan_sha256": plan.digest,
+    _json_exclusive(output_dir / "plan.json", {"schema": plan.schema, "plan_sha256": plan.digest,
                                               "metadata": plan.to_metadata(), "tensors": [entry.to_dict() for entry in plan.tensors]})
     report = verify_audio_export(source_audio, source_text, destination, expected_audio_sha256=expected_audio_sha256, expected_text_sha256=expected_text_sha256)
     _json_exclusive(output_dir / "verification.json", report)
     _json_exclusive(output_dir / "imported-python-modules.json", _imported_sources())
     return report
+
+
+def export_audio_q8(source_audio: Path, source_text: Path, output_dir: Path, *, expected_audio_sha256: str, expected_text_sha256: str) -> dict[str, Any]:
+    return export_audio_quantized(source_audio, source_text, output_dir, expected_audio_sha256=expected_audio_sha256,
+                                  expected_text_sha256=expected_text_sha256)
+
+
+def export_audio_q4(source_audio: Path, source_text: Path, output_dir: Path, *, expected_audio_sha256: str, expected_text_sha256: str) -> dict[str, Any]:
+    return export_audio_quantized(source_audio, source_text, output_dir, expected_audio_sha256=expected_audio_sha256,
+                                  expected_text_sha256=expected_text_sha256, quantization="q4_0_64")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -356,7 +403,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source-audio-sha256", required=True)
     parser.add_argument("--source-text-sha256", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--verify-artifact", type=Path, help="read an existing Q8 artifact and write a fresh verification record")
+    parser.add_argument("--quantization", choices=("q8_0_64", "q4_0_64"), default="q8_0_64")
+    parser.add_argument("--verify-artifact", type=Path, help="read an existing Q64 artifact and write a fresh verification record")
     parser.add_argument("--threads", type=int, default=4)
     args = parser.parse_args(argv)
     if args.threads <= 0:
@@ -364,8 +412,9 @@ def main(argv: list[str] | None = None) -> int:
     torch.set_num_threads(args.threads)
     try:
         if args.verify_artifact is None:
-            report = export_audio_q8(args.source_audio, args.source_text, args.output_dir,
-                                     expected_audio_sha256=args.source_audio_sha256, expected_text_sha256=args.source_text_sha256)
+            report = export_audio_quantized(args.source_audio, args.source_text, args.output_dir,
+                                            expected_audio_sha256=args.source_audio_sha256, expected_text_sha256=args.source_text_sha256,
+                                            quantization=args.quantization)
         else:
             args.output_dir.mkdir(parents=True, exist_ok=False)
             report = verify_audio_export(args.source_audio, args.source_text, args.verify_artifact,

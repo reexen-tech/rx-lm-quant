@@ -76,6 +76,25 @@ int main() {
     const auto good = metadata();
     const auto audio = audio_metadata(good);
     test("complete_pair", false, [&] { check_pair(audio.get(), good); });
+    for (const std::string storage : {"q8_0_64", "q4_0_64"}) {
+        test("text_" + storage + "_same_bf16_origin", false, [&] {
+            auto quantized = good;
+            quantized["storage_dtype"] = storage;
+            quantized["source_storage_dtype"] = "bf16";
+            check_pair(audio.get(), quantized);
+        });
+        test("text_" + storage + "_missing_source_storage", true, [&] {
+            auto quantized = good;
+            quantized["storage_dtype"] = storage;
+            check_pair(audio.get(), quantized);
+        });
+        test("text_" + storage + "_wrong_source_storage", true, [&] {
+            auto quantized = good;
+            quantized["storage_dtype"] = storage;
+            quantized["source_storage_dtype"] = "q8_0_64";
+            check_pair(audio.get(), quantized);
+        });
+    }
     for (const auto & field : good) {
         test("missing_text_" + field.first, true, [&] {
             auto changed = good;

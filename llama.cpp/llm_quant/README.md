@@ -4,8 +4,10 @@
 
 本文档是项目入口，说明支持范围、产物语义和使用流程。算法原理、实现细节和完整使用方法见 [`docs/`](docs/)。实验记录和评测结果不在 README 中维护。
 
-现代 GLM-ASR-Nano 的两份 BF16 GGUF 离线导出、结构验证及显式音频 Q8_0_64 工程入口见
+现代 GLM-ASR-Nano 的两份 BF16 GGUF 离线导出、结构验证及显式音频 Q8_0_64/Q4_0_64 工程入口见
 [`glmasr_nano/README.md`](glmasr_nano/README.md)；它不表示原生音频推理或完整 ASR 已通过。
+完整变长音频的 HF BF16 prefix、原始 F32 目标分布与同历史 KL/Top-1 入口见
+[`glmasr_nano/audio_logits/README.md`](glmasr_nano/audio_logits/README.md)，普通转写与分布统计分别保存。
 
 冻结通用文本、原生 HF BF16 decoder 参考与原始 F32 全词表 KL/Top-1 比较见
 [`logits_precision/README.md`](logits_precision/README.md)；独立 native 工具使用默认 OFF

@@ -162,10 +162,12 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
     if (quantized) {
         reex_audio_quant_plan_validate_metadata(metadata);
     }
+    const bool q4 = quantized && check.text("reex.audio.quant.mode") == "w4a8";
     check.text("general.architecture", "clip");
     check.text("general.type", "mmproj");
     check.u32("general.file_type", quantized ?
-        static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_Q8_0_64) : static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_BF16));
+        static_cast<uint32_t>(q4 ? LLAMA_FTYPE_MOSTLY_Q4_0_64 : LLAMA_FTYPE_MOSTLY_Q8_0_64) :
+        static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_BF16));
     check.u32("general.quantization_version", 2, false);
     check.u32("general.alignment", 32, false);
     check.boolean("clip.has_audio_encoder", true);
@@ -208,7 +210,7 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
     for (const auto & item : strings) {
         check.text(prefix + item.first, item.second);
     }
-    check.text(prefix + "weight_storage", quantized ? "Q8_0_64+BF16" : "BF16");
+    check.text(prefix + "weight_storage", quantized ? (q4 ? "Q4_0_64+BF16" : "Q8_0_64+BF16") : "BF16");
     check.f32(prefix + "rope.theta", 10000.0f);
     check.f32(prefix + "rope.partial_factor", 0.5f);
     check.f32(prefix + "mel.floor", 1e-10f);
@@ -218,7 +220,7 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
 
     check.u32("reex.glmasr.contract_version", 1);
     check.text("reex.glmasr.architecture", "GlmAsrForConditionalGeneration");
-    check.text("reex.glmasr.storage_dtype", quantized ? "q8_0_64" : "bf16");
+    check.text("reex.glmasr.storage_dtype", quantized ? (q4 ? "q4_0_64" : "q8_0_64") : "bf16");
     if (quantized) {
         check.text("reex.glmasr.source_storage_dtype", "bf16");
     }
@@ -264,7 +266,8 @@ void reex_glmasr_nano_validate(const gguf_context * metadata, ggml_context * ten
         const ggml_tensor * tensor = ggml_get_tensor(tensors, name.c_str());
         const ggml_type type = gguf_get_tensor_type(metadata, index);
         if (!tensor || tensor->type != type ||
-                (type != GGML_TYPE_BF16 && (!quantized || type != GGML_TYPE_Q8_0_64))) {
+                (type != GGML_TYPE_BF16 && (!quantized ||
+                    (type != GGML_TYPE_Q8_0_64 && type != GGML_TYPE_Q4_0_64)))) {
             invalid("tensor storage disagrees with the BF16/quant plan contract: " + name);
         }
         const int64_t * dimensions = gguf_get_tensor_ne(metadata, index);
