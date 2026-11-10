@@ -10,6 +10,9 @@
 
 ### Added
 
+- 原始文本/音频 logits 评测增加显式产品数值组，开启 LUT/SFU、BF16 pipeline 和 Sage full-attention；
+  区分 native 产品计算合同与 HF 实际原生 BF16 参考，不伪称 HF 执行 REEX 算子。
+  记录 Sage 主 KV 类型、逐层图观察与真实 CUDA 路径证据；沿用既有定点 KV 实现，不新增 BF16 兼容桥接或改动 kernel。
 - 音频量化增加显式 basic Q4_0_64 导出、v2/w4a8 plan 与完整读回，保留原 v1/w8a8 Q8 入口和摘要；
   默认关闭的音频适配支持 BF16/Q8/Q4 文本与音频配对，并核验实际文本张量类型、形状和完整词表顺序。
   新增变长音频完整 HF BF16 prefix、原始 F32 目标行和全词表 KL/Top-1 dev 入口，

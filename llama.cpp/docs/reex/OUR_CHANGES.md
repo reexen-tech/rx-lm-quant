@@ -774,6 +774,24 @@ greedy 转写；各样本 ordinary/teacher 分别 reset、执行音频图、同�
 `tools/mtmd/CMakeLists.txt` 仅为该独立探针条件链接既有 CUDA 统计能力；未新增共享数学路径。
 完整 D/A/DA dev 测量是工程事实，不批准 M4 holdout、量化质量预算或后续发布。
 
+文本/音频评测另有显式 `product-hardware-sage-fullattn-v1` 数值组。自有
+`tools/reex_profile_contract.h` 与离线 `llm_quant/logits_precision/profiles.py` 共享合同词汇，
+原结构组语义及输入摘要不变。产品组核实际 LUT/SFU/TANH/高精度DIV、BF16 pipeline、
+GDN step、Q64/BF16 scale 与 Sage 编译支持，并要求 Sage 运行开启、group64、FA关闭。
+请求 F16 K/V 后沿既有 Sage 默认策略使用主缓存 Q8_0 K/F16 V；TC prefill 使用自有 INT8
+sidecar 与 F32 scale，small-query 路径按当前实现动态定点计算。不增加 BF16 KV bridge，
+不改变 Sage 量化/点积数学、类型号或公开 ABI。HF 仍执行原生 BF16/eager/BF16 KV，
+由独立 `reference_execution_profile` 如实记录，不能将其标成执行产品 REEX 数学。
+两独立评测 target 的 CMake 局部定义暴露实际构建 flags；Sage scheduler ask 图观察记录
+layer/kind/epoch/shape/type，结合真实 CUDA trace 证明路径，不把图观察或去重日志行数当
+逐层 GPU hit 计数。音频 encoder 原有 precise RoPE/F32 softmax/GELU_ERF 仍走专用路径，
+全局 LUT 开关不自动替换这些模型专用数学。BF16 pipeline 编译开启也不代表所有模型
+启用逐步舍入：本 checkpoint 导出为 `llama`，其图未设置默认 false 的
+`reex_bf16_pipeline`，共享 step-cast 仍不生效；音频自有显式 BF16 边界另计。
+该组记录既有开关的实际语义，不证明物理硬件的全图逐步 BF16 位级等价。
+产品数值测量与结构参考单列，正式 holdout
+和产品打包/发布不由该评测组授权。
+
 新增自有`reex_acceptance_permit.{h,cpp}`仅静态编入该独立工具，沿用默认OFF的通用能力；
 `tools/mtmd/CMakeLists.txt`只增加受控源登记。显式`--acceptance-permit`验证结构化确认链、
 确切bundle/decision payload/独立审查、实际模型/数据/配置、self executable与/proc加载库后，

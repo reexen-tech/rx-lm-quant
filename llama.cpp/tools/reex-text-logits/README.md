@@ -26,8 +26,9 @@ LLAMA_REEX_SAGE_A8W8=0 LLAMA_REEX_A16W4G64=0 \
 ```
 
 输入 schema 为 `reex.text-logits.input.v1`。`comparison_profile` 冻结 bulk、context、
-batch/ubatch、线程、KV、FA、Sage、LUT、BF16 pipeline；当前入口明确要求 FA/Sage 关闭，
-LUT/pipeline 声明须与本 target 构建一致。模型及输入预期 SHA 必需，输出目录必须全新。
+batch/ubatch、线程、KV、FA、Sage、LUT、BF16 pipeline；结构组要求 FA/Sage 关闭，
+LUT/pipeline 声明须与本 target 构建一致。下述显式产品组允许 Sage 开启。
+模型及输入预期 SHA 必需，输出目录必须全新。
 词表摘要来自实际模型按 token ID 顺序的完整 token 字符串数组，采用 UTF-8 紧凑 JSON 的
 SHA256，算法名 `sha256-json-utf8-token-id-order-v1`；载入后的词表和 BOS 元数据必须匹配。
 
@@ -46,3 +47,16 @@ token 序列与实际 BOS，可用于正式输入冻结前核验。词表-only�
 其诊断`n_ctx_train`可能是0占位值，不能用作实际容量依据；容量应核验源配置/实际GGUF元数据，
 正式执行仍在完整模型加载后检查真实训练上下文。来源与实际库映射由本专项
 外层 source-bound 构建/执行记录绑定。工具不运行音频/mmproj，不代表完整 ASR、M6 矩阵或发布。
+
+## 产品数值与 Sage 组
+
+`text4096x32-product-hardware-sage-fullattn-v1` 显式选择产品 LUT/SFU、BF16 pipeline、
+GDN step 和 Sage A8W8 编译/运行合同；不改变结构组默认行为。完整字段由
+`llm_quant/logits_precision/profiles.py` 定义，模型/输入/词表/BOS/位置检查仍完整执行。
+本组请求 F16 K/V，沿现有 Sage 策略预期主缓存 Q8_0 K/F16 V，FA关闭、group64；
+TF32、CUDA graphs、A16W4关闭，Psum截断未设。BF16 FMA、视觉 Sage 和其他实验数学保持关闭。
+
+HF 的实际参考由 `reference_execution_profile` 单独声明为原生 BF16 参数、BF16 KV、
+eager、无 REEX 数学；`comparison_profile` 则描述 native 产品组，不能混同两者。
+输出保存每窗口的 Sage layer/kind 图观察和实际构建 flags，实际 CUDA launch trace
+由外层 source-bound 观测另行核对。图观察不是 GPU 执行计数；本组不表示量化质量验收。

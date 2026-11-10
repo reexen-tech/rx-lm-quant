@@ -9,6 +9,8 @@ from typing import Any
 
 from llm_quant.logits_precision.dataset import (identity, imported_sources, sha_file,
                                                vocabulary_digest, write_json)
+from llm_quant.logits_precision.profiles import (PRODUCT_AUDIO_PROFILE_ID, is_product_profile,
+    validate_product_profile, validate_reference_execution)
 
 PROFILE_ID = "audio-serving-structure-bf16kv-v1"
 REFERENCE_SCHEMA = "reex.audio-logits-reference.v1"
@@ -62,10 +64,14 @@ def same(actual: Any, expected: Any, field: str) -> None:
 
 def validate_profile(profile: Any) -> dict[str, Any]:
     require(isinstance(profile, dict), "audio profile must be an object")
-    fixed = {"profile_id": PROFILE_ID, "execution": "serving", "kv_type": "bf16",
-             "max_new_tokens": 500, "flash_attention": False, "lut": False,
-             "bf16_pipeline": False, "sage": False, "tf32": False,
-             "cuda_graphs": False, "a16w4": False, "psum_bits": None}
+    if profile.get("profile_id") == PRODUCT_AUDIO_PROFILE_ID:
+        validate_product_profile(profile, "audio", ContractError)
+        fixed = {"max_new_tokens": 500}
+    else:
+        fixed = {"profile_id": PROFILE_ID, "execution": "serving", "kv_type": "bf16",
+                 "max_new_tokens": 500, "flash_attention": False, "lut": False,
+                 "bf16_pipeline": False, "sage": False, "tf32": False,
+                 "cuda_graphs": False, "a16w4": False, "psum_bits": None}
     for key, value in fixed.items():
         same(profile.get(key), value, "audio profile " + key)
     for key in ("context_length", "n_batch", "n_ubatch", "threads"):
@@ -128,9 +134,12 @@ def validate_pcm(sample: dict[str, Any], base: Path) -> Path:
 
 
 def target_identity(reference: dict[str, Any]) -> dict[str, Any]:
-    return {key: reference[key] for key in ("id", "input_ids", "teacher_prefix", "target_ids",
+    result = {key: reference[key] for key in ("id", "input_ids", "teacher_prefix", "target_ids",
         "score_mask", "rows", "pcm_sha256", "samples", "audio_positions", "front_end",
         "comparison_profile", "vocabulary")}
+    if is_product_profile(reference.get("comparison_profile")):
+        result["reference_execution_profile"] = reference["reference_execution_profile"]
+    return result
 
 
 def audio_windows(samples: int) -> list[dict[str, int]]:
@@ -151,6 +160,7 @@ def validate_reference(reference: Any, sample: dict[str, Any], profile: dict[str
     for key in ("id", "pcm_sha256", "samples"):
         same(reference.get(key), sample[key], "audio reference " + key)
     same(reference.get("comparison_profile"), profile, "audio reference profile")
+    validate_reference_execution(reference, profile, ContractError)
     same(reference.get("vocabulary"), VOCABULARY, "audio reference vocabulary order")
     ids, targets, prefix = (reference.get(key) for key in ("input_ids", "target_ids", "teacher_prefix"))
     for values, field in ((ids, "prompt"), (targets, "targets"), (prefix, "prefix")):

@@ -1,6 +1,7 @@
 #include "common.h"
 #include "llama.h"
 #include "ggml.h"
+#include "../reex_profile_contract.h"
 #include "hash/hash.h"
 #include "../../vendor/nlohmann/json.hpp"
 extern "C" {
@@ -141,6 +142,23 @@ struct protocol {
     bool formal;
 };
 
+bool product_profile(const json & profile) {
+    return profile.value("profile_id", "") == "text4096x32-product-hardware-sage-fullattn-v1";
+}
+
+void validate_product_profile(const json & profile) {
+    const json fixed {{"kv_type", "f16"}, {"lut", true}, {"bf16_pipeline", true}, {"sage", true},
+        {"expected_kv_types", {{"k", "q8_0"}, {"v", "f16"}}}, {"sage_kv_policy", "default_auto"},
+        {"sage_group", 64}, {"sage_f16_kv", false}, {"sage_fused_prefill", false},
+        {"lut_sfu", true}, {"lut_sfu_tanh", true}, {"lut_div_high_precision", true},
+        {"gdn_step_bf16", true}, {"bf16_fma", false}, {"tf32", false}, {"cuda_graphs", false},
+        {"a16w4", false}, {"psum_bits", nullptr}};
+    for (const auto & item : fixed.items()) {
+        require(profile.contains(item.key()) && reex_eval::same(profile.at(item.key()), item.value()),
+                "product profile differs at " + item.key());
+    }
+}
+
 protocol validate_input(const json & input) {
     require(input.at("schema") == "reex.text-logits.input.v1", "unsupported input schema");
     require(input.at("mode") == "formal_text32" || input.at("mode") == "protocol_test", "unsupported input mode");
@@ -167,7 +185,14 @@ protocol validate_input(const json & input) {
     for (const char * flag : {"lut", "bf16_pipeline", "sage"}) {
         require(profile.at(flag).is_boolean(), std::string(flag) + " must be a frozen boolean");
     }
-    require(!profile.at("sage").get<bool>(), "this explicit profile requires Sage OFF");
+    if (product_profile(profile)) {
+        validate_product_profile(profile);
+        require(input.contains("reference_execution_profile") && reex_eval::same(
+                input.at("reference_execution_profile"), reex_eval::hf_reference_execution_profile()),
+                "actual HF reference execution profile differs");
+    } else {
+        require(!profile.at("sage").get<bool>(), "this explicit profile requires Sage OFF");
+    }
     const auto & vocabulary = input.at("vocabulary");
     const int vocab = integer(vocabulary.at("size"), 2, 1 << 24, "vocabulary size");
     digest(vocabulary.at("sha256"), "vocabulary SHA256");
@@ -283,6 +308,30 @@ void self_test() {
     value = good; value["chunks"][0]["input_ids_sha256"] = std::string(64, '1'); rejected(value);
     value = good; value["chunks"][0]["score_identity_sha256"] = std::string(64, '1'); rejected(value);
     value = good; value["comparison_profile"]["lut"] = "false"; rejected(value);
+    auto product = good;
+    product["comparison_profile"].update({{"profile_id", "text4096x32-product-hardware-sage-fullattn-v1"},
+        {"kv_type", "f16"}, {"lut", true}, {"bf16_pipeline", true}, {"sage", true},
+        {"expected_kv_types", {{"k", "q8_0"}, {"v", "f16"}}}, {"sage_kv_policy", "default_auto"},
+        {"sage_group", 64}, {"sage_f16_kv", false}, {"sage_fused_prefill", false},
+        {"lut_sfu", true}, {"lut_sfu_tanh", true}, {"lut_div_high_precision", true},
+        {"gdn_step_bf16", true}, {"bf16_fma", false}, {"tf32", false}, {"cuda_graphs", false},
+        {"a16w4", false}, {"psum_bits", nullptr}});
+    product["reference_execution_profile"] = reex_eval::hf_reference_execution_profile();
+    validate_input(product); ++count;
+    for (const auto * key : {"lut", "lut_sfu", "lut_sfu_tanh", "lut_div_high_precision", "bf16_pipeline", "gdn_step_bf16", "sage"}) {
+        value = product; value["comparison_profile"][key] = false; rejected(value);
+    }
+    for (const auto * key : {"bf16_fma", "sage_f16_kv", "sage_fused_prefill", "tf32", "cuda_graphs", "a16w4"}) {
+        value = product; value["comparison_profile"][key] = true; rejected(value);
+    }
+    value = product; value["comparison_profile"]["kv_type"] = "bf16"; rejected(value);
+    value = product; value["comparison_profile"]["expected_kv_types"]["k"] = "bf16"; rejected(value);
+    value = product; value["comparison_profile"]["sage_group"] = 32; rejected(value);
+    value = product; value["comparison_profile"]["sage_group"] = 64.0; rejected(value);
+    value = product; value["comparison_profile"]["sage_kv_policy"] = "keep_f16"; rejected(value);
+    value = product; value["reference_execution_profile"]["sage"] = true; rejected(value);
+    value = product; value.erase("reference_execution_profile"); rejected(value);
+    value = product; value["comparison_profile"]["profile_id"] = "unknown-product"; rejected(value);
     const std::string duplicate = "{\"a\":1,\"a\":2}";
     bool duplicate_failed = false;
     try { parse_json(std::vector<uint8_t>(duplicate.begin(), duplicate.end())); } catch (const std::exception &) { duplicate_failed = true; }
@@ -371,7 +420,9 @@ ggml_type kv_type(const std::string & name) {
 json runtime_environment() {
     json result = json::object();
     for (const char * name : {"CUDA_VISIBLE_DEVICES", "NVIDIA_TF32_OVERRIDE", "CUBLAS_WORKSPACE_CONFIG", "GGML_CUDA_DISABLE_GRAPHS",
-            "GGML_BACKEND_PATH", "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_GROUP", "LLAMA_REEX_SAGE_VISION", "LLAMA_REEX_A16W4G64", "REEX_Q64_PSUM_BITS"}) {
+            "GGML_BACKEND_PATH", "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_GROUP", "LLAMA_REEX_SAGE_F16_KV",
+            "LLAMA_REEX_SAGE_FUSED_PREFILL", "LLAMA_REEX_SAGE_TC", "LLAMA_REEX_SAGE_TRACE",
+            "LLAMA_REEX_SAGE_VISION", "LLAMA_REEX_A16W4G64", "REEX_Q64_PSUM_BITS"}) {
         const char * value = std::getenv(name);
         result[name] = value ? json(value) : json(nullptr);
     }
@@ -399,13 +450,48 @@ void check_build_profile(const json & profile) {
     for (const char * field : {"lut", "bf16_pipeline"}) {
         require(profile.at(field).is_boolean() && profile.at(field) == built.at(field), std::string(field) + " profile differs from this build");
     }
-    require(profile.at("sage").is_boolean() && !profile.at("sage").get<bool>(), "this profile requires Sage OFF");
+    const bool product = product_profile(profile);
+    require(profile.at("sage").is_boolean() && profile.at("sage").get<bool>() == product,
+            "Sage selection differs from the explicit profile");
     const char * sage = std::getenv("LLAMA_REEX_SAGE_A8W8");
-    require(sage && std::string(sage) == "0", "Sage OFF requires explicit LLAMA_REEX_SAGE_A8W8=0");
+    require(sage && std::string(sage) == (product ? "1" : "0"),
+            "Sage runtime requires an explicit value matching the profile");
     const char * a16 = std::getenv("LLAMA_REEX_A16W4G64");
     require(a16 && std::string(a16) == "0", "MMVQ profile requires explicit LLAMA_REEX_A16W4G64=0");
     const char * psum = std::getenv("REEX_Q64_PSUM_BITS");
     require(!psum || !*psum, "this untruncated profile requires REEX_Q64_PSUM_BITS unset");
+    if (product) {
+        reex_eval::check_product_build(profile);
+        const auto environment = runtime_environment();
+        require(environment.at("NVIDIA_TF32_OVERRIDE") == "0" && environment.at("GGML_CUDA_DISABLE_GRAPHS") == "1",
+                "product profile requires TF32/CUDA graphs OFF");
+        require(environment.at("LLAMA_REEX_SAGE_GROUP") == "64" && environment.at("LLAMA_REEX_SAGE_VISION") == "0",
+                "product profile requires Sage group64 and vision Sage OFF");
+        for (const auto * key : {"LLAMA_REEX_SAGE_F16_KV", "LLAMA_REEX_SAGE_FUSED_PREFILL"}) {
+            require(environment.at(key).is_null() || environment.at(key) == "0",
+                    "product Sage default KV/full-attention policy differs: " + std::string(key));
+        }
+        require(environment.at("LLAMA_REEX_SAGE_TC").is_null() || environment.at("LLAMA_REEX_SAGE_TC") == "1",
+                "product Sage requires default tensor-core capability");
+    }
+}
+
+struct sage_capture {
+    reex_eval::sage_observations observations;
+    std::string phase;
+    std::string error;
+};
+
+bool observe_sage_graph(ggml_tensor * tensor, bool ask, void * opaque) {
+    auto & state = *static_cast<sage_capture *>(opaque);
+    if (ask) {
+        try {
+            state.observations.observe(tensor, state.phase);
+        } catch (const std::exception & error) {
+            state.error = error.what();
+        }
+    }
+    return false;
 }
 
 json save_logits(const fs::path & path, llama_context * context, const protocol & layout) {
@@ -459,6 +545,13 @@ void execute(const options & opt, const json & input, const protocol & layout) {
     require(profile.at("profile_id") == opt.profile_id, "requested profile-id differs from frozen input");
     check_build_profile(profile);
     auto cparams = llama_context_default_params();
+    sage_capture sage;
+    sage.observations.enabled = product_profile(profile);
+    if (sage.observations.enabled) {
+        sage.observations.expected_cache_types = profile.at("expected_kv_types");
+        cparams.cb_eval = observe_sage_graph;
+        cparams.cb_eval_user_data = &sage;
+    }
     cparams.n_ctx = layout.context;
     cparams.n_batch = profile.at("n_batch").get<int>();
     cparams.n_ubatch = profile.at("n_ubatch").get<int>();
@@ -485,21 +578,39 @@ void execute(const options & opt, const json & input, const protocol & layout) {
             {"kv_actual_evidence", "native initialization log reports allocated K/V types"},
             {"all_context_logits_requested", true}, {"kv_reset_each_chunk", true}, {"position_start_each_chunk", 0}}},
         {"chunks", json::array()}};
+    if (product_profile(profile)) {
+        output["reference_execution_profile"] = input.at("reference_execution_profile");
+        output["producer"]["native_build_profile"] = reex_eval::build_profile();
+        output["producer"]["expected_kv_types"] = profile.at("expected_kv_types");
+        output["producer"]["sage_kv_policy"] = profile.at("sage_kv_policy");
+    }
     for (int index = 0; index < layout.count; ++index) {
         const auto & chunk = input.at("chunks").at(index);
         llama_memory_clear(llama_get_memory(context.get()), true);
+        if (sage.observations.enabled) {
+            sage.observations = reex_eval::sage_observations();
+            sage.observations.enabled = true;
+            sage.observations.expected_cache_types = profile.at("expected_kv_types");
+            sage.phase = "chunk-" + std::to_string(index);
+            sage.error.clear();
+        }
         common_batch batch(context.get());
         for (int position = 0; position < layout.context; ++position) {
             batch.add(chunk.at("input_ids").at(position).get<llama_token>(), position, 0, true);
         }
         const auto started = std::chrono::steady_clock::now();
         require(llama_process(context.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0, "bulk decoder failed at chunk " + std::to_string(index));
+        if (sage.observations.enabled) { llama_synchronize(context.get()); }
+        require(sage.error.empty(), "Sage graph observation failed: " + sage.error);
         const double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
         char name[64];
         std::snprintf(name, sizeof(name), "chunk-%02d.f32", index);
         json record = chunk;
         record["logits"] = save_logits(opt.output / name, context.get(), layout);
         record["bulk_decode_ms"] = milliseconds;
+        if (sage.observations.enabled) {
+            record["sage_graph_observations"] = sage.observations.record(llama_model_n_layer(model.get()));
+        }
         output["chunks"].push_back(record);
         write_json(opt.output / (std::string(name) + ".json"), record);
         std::cerr << "TEXT_LOGITS chunk=" << index << " rows=" << layout.score_end - layout.score_begin

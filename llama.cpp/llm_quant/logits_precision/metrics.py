@@ -12,6 +12,10 @@ import sys
 from typing import Any
 
 import numpy as np
+from .profiles import (PRODUCT_TEXT_PROFILE_ID, is_product_profile,
+                       native_product_build_fields, reference_execution_fields,
+                       validate_product_profile, validate_reference_execution,
+                       validate_sage_graph_observations)
 
 
 INPUT_SCHEMA = "reex.text-logits.input.v1"
@@ -119,7 +123,10 @@ def validate_dataset(document: dict[str, Any]) -> dict[str, Any]:
     for key in ("lut", "bf16_pipeline", "sage"):
         if type(profile.get(key)) is not bool:
             raise ContractError(f"explicit boolean profile field required: {key}")
-    if profile["sage"]:
+    if profile.get("profile_id") == PRODUCT_TEXT_PROFILE_ID:
+        validate_product_profile(profile, "text", ContractError)
+        validate_reference_execution(document, profile, ContractError)
+    elif profile["sage"]:
         raise ContractError("this explicit profile requires Sage OFF")
     if document["mode"] == "formal_text32" and (context, count, start, end) != (4096, 32, 2048, 4095):
         raise ContractError("INCOMPLETE: formal protocol requires exactly 32x4096 and 2047 scored positions per chunk")
@@ -184,9 +191,29 @@ def _validate_output(manifest: dict[str, Any], path: Path, dataset: dict[str, An
         raise ContractError("unsupported F32 output schema")
     for key in ("vocabulary", "bos", "comparison_profile"):
         _same(manifest.get(key), dataset[key], key)
+    validate_reference_execution(manifest, dataset["comparison_profile"], ContractError)
     for key in ("producer", "model"):
         if not isinstance(manifest.get(key), dict) or not manifest[key]:
             raise ContractError(f"missing separate {key} identity")
+    product = is_product_profile(dataset["comparison_profile"])
+    hf = manifest["producer"].get("kind") == "transformers-native-bf16-text-decoder"
+    if product:
+        if hf:
+            runtime, producer = manifest.get("effective_runtime", {}), manifest["producer"]
+            if (producer.get("weight_dtype") != "torch.bfloat16" or producer.get("float32_compute_promotion") is not False or
+                    manifest["model"].get("parameter_dtypes") != ["torch.bfloat16"] or
+                    runtime.get("attention_implementation") != "eager" or runtime.get("tf32_matmul") is not False or
+                    runtime.get("tf32_cudnn") is not False):
+                raise ContractError("actual HF reference must remain native BF16/eager without product math")
+        elif manifest["producer"].get("engine") == "llama.cpp":
+            producer, profile = manifest["producer"], dataset["comparison_profile"]
+            _same(producer.get("native_build_profile"), native_product_build_fields(), "native text product build flags")
+            _same(producer.get("expected_kv_types"), profile["expected_kv_types"], "native text expected Sage KV types")
+            _same(producer.get("sage_kv_policy"), profile["sage_kv_policy"], "native text Sage KV policy")
+            for key in ("kv_type_k_requested", "kv_type_v_requested"):
+                _same(producer.get(key), profile["kv_type"], "native text " + key)
+        else:
+            raise ContractError("unsupported product-profile producer")
     chunks = manifest.get("chunks")
     if not isinstance(chunks, list) or len(chunks) != len(dataset["chunks"]):
         raise ContractError("INCOMPLETE: output is missing or has extra chunks")
@@ -194,6 +221,20 @@ def _validate_output(manifest: dict[str, Any], path: Path, dataset: dict[str, An
     for index, (chunk, source) in enumerate(zip(chunks, dataset["chunks"])):
         if not isinstance(chunk, dict):
             raise ContractError("invalid output chunk")
+        if product:
+            if hf:
+                layers = chunk.get("actual_kv")
+                if not isinstance(layers, list) or len(layers) != 28:
+                    raise ContractError("actual HF BF16 KV layer coverage differs")
+                for layer_index, layer in enumerate(layers):
+                    _same(layer.get("layer"), layer_index, "HF KV layer order")
+                    if layer.get("key_dtype") != "torch.bfloat16" or layer.get("value_dtype") != "torch.bfloat16":
+                        raise ContractError("actual HF reference KV must remain BF16")
+                    shape = [1, 4, dataset["comparison_profile"]["context_length"], 128]
+                    _same(layer.get("key_shape"), shape, "HF KV key positions")
+                    _same(layer.get("value_shape"), shape, "HF KV value positions")
+            else:
+                validate_sage_graph_observations(chunk.get("sage_graph_observations"), dataset["comparison_profile"], ContractError)
         for key in ("index", "raw_input_ids", "input_ids", "score_positions", "target_ids", "input_ids_sha256", "score_identity_sha256"):
             _same(chunk.get(key), source[key], f"chunk {index} {key}")
         for key in ("token_offset_begin", "token_offset_end"):
@@ -376,6 +417,7 @@ def compare(reference_path: Path, candidate_path: Path, output: Path, *, dataset
             "input_window_positions": len(dataset["chunks"]) * dataset["comparison_profile"]["context_length"],
             "chunk_count": len(chunks), "vocabulary": dataset["vocabulary"], "bos": dataset["bos"],
             "comparison_profile": dataset["comparison_profile"], "dataset": file_identity(ref_dataset),
+            **reference_execution_fields(dataset["comparison_profile"]),
             "reference_manifest": file_identity(reference_path), "candidate_manifest": file_identity(candidate_path),
             "reference_model": reference["model"], "candidate_model": candidate["model"],
             "reference_producer": reference["producer"], "candidate_producer": candidate["producer"],

@@ -11,6 +11,9 @@ from typing import Any
 
 from .dataset import (InputError, VOCABULARY_ALGORITHM, identity, imported_sources, require,
                       sha_file, validate_input, vocabulary_digest, write_json)
+from . import profiles as execution_profiles
+from .profiles import (PRODUCT_TEXT_PROFILE_ID, is_product_profile, reference_execution_fields,
+                       validate_reference_execution)
 
 
 OUTPUT_SCHEMA = "reex.text-logits-f32-output.v1"
@@ -41,10 +44,15 @@ def preflight(args: argparse.Namespace) -> dict[str, Any]:
     document = json.loads(args.dataset.read_bytes())
     validate_input(document)
     profile = document["comparison_profile"]
-    require(profile.get("kv_type") == "bf16" and profile.get("flash_attention") is False,
-            "HF baseline requires explicit BF16 KV and eager attention")
-    require(all(profile.get(key) is False for key in ("lut", "bf16_pipeline", "sage")),
-            "HF text baseline requires the structure bulk comparison profile")
+    if is_product_profile(profile):
+        require(profile.get("profile_id") == PRODUCT_TEXT_PROFILE_ID,
+                "HF text reference requires the text-domain product profile")
+        validate_reference_execution(document, profile, InputError)
+    else:
+        require(profile.get("kv_type") == "bf16" and profile.get("flash_attention") is False,
+                "HF baseline requires explicit BF16 KV and eager attention")
+        require(all(profile.get(key) is False for key in ("lut", "bf16_pipeline", "sage")),
+                "HF text baseline requires the structure bulk comparison profile")
     require(sha_file(args.model_dir / "model.safetensors") == args.model_sha256, "HF source weight SHA256 differs")
     config = json.loads((args.model_dir / "config.json").read_bytes())
     require(config.get("architectures") == ["GlmAsrForConditionalGeneration"], "unsupported HF source architecture")
@@ -84,10 +92,14 @@ def run(args: argparse.Namespace, document: dict[str, Any]) -> dict[str, Any]:
     args.output_dir.mkdir(parents=True, exist_ok=False)
     for name in ("hf_reference.py", "dataset.py"):
         shutil.copyfile(Path(__file__).parent / name, args.output_dir / ("producer-" + name))
+    if is_product_profile(document["comparison_profile"]):
+        shutil.copyfile(Path(execution_profiles.__file__), args.output_dir / "producer-profiles.py")
     producer_before = {"producer": identity(Path(__file__)),
         "dataset_validation": identity(Path(__file__).parent / "dataset.py"), "dataset": identity(args.dataset),
         "source_model": [identity(args.model_dir / name) for name in
             ("model.safetensors", "config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "chat_template.jinja")]}
+    if is_product_profile(document["comparison_profile"]):
+        producer_before["execution_profiles"] = identity(Path(execution_profiles.__file__))
     write_json(args.output_dir / "producer-before.json", producer_before)
     profile = document["comparison_profile"]
     torch.set_num_threads(profile.get("threads", 4))
@@ -150,6 +162,7 @@ def run(args: argparse.Namespace, document: dict[str, Any]) -> dict[str, Any]:
     result = {"schema": OUTPUT_SCHEMA, "status": "RUNNING", "mode": document["mode"],
         "dataset": identity(args.dataset), "vocabulary": document["vocabulary"], "bos": document["bos"],
         "comparison_profile": profile,
+        **reference_execution_fields(profile),
         "producer": {"kind": "transformers-native-bf16-text-decoder", "source": identity(Path(__file__)),
             "loading_scope": "Complete GlmAsrForConditionalGeneration source loaded in BF16; only language_model executes",
             "weight_dtype": "torch.bfloat16", "float32_compute_promotion": False,
@@ -226,6 +239,8 @@ def run(args: argparse.Namespace, document: dict[str, Any]) -> dict[str, Any]:
     producer_after = {"producer": identity(Path(__file__)), "dataset_validation": identity(Path(__file__).parent / "dataset.py"),
         "source_model": [identity(args.model_dir / name) for name in
             ("model.safetensors", "config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "chat_template.jinja")]}
+    if is_product_profile(profile):
+        producer_after["execution_profiles"] = identity(Path(execution_profiles.__file__))
     require(all(producer_after[key] == producer_before[key] for key in producer_after), "producer or source files changed during HF execution")
     require(all(sha_file(Path(entry["original"]["path"])) == entry["original"]["sha256"] for entry in source_snapshots),
             "actual HF implementation source changed during execution")

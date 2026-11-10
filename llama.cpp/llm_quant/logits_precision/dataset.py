@@ -11,6 +11,8 @@ import shutil
 import struct
 import sys
 from typing import Any
+from .profiles import (PRODUCT_TEXT_PROFILE_ID, is_product_profile, reference_execution_fields, validate_product_profile,
+                       validate_reference_execution)
 
 
 INPUT_SCHEMA = "reex.text-logits.input.v1"
@@ -75,6 +77,11 @@ def validate_input(document: dict[str, Any]) -> None:
     profile = document.get("comparison_profile")
     require(isinstance(profile, dict) and profile.get("execution") == "bulk", "only explicit bulk profile is supported")
     require(isinstance(profile.get("profile_id"), str) and bool(profile["profile_id"]), "missing profile identity")
+    if is_product_profile(profile):
+        require(profile.get("profile_id") == PRODUCT_TEXT_PROFILE_ID,
+                "text input requires the text-domain product profile")
+        validate_product_profile(profile, "text", InputError)
+        validate_reference_execution(document, profile, InputError)
     context = _integer(profile.get("context_length"), "context_length", 2)
     count = _integer(profile.get("chunk_count"), "chunk_count", 1)
     start = _integer(profile.get("score_start"), "score_start")
@@ -144,6 +151,7 @@ def build_chunks(token_ids: list[int], *, vocabulary: dict[str, Any], bos: dict[
         chunks.append(chunk)
     result = {"schema": INPUT_SCHEMA, "mode": mode, "vocabulary": vocabulary, "bos": bos,
               "comparison_profile": profile, "chunks": chunks,
+              **reference_execution_fields(profile),
               "input_positions": needed, "scored_positions": count * (profile["score_end"] - profile["score_start"]),
               "available_source_tokens": len(token_ids), "unused_source_tokens": len(token_ids) - needed,
               "token_selection": "first complete contiguous chunks in original token order; no padding or repetition"}

@@ -1,4 +1,5 @@
 #include "reex_glmasr_nano_cli.h"
+#include "../reex_profile_contract.h"
 #include "reex_glmasr_nano_prompt.h"
 // === REEX BEGIN: explicit formal-input permit, checked before any backend or model ===
 #include "reex_acceptance_permit.h"
@@ -252,7 +253,8 @@ std::string trim_whitespace(const std::string & value) {
 json runtime_environment() {
     json result = json::object();
     for (const auto * name : {"NVIDIA_TF32_OVERRIDE", "CUDA_VISIBLE_DEVICES", "CUBLAS_WORKSPACE_CONFIG",
-            "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_VISION", "LLAMA_REEX_SAGE_FUSED_PREFILL",
+            "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_GROUP", "LLAMA_REEX_SAGE_F16_KV", "LLAMA_REEX_SAGE_TRACE",
+            "LLAMA_REEX_SAGE_VISION", "LLAMA_REEX_SAGE_FUSED_PREFILL",
             "LLAMA_REEX_SAGE_TC", "LLAMA_REEX_A16W4G64", "REEX_Q64_PSUM_BITS", "GGML_CUDA_DISABLE_GRAPHS"}) {
         const char * value = std::getenv(name);
         result[name] = value ? json(value) : json(nullptr);
@@ -325,6 +327,7 @@ struct capture_state {
     bool placement_only = false;
     bool capture_enabled = true;
     std::string file_prefix;
+    reex_eval::sage_observations sage;
 };
 
 bool is_embedding_source(const ggml_tensor * tensor) {
@@ -374,6 +377,14 @@ std::vector<float> tensor_f32(const ggml_tensor * tensor) {
 
 bool capture_checkpoint(ggml_tensor * tensor, bool ask, void * opaque) {
     auto & state = *static_cast<capture_state *>(opaque);
+    if (ask && state.sage.enabled) {
+        try {
+            state.sage.observe(tensor, state.phase);
+        } catch (const std::exception & error) {
+            state.error = error.what();
+            return false;
+        }
+    }
     if (!state.capture_enabled) { return false; }
     const bool embedding = is_embedding_source(tensor);
     const bool selected = embedding || (!state.placement_only && (std::strcmp(tensor->name, "l_out-0") == 0 ||
@@ -532,10 +543,18 @@ void validate_audio_profile(options & opt, bool gpu) {
     require(hash_sha256_hex(bytes.data(), bytes.size()) == opt.audio_logits_profile_sha256,
             "audio logits profile SHA differs");
     const json profile = json::parse(bytes.begin(), bytes.end());
-    const json fixed {{"profile_id", "audio-serving-structure-bf16kv-v1"}, {"execution", "serving"},
-        {"kv_type", "bf16"}, {"max_new_tokens", 500}, {"flash_attention", false}, {"lut", false},
-        {"bf16_pipeline", false}, {"sage", false}, {"tf32", false}, {"cuda_graphs", false},
+    const bool product = profile.value("profile_id", "") == "audio-serving-product-hardware-sage-fullattn-v1";
+    json fixed {{"profile_id", product ? "audio-serving-product-hardware-sage-fullattn-v1" : "audio-serving-structure-bf16kv-v1"},
+        {"execution", "serving"}, {"kv_type", product ? "f16" : "bf16"},
+        {"max_new_tokens", 500}, {"flash_attention", false}, {"lut", product},
+        {"bf16_pipeline", product}, {"sage", product}, {"tf32", false}, {"cuda_graphs", false},
         {"a16w4", false}, {"psum_bits", nullptr}};
+    if (product) {
+        fixed.update({{"expected_kv_types", {{"k", "q8_0"}, {"v", "f16"}}},
+            {"sage_kv_policy", "default_auto"}, {"sage_group", 64}, {"sage_f16_kv", false},
+            {"sage_fused_prefill", false}, {"lut_sfu", true}, {"lut_sfu_tanh", true},
+            {"lut_div_high_precision", true}, {"gdn_step_bf16", true}, {"bf16_fma", false}});
+    }
     for (const auto & item : fixed.items()) {
         require(profile.contains(item.key()) && stable_identity_sha(profile.at(item.key())) == stable_identity_sha(item.value()),
                 "audio logits profile differs at " + item.key());
@@ -546,17 +565,31 @@ void validate_audio_profile(options & opt, bool gpu) {
     }
     require(profile.at("context_length") == opt.n_ctx && profile.at("n_batch") == opt.n_batch &&
             profile.at("n_ubatch") == opt.n_ubatch && profile.at("threads") == opt.threads &&
-            opt.max_new_tokens == 500 && opt.kv_type == GGML_TYPE_BF16 && !opt.file_input && gpu &&
-            opt.group == "structure" && !opt.teacher_reference.empty() && opt.acceptance_permit.empty(),
+            opt.max_new_tokens == 500 && opt.kv_type == (product ? GGML_TYPE_F16 : GGML_TYPE_BF16) && !opt.file_input && gpu &&
+            opt.group == (product ? "product" : "structure") && !opt.teacher_reference.empty() && opt.acceptance_permit.empty(),
             "actual audio logits invocation differs from frozen serving profile");
     require(opt.n_ubatch <= opt.n_batch, "audio ubatch exceeds batch");
     const auto env = runtime_environment();
-    for (const auto * key : {"NVIDIA_TF32_OVERRIDE", "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_VISION",
+    for (const auto * key : {"NVIDIA_TF32_OVERRIDE", "LLAMA_REEX_SAGE_VISION",
                              "LLAMA_REEX_A16W4G64"}) {
         require(env.at(key) == "0", "audio logits runtime requires " + std::string(key) + "=0");
     }
     require(env.at("GGML_CUDA_DISABLE_GRAPHS") == "1", "audio logits runtime requires CUDA graphs OFF");
     require(env.at("REEX_Q64_PSUM_BITS").is_null(), "audio logits runtime requires Psum truncation unset");
+    require(env.at("LLAMA_REEX_SAGE_A8W8") == (product ? "1" : "0"), "audio logits Sage runtime differs from profile");
+    if (product) {
+        require(env.at("LLAMA_REEX_SAGE_GROUP") == "64", "product Sage requires group64");
+        for (const auto * key : {"LLAMA_REEX_SAGE_F16_KV", "LLAMA_REEX_SAGE_FUSED_PREFILL"}) {
+            require(env.at(key).is_null() || env.at(key) == "0", "product Sage default KV/full-attention policy differs: " + std::string(key));
+        }
+        require(env.at("LLAMA_REEX_SAGE_TC").is_null() || env.at("LLAMA_REEX_SAGE_TC") == "1",
+                "product Sage requires default tensor-core capability");
+        reex_eval::check_product_build(profile);
+    } else {
+        const auto built = reex_eval::build_profile();
+        require(built.at("lut") == false && built.at("bf16_pipeline") == false,
+                "structure audio profile differs from actual numerical build");
+    }
     opt.frozen_audio_profile = profile;
 }
 
@@ -594,6 +627,12 @@ void validate_complete_reference(const json & reference, const json & sample, co
     }
     require(stable_identity_sha(reference.at("comparison_profile")) == stable_identity_sha(opt.frozen_audio_profile),
             "audio reference profile differs");
+    const bool product = opt.frozen_audio_profile.value("sage", false);
+    if (product) {
+        require(reference.contains("reference_execution_profile") &&
+                reex_eval::same(reference.at("reference_execution_profile"), reex_eval::hf_reference_execution_profile()),
+                "actual HF reference execution profile differs");
+    }
     require(stable_identity_sha(reference.at("vocabulary")) == stable_identity_sha(audio_vocabulary()),
             "audio reference vocabulary order differs");
     require(stable_identity_sha(sample.at("sampling_rate")) == stable_identity_sha(16000) &&
@@ -699,6 +738,7 @@ void validate_complete_reference(const json & reference, const json & sample, co
             "pcm_sha256", "samples", "audio_positions", "front_end", "comparison_profile", "vocabulary"}) {
         target[key] = reference.at(key);
     }
+    if (product) { target["reference_execution_profile"] = reference.at("reference_execution_profile"); }
     require(reference.at("target_identity_sha256") == stable_identity_sha(target), "audio target identity SHA differs");
 }
 
@@ -764,6 +804,8 @@ json generate(mtmd_context * audio, llama_model * model, const mtmd_input_chunks
         placement.phase = "ordinary-prefill";
         placement.placement_only = true;
         placement.file_prefix = "ordinary-";
+        placement.sage.enabled = opt.frozen_audio_profile.value("sage", false);
+        placement.sage.expected_cache_types = opt.frozen_audio_profile.value("expected_kv_types", json::object());
     }
     auto context = make_context(model, opt, audio_capture ? &placement : nullptr);
     const size_t budget = token_budget(positions, opt.n_ctx, opt.max_new_tokens);
@@ -803,14 +845,16 @@ json generate(mtmd_context * audio, llama_model * model, const mtmd_input_chunks
             stop_reason = budget < opt.max_new_tokens ? "context_limit" : "max_new_tokens";
             break;
         }
+        placement.phase = "ordinary-decode-" + std::to_string(step + 1);
         decode_token(context.get(), token, static_cast<llama_pos>(positions + step));
+        require(placement.error.empty(), "ordinary decoder observation failed: " + placement.error);
     }
     llama_synchronize(context.get());
     const double total_ms = elapsed_ms(total_start);
     const double end_to_end_ms = elapsed_ms(sample_start);
     const auto performance = llama_perf_context(context.get());
     const std::string transcript_unstripped = detokenize(vocab, generated, false);
-    return {{"status", "generated"}, {"generation_ids", generated}, {"stop_token_id", stop_token},
+    json result {{"status", "generated"}, {"generation_ids", generated}, {"stop_token_id", stop_token},
         {"stop_reason", stop_reason}, {"output_truncated", stop_reason != "eog"},
         {"raw_with_special_tokens", detokenize(vocab, generated, true)},
         {"transcript_unstripped", transcript_unstripped}, {"transcript", trim_whitespace(transcript_unstripped)},
@@ -830,6 +874,12 @@ json generate(mtmd_context * audio, llama_model * model, const mtmd_input_chunks
         {"resources_after_decode", memory_snapshot()}, {"audio_execution", audio_execution},
         {"embedding_placement", placement.records},
         {"embedding_placement_scope", audio_capture ? "actual ordinary context prefill inputs, all prompt positions; separate from teacher" : "not_selected"}};
+    if (placement.sage.enabled) {
+        result["sage_graph_observations"] = placement.sage.record(llama_model_n_layer(model));
+        result["expected_kv_types"] = opt.frozen_audio_profile.at("expected_kv_types");
+        result["sage_kv_policy"] = opt.frozen_audio_profile.at("sage_kv_policy");
+    }
+    return result;
 }
 
 json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_chunks * chunks,
@@ -850,6 +900,8 @@ json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_
     capture.directory = directory;
     capture.phase = "prefill";
     capture.placement_only = !checkpoints;
+    capture.sage.enabled = opt.frozen_audio_profile.value("sage", false);
+    capture.sage.expected_cache_types = opt.frozen_audio_profile.value("expected_kv_types", json::object());
     const auto teacher_start = std::chrono::steady_clock::now();
     auto context = make_context(model, opt, checkpoints || audio_capture ? &capture : nullptr);
     begin_audio_phase(audio_capture, "teacher");
@@ -876,6 +928,11 @@ json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_
         json::array({prefix.size() + 1, llama_vocab_n_tokens(vocab)}));
     result["teacher_ms_including_context_init_and_observer"] = elapsed_ms(teacher_start);
     result["audio_execution"] = audio_execution;
+    if (capture.sage.enabled) {
+        result["sage_graph_observations"] = capture.sage.record(llama_model_n_layer(model));
+        result["expected_kv_types"] = opt.frozen_audio_profile.at("expected_kv_types");
+        result["sage_kv_policy"] = opt.frozen_audio_profile.at("sage_kv_policy");
+    }
     if (!opt.audio_logits_profile.empty()) {
         result["schema"] = "reex.audio-logits-reference.v1";
         result["rows"] = reference.at("rows");
@@ -883,6 +940,9 @@ json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_
         result["score_mask"] = reference.at("score_mask");
         result["target_identity_sha256"] = reference.at("target_identity_sha256");
         result["comparison_profile"] = opt.frozen_audio_profile;
+        if (opt.frozen_audio_profile.value("sage", false)) {
+            result["reference_execution_profile"] = reference.at("reference_execution_profile");
+        }
         result["vocabulary"] = reference.at("vocabulary");
         result["kv_reset"] = "new independent context for this sample and phase; absolute position0";
         result["embedding_placement"] = capture.records;
@@ -995,6 +1055,11 @@ int main(int argc, char ** argv) {
                         "complete audio HF selected-input header identity differs");
                 require(stable_identity_sha(selected.at("samples")) == stable_identity_sha(specification.at("samples")),
                         "complete audio HF selection has missing/extra/reordered/changed samples");
+                if (opt.frozen_audio_profile.value("sage", false)) {
+                    require(selected.contains("reference_execution_profile") && reex_eval::same(
+                            selected.at("reference_execution_profile"), reex_eval::hf_reference_execution_profile()),
+                            "frozen HF selection actual reference execution profile differs");
+                }
             }
             for (const auto & sample : selected.at("samples")) {
                 const std::string id = sample.at("id").get<std::string>();
@@ -1113,6 +1178,12 @@ int main(int argc, char ** argv) {
                 {"kind", "native"}, {"comparison_profile", opt.frozen_audio_profile}, {"vocabulary", audio_vocabulary()},
                 {"hf_selected_inputs_sha256", hash_sha256_hex(selected.data(), selected.size())},
                 {"profile_sha256", opt.audio_logits_profile_sha256}, {"complete_target_contract", true}};
+            if (opt.frozen_audio_profile.value("sage", false)) {
+                manifest["audio_logits"]["reference_execution_profile"] = reex_eval::hf_reference_execution_profile();
+                manifest["audio_logits"]["expected_kv_types"] = opt.frozen_audio_profile.at("expected_kv_types");
+                manifest["audio_logits"]["sage_kv_policy"] = opt.frozen_audio_profile.at("sage_kv_policy");
+                manifest["audio_logits"]["native_build_profile"] = reex_eval::build_profile();
+            }
         }
         size_t failures = 0;
         for (const auto & sample : specification.at("samples")) {

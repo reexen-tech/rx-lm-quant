@@ -159,6 +159,14 @@ if (REEX_AUDIO_ADAPTERS)
         target_compile_definitions(reex-glmasr-nano-asr-probe PRIVATE GGML_CUDA GGML_USE_REEX_Q64)
     endif()
     target_compile_features(reex-glmasr-nano-asr-probe PRIVATE cxx_std_17)
+    foreach(REEX_EVAL_OPTION IN ITEMS
+            GGML_REEX_LUT GGML_REEX_LUT_SFU GGML_REEX_LUT_SFU_TANH GGML_REEX_LUT_DIV_HIGH_PRECISION
+            GGML_REEX_BF16_PIPELINE GGML_REEX_GDN_STEP_BF16 GGML_REEX_BF16_FMA
+            REEX_SAGE_A8W8 GGML_USE_REEX_Q64 GGML_REEX_BF16_SCALE)
+        if (${REEX_EVAL_OPTION})
+            target_compile_definitions(reex-glmasr-nano-asr-probe PRIVATE REEX_EVAL_BUILD_${REEX_EVAL_OPTION}=1)
+        endif()
+    endforeach()
     add_executable(reex-precise-trig-test ../reex_mtmd/reex_precise_trig_test.cpp)
     target_compile_definitions(reex-precise-trig-test PRIVATE REEX_AUDIO_ADAPTERS)
     target_link_libraries(reex-precise-trig-test PRIVATE ggml)

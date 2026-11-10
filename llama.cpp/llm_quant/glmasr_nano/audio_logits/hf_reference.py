@@ -12,6 +12,8 @@ from .contract import (ContractError, EOG, OUTPUT_SCHEMA, REFERENCE_SCHEMA, VOCA
                        digest, identity, imported_sources, read_json, require, same,
                        sha_file, target_identity, validate_pcm, validate_profile,
                        validate_reference, validate_selection, vocabulary_digest, write_json)
+from llm_quant.logits_precision import profiles as execution_profiles
+from llm_quant.logits_precision.profiles import reference_execution_fields
 
 
 def preflight(args: argparse.Namespace) -> tuple[dict, dict]:
@@ -51,9 +53,14 @@ def run(args: argparse.Namespace, selection: dict, profile: dict) -> dict:
     source_dir.mkdir()
     for name in ("contract.py", "hf_reference.py"):
         shutil.copyfile(Path(__file__).parent / name, source_dir / name)
+    product_sources = []
+    if execution_profiles.is_product_profile(profile):
+        shutil.copyfile(Path(execution_profiles.__file__), source_dir / "comparison-profiles.py")
+        product_sources = [identity(path) for path in (Path(__file__), Path(__file__).parent / "contract.py",
+                                                       Path(execution_profiles.__file__))]
     write_json(out / "selected-inputs.json", {"schema": "reex.audio-logits-selected.v1", "mode": selection["mode"],
         "manifest": identity(args.dataset), "comparison_profile": profile, "vocabulary": VOCABULARY,
-        "samples": selection["samples"]})
+        "samples": selection["samples"], **reference_execution_fields(profile)})
     write_json(out / "producer-before.json", {"dataset": identity(args.dataset), "profile": identity(args.profile),
         "producer": identity(Path(__file__)), "contract": identity(Path(__file__).parent / "contract.py"),
         "model_files": [identity(args.model_dir / name) for name in ("model.safetensors", "config.json",
@@ -123,6 +130,7 @@ def run(args: argparse.Namespace, selection: dict, profile: dict) -> dict:
     manifest = {"schema": OUTPUT_SCHEMA, "kind": "hf", "status": "RUNNING", "mode": selection["mode"],
         "selection": identity(args.dataset), "comparison_profile": profile, "vocabulary": VOCABULARY,
         "sample_count_expected": len(selection["samples"]), "samples": [], "load_to_gpu_s": load_s,
+        **reference_execution_fields(profile),
         "producer": {"source": identity(Path(__file__)), "kind": "HF-native-bf16-complete-audio-serving",
             "float32_compute_promotion": False, "default_internal_f32_reductions": "preserved",
             "logits_serialization": "original returned logits losslessly expanded to little-endian F32",
@@ -254,6 +262,7 @@ def run(args: argparse.Namespace, selection: dict, profile: dict) -> dict:
                     "prefix_source": "same actual HF native BF16 complete cached greedy history; first natural EOG included as target only",
                     "prefix_source_truncated": not ended, "input_truncated": len(waveform) > 10080000,
                     "comparison_profile": profile, "vocabulary": VOCABULARY, "front_end": front,
+                    **reference_execution_fields(profile),
                     "embedding_placement": placement, "actual_calls": calls, "stage_dtype_observations": observations,
                     "kv_dtype_actual": "torch.bfloat16", "kv_layers_actual": kv, "cached_logits": descriptor,
                     "hf_original_logits_dtype": str(raw.dtype), "cached_argmax_ids": raw.argmax(-1).tolist()}
@@ -288,6 +297,10 @@ def run(args: argparse.Namespace, selection: dict, profile: dict) -> dict:
         "sample_count": len(manifest["samples"]), "failures": sum(row["status"] != "completed" for row in manifest["samples"]),
         "process_lifetime_peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
         "timing_note": "instrumented generation includes actual encoder/projector/prefill/decode and observer synchronization/readbacks; stage timings are synchronized module wall times; CUDA peaks are per-sample Torch allocator peaks, RSS process lifetime"})
+    if product_sources:
+        require(all(sha_file(Path(item["path"])) == item["sha256"] for item in product_sources),
+                "product HF producer/reference profile source changed during execution")
+        write_json(out / "product-producer-source-check.json", {"sources": product_sources, "unchanged": True})
     write_json(out / "manifest.json", manifest)
     write_json(out / "actual-imports.json", imported_sources())
     write_json(out / "mapped-libraries.json", mapped_libraries())

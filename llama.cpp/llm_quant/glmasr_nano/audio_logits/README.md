@@ -17,7 +17,7 @@ python -m llm_quant.glmasr_nano.audio_logits.hf_reference \
   --profile PROFILE_JSON --profile-sha256 SHA --output-dir NEW_HF_DIR
 ```
 
-The profile is `audio-serving-structure-bf16kv-v1`, `execution=serving`, BF16 KV,
+The original profile is `audio-serving-structure-bf16kv-v1`, `execution=serving`, BF16 KV,
 `max_new_tokens=500`, context at most8192, explicit positive integer batch/ubatch
 and thread counts. `flash_attention`, `lut`, `bf16_pipeline`, `sage`, `tf32`,
 `cuda_graphs`, and `a16w4` are false; `psum_bits` is null. Every input is a frozen
@@ -54,3 +54,26 @@ body/EOG and language summaries, sample/block quantiles and signed negative-KL
 cross-checks. Missing/extra samples, changed targets/masks/PCM/profile/vocabulary,
 bad shapes, nonfinite rows and missing audio execution fail with planned coverage.
 All completion statuses remain pending independent review.
+
+## Product Hardware And Sage Profile
+
+The explicit `audio-serving-product-hardware-sage-fullattn-v1` comparison group
+enables the existing product LUT/SFU/tanh/high-precision DIV, BF16 pipeline,
+GDN step and compiled/runtime Sage A8W8. It requests F16 K/V with Sage's existing
+default-auto policy, expecting main Q8_0 K/F16 V, FA OFF and group64. It does not
+add a BF16 cache bridge or change Sage kernels. BF16 FMA, vision Sage, TF32,
+CUDA graphs, A16W4 and Psum truncation remain disabled for this group.
+
+HF still executes actual native BF16 parameters, BF16 KV and eager attention
+without REEX math. Product references bind a separate truthful
+`reference_execution_profile`; the native comparison group is not an assertion
+that HF ran product kernels. The same complete prefix/body-first-EOG target and
+payload identity checks remain in force. Invoke native with `--group product`
+and `--kv-type f16` plus the explicit product profile and its SHA.
+
+Native outputs bind actual build flags and per-context Sage graph observations
+for layer/kind/epoch/shape/cache-view type. These are scheduler observations, not
+independent GPU hit counters; source-bound CUDA launch traces provide separate
+execution evidence. The encoder's model-specific precise trig/softmax/GELU_ERF
+paths remain as implemented even when global LUT is compiled ON. Product and
+structure results are separate and cannot share an unstated mean or permission.

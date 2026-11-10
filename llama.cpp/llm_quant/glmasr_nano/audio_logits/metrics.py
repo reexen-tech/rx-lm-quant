@@ -13,9 +13,13 @@ from llm_quant.logits_precision.metrics import distribution_metrics, independent
 from .contract import (OUTPUT_SCHEMA, VOCABULARY, identity, imported_sources, payload_path,
                        read_json, require, same, sha_file, validate_profile,
                        validate_reference, validate_selection, write_json)
+from llm_quant.logits_precision.profiles import (is_product_profile,
+    native_product_build_fields, reference_execution_fields, validate_reference_execution,
+    validate_sage_graph_observations)
 
 
 def validate_hf_execution(reference: dict, manifest: dict, folder: Path) -> None:
+    validate_reference_execution(manifest, reference["comparison_profile"], ValueError)
     runtime, producer = manifest.get("runtime", {}), manifest.get("producer", {})
     require(runtime.get("actual_parameter_dtype") == "torch.bfloat16" and
             runtime.get("attention_audio") == runtime.get("attention_text") == "eager" and
@@ -75,6 +79,13 @@ def validate_native_audio_execution(evidence: dict, sample: dict, folder: Path, 
             "native strict statistics are missing/unsynchronized or have fallbacks")
 
 
+def validate_native_sage_graph(phase: dict, profile: dict) -> None:
+    """Validate graph metadata; real CUDA launches remain a separate trace audit."""
+    same(phase.get("expected_kv_types"), profile["expected_kv_types"], "native expected Sage KV types")
+    same(phase.get("sage_kv_policy"), profile["sage_kv_policy"], "native expected Sage KV policy")
+    validate_sage_graph_observations(phase.get("sage_graph_observations"), profile, ValueError)
+
+
 def load_output(directory: Path, selected: dict, hf: Path, references: list[dict]) -> tuple[dict, list[Path], list[dict]]:
     manifest = read_json(directory / "manifest.json")
     kind = manifest.get("kind")
@@ -90,6 +101,11 @@ def load_output(directory: Path, selected: dict, hf: Path, references: list[dict
                 "ordinary encoder/projector/greedy execution is required for the primary matrix")
     require(header.get("schema") == OUTPUT_SCHEMA, "complete F32 audio output schema required")
     same(header.get("comparison_profile"), selected["comparison_profile"], "output audio profile")
+    validate_reference_execution(header, selected["comparison_profile"], ValueError)
+    if is_product_profile(selected["comparison_profile"]) and kind != "hf":
+        same(header.get("expected_kv_types"), selected["comparison_profile"]["expected_kv_types"], "native header expected Sage KV types")
+        same(header.get("sage_kv_policy"), selected["comparison_profile"]["sage_kv_policy"], "native header Sage KV policy")
+        same(header.get("native_build_profile"), native_product_build_fields(), "native product build flags")
     same(header.get("vocabulary"), VOCABULARY, "output audio vocabulary order")
     rows = manifest.get("samples")
     require(isinstance(rows, list) and len(rows) == len(selected["samples"]), "INCOMPLETE: missing/extra audio samples")
@@ -108,7 +124,10 @@ def load_output(directory: Path, selected: dict, hf: Path, references: list[dict
             teacher = row.get("teacher_forced", {})
             for key in ("teacher_prefix", "rows", "target_ids", "score_mask", "target_identity_sha256", "vocabulary", "comparison_profile"):
                 same(teacher.get(key), reference[key], "native teacher " + key)
-            require(teacher.get("kv_type_requested") == "bf16" and
+            if is_product_profile(selected["comparison_profile"]):
+                same(teacher.get("reference_execution_profile"), reference["reference_execution_profile"],
+                     "native teacher HF reference execution profile")
+            require(teacher.get("kv_type_requested") == selected["comparison_profile"]["kv_type"] and
                     teacher.get("actual_context") >= selected["comparison_profile"]["context_length"],
                     "native actual teacher context/KV differs")
             generation = row.get("generation", {})
@@ -120,6 +139,8 @@ def load_output(directory: Path, selected: dict, hf: Path, references: list[dict
             for phase_name, phase in (("ordinary", generation), ("teacher", teacher)):
                 evidence = phase.get("audio_execution", {})
                 validate_native_audio_execution(evidence, sample, directory / sample["id"], len(reference["front_end"]["windows"]), phase_name)
+                if is_product_profile(selected["comparison_profile"]):
+                    validate_native_sage_graph(phase, selected["comparison_profile"])
             placements = row.get("generation", {}).get("embedding_placement", [])
             require(isinstance(placements, list) and bool(placements), "actual ordinary decoder embedding placement evidence absent")
             placement_rows = 0
@@ -145,6 +166,7 @@ def compare(reference_dir: Path, candidate_dir: Path, hf_dir: Path, output: Path
         selected = read_json(selected_path)
         validate_selection({"mode": selected["mode"], "samples": selected["samples"]})
         validate_profile(selected["comparison_profile"])
+        validate_reference_execution(selected, selected["comparison_profile"], ValueError)
         same(selected.get("vocabulary"), VOCABULARY, "frozen audio vocabulary")
         references = []
         identities = {str(selected_path.resolve()): identity(selected_path)}
@@ -236,6 +258,7 @@ def compare(reference_dir: Path, candidate_dir: Path, hf_dir: Path, output: Path
             "mask": "complete HF greedy body plus first natural EOG; engineering dev contract only",
             "quality_thresholds": None, "quality_accepted": None, "vocabulary": VOCABULARY,
             "comparison_profile": selected["comparison_profile"], "rows_per_batch": rows_per_batch,
+            **reference_execution_fields(selected["comparison_profile"]),
             "reference_manifest": identity(reference_dir / "manifest.json"),
             "candidate_manifest": identity(candidate_dir / "manifest.json"), "hf_selection": identity(selected_path),
             "reference_kind": ref_manifest.get("kind", "native"), "candidate_kind": cand_manifest.get("kind", "native"),
