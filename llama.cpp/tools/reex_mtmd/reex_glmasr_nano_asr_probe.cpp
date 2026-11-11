@@ -311,7 +311,7 @@ struct options {
     bool check_acceptance_backends = false;
     fs::path audio_logits_profile;
     std::string audio_logits_profile_sha256;
-    json frozen_audio_profile;
+    json frozen_audio_profile = json::object();
     bool check_audio_logits_input = false;
 };
 
@@ -328,6 +328,7 @@ struct capture_state {
     bool capture_enabled = true;
     std::string file_prefix;
     reex_eval::sage_observations sage;
+    reex_eval::bf16_graph_observations bf16;
 };
 
 bool is_embedding_source(const ggml_tensor * tensor) {
@@ -377,6 +378,17 @@ std::vector<float> tensor_f32(const ggml_tensor * tensor) {
 
 bool capture_checkpoint(ggml_tensor * tensor, bool ask, void * opaque) {
     auto & state = *static_cast<capture_state *>(opaque);
+    const bool graph_embedding = reex_eval::bf16_graph_observations::marked(tensor) &&
+        reex_eval::bf16_graph_observations::location(tensor).first == "input_consumed";
+    if (state.bf16.enabled && reex_eval::bf16_graph_observations::marked(tensor)) {
+        try {
+            const bool handled = state.bf16.observe(tensor, ask);
+            if (!graph_embedding || !state.capture_enabled) { return handled; }
+        } catch (const std::exception & error) {
+            state.error = error.what();
+            return false;
+        }
+    }
     if (ask && state.sage.enabled) {
         try {
             state.sage.observe(tensor, state.phase);
@@ -386,7 +398,9 @@ bool capture_checkpoint(ggml_tensor * tensor, bool ask, void * opaque) {
         }
     }
     if (!state.capture_enabled) { return false; }
-    const bool embedding = is_embedding_source(tensor);
+    // The new input-store callback retains the raw injection before its buffer can be reused.
+    const bool embedding = graph_embedding ||
+        (!reex_eval::bf16_pipeline_build_enabled() && is_embedding_source(tensor));
     const bool selected = embedding || (!state.placement_only && (std::strcmp(tensor->name, "l_out-0") == 0 ||
         std::strcmp(tensor->name, "l_out-27") == 0 || std::strcmp(tensor->name, "result_norm") == 0));
     if (ask) {
@@ -543,8 +557,11 @@ void validate_audio_profile(options & opt, bool gpu) {
     require(hash_sha256_hex(bytes.data(), bytes.size()) == opt.audio_logits_profile_sha256,
             "audio logits profile SHA differs");
     const json profile = json::parse(bytes.begin(), bytes.end());
-    const bool product = profile.value("profile_id", "") == "audio-serving-product-hardware-sage-fullattn-v1";
-    json fixed {{"profile_id", product ? "audio-serving-product-hardware-sage-fullattn-v1" : "audio-serving-structure-bf16kv-v1"},
+    const auto profile_id = profile.value("profile_id", "");
+    const bool graph = profile_id == "audio-serving-product-hardware-sage-fullattn-bf16graph-v2";
+    const bool product = graph || profile_id == "audio-serving-product-hardware-sage-fullattn-v1";
+    reex_eval::check_graph_policy(profile);
+    json fixed {{"profile_id", product ? profile_id : "audio-serving-structure-bf16kv-v1"},
         {"execution", "serving"}, {"kv_type", product ? "f16" : "bf16"},
         {"max_new_tokens", 500}, {"flash_attention", false}, {"lut", product},
         {"bf16_pipeline", product}, {"sage", product}, {"tf32", false}, {"cuda_graphs", false},
@@ -806,6 +823,7 @@ json generate(mtmd_context * audio, llama_model * model, const mtmd_input_chunks
         placement.file_prefix = "ordinary-";
         placement.sage.enabled = opt.frozen_audio_profile.value("sage", false);
         placement.sage.expected_cache_types = opt.frozen_audio_profile.value("expected_kv_types", json::object());
+        placement.bf16.enabled = reex_eval::bf16_graph_profile(opt.frozen_audio_profile);
     }
     auto context = make_context(model, opt, audio_capture ? &placement : nullptr);
     const size_t budget = token_budget(positions, opt.n_ctx, opt.max_new_tokens);
@@ -879,6 +897,9 @@ json generate(mtmd_context * audio, llama_model * model, const mtmd_input_chunks
         result["expected_kv_types"] = opt.frozen_audio_profile.at("expected_kv_types");
         result["sage_kv_policy"] = opt.frozen_audio_profile.at("sage_kv_policy");
     }
+    if (placement.bf16.enabled) {
+        result["text_bf16_graph_observations"] = placement.bf16.complete(llama_model_n_layer(model));
+    }
     return result;
 }
 
@@ -902,6 +923,7 @@ json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_
     capture.placement_only = !checkpoints;
     capture.sage.enabled = opt.frozen_audio_profile.value("sage", false);
     capture.sage.expected_cache_types = opt.frozen_audio_profile.value("expected_kv_types", json::object());
+    capture.bf16.enabled = reex_eval::bf16_graph_profile(opt.frozen_audio_profile);
     const auto teacher_start = std::chrono::steady_clock::now();
     auto context = make_context(model, opt, checkpoints || audio_capture ? &capture : nullptr);
     begin_audio_phase(audio_capture, "teacher");
@@ -932,6 +954,9 @@ json teacher_forced(mtmd_context * audio, llama_model * model, const mtmd_input_
         result["sage_graph_observations"] = capture.sage.record(llama_model_n_layer(model));
         result["expected_kv_types"] = opt.frozen_audio_profile.at("expected_kv_types");
         result["sage_kv_policy"] = opt.frozen_audio_profile.at("sage_kv_policy");
+    }
+    if (capture.bf16.enabled) {
+        result["text_bf16_graph_observations"] = capture.bf16.complete(llama_model_n_layer(model));
     }
     if (!opt.audio_logits_profile.empty()) {
         result["schema"] = "reex.audio-logits-reference.v1";
@@ -1182,7 +1207,10 @@ int main(int argc, char ** argv) {
                 manifest["audio_logits"]["reference_execution_profile"] = reex_eval::hf_reference_execution_profile();
                 manifest["audio_logits"]["expected_kv_types"] = opt.frozen_audio_profile.at("expected_kv_types");
                 manifest["audio_logits"]["sage_kv_policy"] = opt.frozen_audio_profile.at("sage_kv_policy");
-                manifest["audio_logits"]["native_build_profile"] = reex_eval::build_profile();
+                manifest["audio_logits"]["native_build_profile"] = reex_eval::build_profile(&opt.frozen_audio_profile);
+            }
+            if (reex_eval::bf16_graph_profile(opt.frozen_audio_profile)) {
+                manifest["audio_logits"]["text_graph_bf16_policy"] = opt.frozen_audio_profile.at("text_graph_bf16_policy");
             }
         }
         size_t failures = 0;

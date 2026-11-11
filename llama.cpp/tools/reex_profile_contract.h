@@ -1,17 +1,48 @@
 #pragma once
 
 #include "ggml.h"
+#include "ggml-backend.h"
 #include "../src/reex/reex_sage_attention.h"
 #include "../vendor/nlohmann/json.hpp"
 
 #include <cstdint>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace reex_eval {
 
 using json = nlohmann::ordered_json;
+
+inline bool bf16_graph_profile(const json & profile) {
+    const auto id = profile.value("profile_id", "");
+    return id == "text4096x32-product-hardware-sage-fullattn-bf16graph-v2" ||
+           id == "audio-serving-product-hardware-sage-fullattn-bf16graph-v2";
+}
+
+inline bool bf16_pipeline_build_enabled() {
+#ifdef REEX_EVAL_BUILD_GGML_REEX_BF16_PIPELINE
+    return true;
+#else
+    return false;
+#endif
+}
+
+inline void check_graph_policy(const json & profile) {
+    if (bf16_graph_profile(profile)) {
+        if (!profile.contains("text_graph_bf16_policy") ||
+                profile.at("text_graph_bf16_policy") != "glmasr-graph-boundary-v1") {
+            throw std::runtime_error("product profile differs at text_graph_bf16_policy");
+        }
+    } else if (profile.contains("text_graph_bf16_policy")) {
+        throw std::runtime_error("legacy profile cannot select a text BF16 graph policy");
+    }
+}
 
 inline bool same(const json & left, const json & right) {
     return nlohmann::json::parse(left.dump()).dump() == nlohmann::json::parse(right.dump()).dump();
@@ -24,7 +55,7 @@ inline json hf_reference_execution_profile() {
         {"applies_reex_product_math", false}};
 }
 
-inline json build_profile() {
+inline json build_profile(const json * profile = nullptr) {
     json result = json::object();
 #ifdef REEX_EVAL_BUILD_GGML_REEX_LUT
     result["lut"] = true;
@@ -76,11 +107,25 @@ inline json build_profile() {
 #else
     result["bf16_scale"] = false;
 #endif
+    if (profile && bf16_graph_profile(*profile)) {
+#ifdef REEX_EVAL_BUILD_GGML_REEX_BF16_PIPELINE
+        result["glmasr_bf16_pipeline"] = true;
+#else
+        result["glmasr_bf16_pipeline"] = false;
+#endif
+    }
     return result;
 }
 
 inline void check_product_build(const json & profile) {
-    const auto built = build_profile();
+    check_graph_policy(profile);
+    const auto built = build_profile(&profile);
+    if (built.at("bf16_pipeline") == true && !bf16_graph_profile(profile)) {
+        throw std::runtime_error("direct GGML_REEX_BF16_PIPELINE requires the bf16graph-v2 product profile; legacy v1 is historical");
+    }
+    if (bf16_graph_profile(profile) && built.at("glmasr_bf16_pipeline") != true) {
+        throw std::runtime_error("product profile requires actual build capability: glmasr_bf16_pipeline");
+    }
     for (const auto * name : {"lut", "lut_sfu", "lut_sfu_tanh", "lut_div_high_precision",
             "bf16_pipeline", "gdn_step_bf16", "bf16_fma"}) {
         if (!profile.contains(name) || !same(profile.at(name), built.at(name))) {
@@ -93,6 +138,128 @@ inline void check_product_build(const json & profile) {
         }
     }
 }
+
+struct bf16_graph_observations {
+    bool enabled = false;
+    json boundaries = json::object();
+    uint64_t empty_pruned_graph_observations = 0;
+
+    static bool marked(const ggml_tensor * value) {
+        return value && std::string(value->name).find("reex_glmasr_bf16_") == 0;
+    }
+
+    static std::pair<std::string, int> location(const ggml_tensor * value) {
+        std::string kind = std::string(value->name).substr(std::strlen("reex_glmasr_bf16_"));
+        int layer = -1;
+        if (kind != "input_consumed") {
+            const auto separator = kind.rfind('-');
+            if (separator == std::string::npos) {
+                throw std::runtime_error("BF16 graph marker has no layer");
+            }
+            size_t used = 0;
+            layer = std::stoi(kind.substr(separator + 1), &used);
+            if (used != kind.size() - separator - 1) {
+                throw std::runtime_error("BF16 graph marker has an invalid layer");
+            }
+            kind.resize(separator);
+        }
+        if (kind != "input_consumed" && kind != "q_rope" && kind != "k_rope" &&
+                kind != "attn_residual" && kind != "ffn_residual" && kind != "cvec") {
+            throw std::runtime_error("unknown BF16 graph boundary kind");
+        }
+        return {kind, layer};
+    }
+
+    bool observe(ggml_tensor * value, bool ask) {
+        if (!enabled || !marked(value)) { return false; }
+        if (value->op != GGML_OP_CPY || value->type != GGML_TYPE_BF16 || !value->src[0] ||
+                value->src[0]->type != GGML_TYPE_F32 || !ggml_are_same_shape(value, value->src[0]) ||
+                !ggml_is_contiguous(value) || !ggml_is_contiguous(value->src[0])) {
+            throw std::runtime_error("BF16 graph marker is not a contiguous F32-to-BF16 store");
+        }
+        // Intermediate MTMD batches can prune every final-layer output row.
+        if (ggml_nelements(value) == 0) {
+            if (ask) { ++empty_pruned_graph_observations; }
+            return false;
+        }
+        const auto where = location(value);
+        const std::string key = where.first + ":" + std::to_string(where.second);
+        if (ask) {
+            if (!boundaries.contains(key)) {
+                boundaries[key] = {{"kind", where.first}, {"layer", where.second},
+                    {"input_dtype", "f32"}, {"store_dtype", "bf16"},
+                    {"ne", {value->ne[0], value->ne[1], value->ne[2], value->ne[3]}},
+                    {"graph_observations", 0}, {"executed_sample_checks", 0},
+                    {"sampled_elements", 0}, {"rne_mismatches", 0}};
+            }
+            auto & record = boundaries.at(key);
+            record["ne"] = {value->ne[0], value->ne[1], value->ne[2], value->ne[3]};
+            record["graph_observations"] = record.at("graph_observations").get<uint64_t>() + 1;
+            return true;
+        }
+        if (!boundaries.contains(key)) {
+            throw std::runtime_error("BF16 boundary executed without its graph observation");
+        }
+        const size_t count = static_cast<size_t>(std::min<int64_t>(32, ggml_nelements(value)));
+        std::vector<float> source(count);
+        std::vector<uint16_t> stored(count);
+        ggml_backend_tensor_get(value->src[0], source.data(), 0, count * sizeof(float));
+        ggml_backend_tensor_get(value, stored.data(), 0, count * sizeof(uint16_t));
+        auto & record = boundaries.at(key);
+        record["executed_sample_checks"] = record.at("executed_sample_checks").get<uint64_t>() + 1;
+        record["sampled_elements"] = record.at("sampled_elements").get<uint64_t>() + count;
+        for (size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(source[i])) {
+                throw std::runtime_error("nonfinite input at a BF16 graph boundary");
+            }
+            uint32_t bits;
+            std::memcpy(&bits, &source[i], sizeof(bits));
+            const uint32_t tail = bits & 0xffffu;
+            const uint16_t expected = static_cast<uint16_t>((bits >> 16) +
+                (tail > 0x8000u || (tail == 0x8000u && ((bits >> 16) & 1u))));
+            if (stored[i] != expected) {
+                record["rne_mismatches"] = record.at("rne_mismatches").get<uint64_t>() + 1;
+                throw std::runtime_error("BF16 graph boundary differs from independent RNE bit oracle");
+            }
+        }
+        return true;
+    }
+
+    json complete(int layers) const {
+        if (!enabled) { return nullptr; }
+        if (layers <= 0) { throw std::runtime_error("BF16 graph requires a positive layer count"); }
+        const auto require_boundary = [&](const std::string & kind, int layer) {
+            const std::string key = kind + ":" + std::to_string(layer);
+            if (!boundaries.contains(key) || boundaries.at(key).at("graph_observations") == 0 ||
+                    boundaries.at(key).at("executed_sample_checks") == 0 ||
+                    boundaries.at(key).at("sampled_elements") == 0 || boundaries.at(key).at("rne_mismatches") != 0) {
+                throw std::runtime_error("missing actual BF16 graph boundary evidence: " + key);
+            }
+        };
+        require_boundary("input_consumed", -1);
+        for (int layer = 0; layer < layers; ++layer) {
+            for (const char * kind : {"q_rope", "k_rope", "attn_residual", "ffn_residual"}) {
+                require_boundary(kind, layer);
+            }
+        }
+        json records = json::array();
+        for (const auto & item : boundaries.items()) {
+            const auto & row = item.value();
+            const auto kind = row.at("kind").get<std::string>();
+            const int layer = row.at("layer").get<int>();
+            if ((kind == "input_consumed" && layer != -1) ||
+                    (kind != "input_consumed" && (layer < 0 || layer >= layers))) {
+                throw std::runtime_error("BF16 graph boundary layer differs from the actual model");
+            }
+            require_boundary(kind, layer);
+            records.push_back(row);
+        }
+        return {{"schema", "reex.glmasr-bf16-graph-observations.v1"},
+            {"policy", "glmasr-graph-boundary-v1"}, {"expected_model_layers", layers},
+            {"boundaries", records}, {"empty_pruned_graph_observations", empty_pruned_graph_observations},
+            {"graph_observations_are_not_per_layer_gpu_hit_counts", true}};
+    }
+};
 
 inline int sage_tag(const ggml_tensor * tensor) {
     if (!tensor || tensor->op != GGML_OP_MUL_MAT) { return REEX_SAGE_MM_PLAIN; }

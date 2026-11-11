@@ -12,7 +12,7 @@ from typing import Any
 from .dataset import (InputError, VOCABULARY_ALGORITHM, identity, imported_sources, require,
                       sha_file, validate_input, vocabulary_digest, write_json)
 from . import profiles as execution_profiles
-from .profiles import (PRODUCT_TEXT_PROFILE_ID, is_product_profile, reference_execution_fields,
+from .profiles import (is_product_profile, reference_execution_fields,
                        validate_reference_execution)
 
 
@@ -45,7 +45,7 @@ def preflight(args: argparse.Namespace) -> dict[str, Any]:
     validate_input(document)
     profile = document["comparison_profile"]
     if is_product_profile(profile):
-        require(profile.get("profile_id") == PRODUCT_TEXT_PROFILE_ID,
+        require(is_product_profile(profile, "text"),
                 "HF text reference requires the text-domain product profile")
         validate_reference_execution(document, profile, InputError)
     else:

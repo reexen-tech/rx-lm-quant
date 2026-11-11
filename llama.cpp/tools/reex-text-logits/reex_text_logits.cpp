@@ -143,10 +143,13 @@ struct protocol {
 };
 
 bool product_profile(const json & profile) {
-    return profile.value("profile_id", "") == "text4096x32-product-hardware-sage-fullattn-v1";
+    const auto id = profile.value("profile_id", "");
+    return id == "text4096x32-product-hardware-sage-fullattn-v1" ||
+           id == "text4096x32-product-hardware-sage-fullattn-bf16graph-v2";
 }
 
 void validate_product_profile(const json & profile) {
+    reex_eval::check_graph_policy(profile);
     const json fixed {{"kv_type", "f16"}, {"lut", true}, {"bf16_pipeline", true}, {"sage", true},
         {"expected_kv_types", {{"k", "q8_0"}, {"v", "f16"}}}, {"sage_kv_policy", "default_auto"},
         {"sage_group", 64}, {"sage_f16_kv", false}, {"sage_fused_prefill", false},
@@ -166,6 +169,11 @@ protocol validate_input(const json & input) {
     const auto & profile = input.at("comparison_profile");
     require(profile.is_object() && profile.at("profile_id").is_string() &&
         !profile.at("profile_id").get<std::string>().empty(), "profile_id is required");
+    const auto profile_id = profile.at("profile_id").get<std::string>();
+    require(profile_id != "audio-serving-product-hardware-sage-fullattn-v1" &&
+        profile_id != "audio-serving-product-hardware-sage-fullattn-bf16graph-v2",
+        "audio product profile is not valid for text logits");
+    reex_eval::check_graph_policy(profile);
     require(profile.at("execution") == "bulk", "only the explicit bulk profile is supported");
     const int context = integer(profile.at("context_length"), 2, 65536, "context_length");
     const int count = integer(profile.at("chunk_count"), 1, 4096, "chunk_count");
@@ -281,9 +289,13 @@ void self_test() {
     ++count;
     validate_input(test_input(true));
     ++count;
-    auto rejected = [&](json value) {
+    auto rejected = [&](json value, const std::string & expected = "") {
         bool failed = false;
-        try { validate_input(value); } catch (const std::exception &) { failed = true; }
+        try { validate_input(value); } catch (const std::exception & error) {
+            require(expected.empty() || error.what() == "text logits: " + expected,
+                "self-test rejection reason differs: " + std::string(error.what()));
+            failed = true;
+        }
         require(failed, "self-test expected a specific contract rejection");
         ++count;
     };
@@ -332,6 +344,29 @@ void self_test() {
     value = product; value["reference_execution_profile"]["sage"] = true; rejected(value);
     value = product; value.erase("reference_execution_profile"); rejected(value);
     value = product; value["comparison_profile"]["profile_id"] = "unknown-product"; rejected(value);
+    auto graph = product;
+    graph["comparison_profile"]["profile_id"] = "text4096x32-product-hardware-sage-fullattn-bf16graph-v2";
+    graph["comparison_profile"]["text_graph_bf16_policy"] = "glmasr-graph-boundary-v1";
+    validate_input(graph); ++count;
+    value = graph; value["comparison_profile"].erase("text_graph_bf16_policy"); rejected(value);
+    value = graph; value["comparison_profile"]["text_graph_bf16_policy"] = true; rejected(value);
+    value = graph; value["comparison_profile"]["text_graph_bf16_policy"] = "unknown"; rejected(value);
+    for (const char * id : {"audio-serving-product-hardware-sage-fullattn-v1",
+                           "audio-serving-product-hardware-sage-fullattn-bf16graph-v2"}) {
+        for (bool sage : {false, true}) {
+            value = good;
+            value["comparison_profile"]["profile_id"] = id;
+            value["comparison_profile"]["sage"] = sage;
+            if (reex_eval::bf16_graph_profile(value["comparison_profile"])) {
+                value["comparison_profile"]["text_graph_bf16_policy"] = "glmasr-graph-boundary-v1";
+            }
+            rejected(value, "audio product profile is not valid for text logits");
+        }
+    }
+    value = good; value["comparison_profile"]["profile_id"] = "audio-serving-product-hardware-custom-text";
+    validate_input(value); ++count;
+    value = good; value["comparison_profile"]["profile_id"] = true; rejected(value, "profile_id is required");
+    value = product; value["comparison_profile"]["text_graph_bf16_policy"] = "glmasr-graph-boundary-v1"; rejected(value);
     const std::string duplicate = "{\"a\":1,\"a\":2}";
     bool duplicate_failed = false;
     try { parse_json(std::vector<uint8_t>(duplicate.begin(), duplicate.end())); } catch (const std::exception &) { duplicate_failed = true; }
@@ -478,18 +513,20 @@ void check_build_profile(const json & profile) {
 
 struct sage_capture {
     reex_eval::sage_observations observations;
+    reex_eval::bf16_graph_observations bf16;
     std::string phase;
     std::string error;
 };
 
 bool observe_sage_graph(ggml_tensor * tensor, bool ask, void * opaque) {
     auto & state = *static_cast<sage_capture *>(opaque);
-    if (ask) {
-        try {
+    try {
+        if (ask) {
             state.observations.observe(tensor, state.phase);
-        } catch (const std::exception & error) {
-            state.error = error.what();
         }
+        return state.bf16.observe(tensor, ask);
+    } catch (const std::exception & error) {
+        state.error = error.what();
     }
     return false;
 }
@@ -519,6 +556,7 @@ void execute(const options & opt, const json & input, const protocol & layout) {
     require(*reinterpret_cast<const uint8_t *>(&endian) == 1 && sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
         "raw F32 output requires IEEE754 little-endian float32 host");
     require(!fs::exists(opt.output) && fs::create_directory(opt.output), "output directory must be new");
+    if (!opt.inspect_vocabulary) { check_build_profile(input.at("comparison_profile")); }
     require(file_sha(opt.model) == opt.model_sha, "model file SHA256 differs");
     auto mparams = llama_model_default_params();
     mparams.n_gpu_layers = opt.inspect_vocabulary ? 0 : opt.gpu_layers;
@@ -543,10 +581,10 @@ void execute(const options & opt, const json & input, const protocol & layout) {
     require(layout.context <= llama_model_n_ctx_train(model.get()), "context exceeds model training capacity");
     const auto & profile = input.at("comparison_profile");
     require(profile.at("profile_id") == opt.profile_id, "requested profile-id differs from frozen input");
-    check_build_profile(profile);
     auto cparams = llama_context_default_params();
     sage_capture sage;
     sage.observations.enabled = product_profile(profile);
+    sage.bf16.enabled = reex_eval::bf16_graph_profile(profile);
     if (sage.observations.enabled) {
         sage.observations.expected_cache_types = profile.at("expected_kv_types");
         cparams.cb_eval = observe_sage_graph;
@@ -580,9 +618,12 @@ void execute(const options & opt, const json & input, const protocol & layout) {
         {"chunks", json::array()}};
     if (product_profile(profile)) {
         output["reference_execution_profile"] = input.at("reference_execution_profile");
-        output["producer"]["native_build_profile"] = reex_eval::build_profile();
+        output["producer"]["native_build_profile"] = reex_eval::build_profile(&profile);
         output["producer"]["expected_kv_types"] = profile.at("expected_kv_types");
         output["producer"]["sage_kv_policy"] = profile.at("sage_kv_policy");
+    }
+    if (sage.bf16.enabled) {
+        output["producer"]["text_graph_bf16_policy"] = profile.at("text_graph_bf16_policy");
     }
     for (int index = 0; index < layout.count; ++index) {
         const auto & chunk = input.at("chunks").at(index);
@@ -593,6 +634,10 @@ void execute(const options & opt, const json & input, const protocol & layout) {
             sage.observations.expected_cache_types = profile.at("expected_kv_types");
             sage.phase = "chunk-" + std::to_string(index);
             sage.error.clear();
+        }
+        if (sage.bf16.enabled) {
+            sage.bf16 = reex_eval::bf16_graph_observations();
+            sage.bf16.enabled = true;
         }
         common_batch batch(context.get());
         for (int position = 0; position < layout.context; ++position) {
@@ -610,6 +655,9 @@ void execute(const options & opt, const json & input, const protocol & layout) {
         record["bulk_decode_ms"] = milliseconds;
         if (sage.observations.enabled) {
             record["sage_graph_observations"] = sage.observations.record(llama_model_n_layer(model.get()));
+        }
+        if (sage.bf16.enabled) {
+            record["text_bf16_graph_observations"] = sage.bf16.complete(llama_model_n_layer(model.get()));
         }
         output["chunks"].push_back(record);
         write_json(opt.output / (std::string(name) + ".json"), record);

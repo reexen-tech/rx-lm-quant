@@ -9,7 +9,7 @@ from typing import Any
 
 from llm_quant.logits_precision.dataset import (identity, imported_sources, sha_file,
                                                vocabulary_digest, write_json)
-from llm_quant.logits_precision.profiles import (PRODUCT_AUDIO_PROFILE_ID, is_product_profile,
+from llm_quant.logits_precision.profiles import (is_product_profile,
     validate_product_profile, validate_reference_execution)
 
 PROFILE_ID = "audio-serving-structure-bf16kv-v1"
@@ -64,7 +64,7 @@ def same(actual: Any, expected: Any, field: str) -> None:
 
 def validate_profile(profile: Any) -> dict[str, Any]:
     require(isinstance(profile, dict), "audio profile must be an object")
-    if profile.get("profile_id") == PRODUCT_AUDIO_PROFILE_ID:
+    if is_product_profile(profile, "audio"):
         validate_product_profile(profile, "audio", ContractError)
         fixed = {"max_new_tokens": 500}
     else:

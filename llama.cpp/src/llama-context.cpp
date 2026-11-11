@@ -19,6 +19,12 @@
 // === REEX_SAGE END ===
 #endif
 
+// === REEX BEGIN: checked metadata budget for LLAMA BF16 graph boundaries ===
+#ifdef GGML_REEX_BF16_PIPELINE
+#include "reex/reex_bf16_pipeline.h"
+#endif
+// === REEX END ===
+
 #ifdef REEX_TURBOQUANT
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
@@ -2653,6 +2659,24 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
             res += lora->get_n_nodes();
         }
     }
+
+    // === REEX BEGIN: budget LLAMA BF16 boundaries, including expert aggregation ===
+#ifdef GGML_REEX_BF16_PIPELINE
+    if (model.arch == LLM_ARCH_LLAMA) {
+        uint64_t expert_roundtrips = 0;
+        if (model.hparams.n_expert > 0) {
+            for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) {
+                const uint32_t used = model.hparams.n_expert_used(il);
+                expert_roundtrips += used > 1 ? uint64_t(used - 1) : 0;
+                if (expert_roundtrips > std::numeric_limits<uint32_t>::max()) {
+                    throw std::overflow_error("BF16 pipeline expert graph capacity exceeds uint32_t");
+                }
+            }
+        }
+        res = reex_bf16_pipeline_graph_max_nodes(res, model.hparams.n_layer(), expert_roundtrips);
+    }
+#endif
+    // === REEX END ===
 
     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
     for (const auto & [seq_id, sampler] : sampling.samplers) {

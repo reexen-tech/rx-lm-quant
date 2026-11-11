@@ -89,9 +89,14 @@ if (REEX_AUDIO_ADAPTERS)
     target_sources(llama PRIVATE reex/llama-reex-audio-model.h reex/llama-reex-audio-model.cpp)
 endif()
 # === REEX END ===
+# === REEX BEGIN: reuse the BF16 pipeline for LLAMA graph boundaries and metadata ===
 if (GGML_REEX_BF16_PIPELINE)
     target_compile_definitions(llama PRIVATE GGML_REEX_BF16_PIPELINE)
+    target_sources(llama PRIVATE
+        reex/reex_bf16_pipeline.h
+        reex/reex_bf16_pipeline.cpp)
 endif()
+# === REEX END ===
 if (GGML_REEX_GDN_STEP_BF16)
     target_compile_definitions(llama PRIVATE GGML_REEX_GDN_STEP_BF16)
 endif()

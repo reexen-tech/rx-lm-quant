@@ -12,10 +12,10 @@ import sys
 from typing import Any
 
 import numpy as np
-from .profiles import (PRODUCT_TEXT_PROFILE_ID, is_product_profile,
+from .profiles import (is_bf16_graph_profile, is_product_profile,
                        native_product_build_fields, reference_execution_fields,
                        validate_product_profile, validate_reference_execution,
-                       validate_sage_graph_observations)
+                       validate_sage_graph_observations, validate_text_bf16_graph_observations)
 
 
 INPUT_SCHEMA = "reex.text-logits.input.v1"
@@ -123,7 +123,9 @@ def validate_dataset(document: dict[str, Any]) -> dict[str, Any]:
     for key in ("lut", "bf16_pipeline", "sage"):
         if type(profile.get(key)) is not bool:
             raise ContractError(f"explicit boolean profile field required: {key}")
-    if profile.get("profile_id") == PRODUCT_TEXT_PROFILE_ID:
+    if is_product_profile(profile):
+        if not is_product_profile(profile, "text"):
+            raise ContractError("text input requires the text-domain product profile")
         validate_product_profile(profile, "text", ContractError)
         validate_reference_execution(document, profile, ContractError)
     elif profile["sage"]:
@@ -207,7 +209,10 @@ def _validate_output(manifest: dict[str, Any], path: Path, dataset: dict[str, An
                 raise ContractError("actual HF reference must remain native BF16/eager without product math")
         elif manifest["producer"].get("engine") == "llama.cpp":
             producer, profile = manifest["producer"], dataset["comparison_profile"]
-            _same(producer.get("native_build_profile"), native_product_build_fields(), "native text product build flags")
+            _same(producer.get("native_build_profile"), native_product_build_fields(profile), "native text product build flags")
+            if is_bf16_graph_profile(profile):
+                _same(producer.get("text_graph_bf16_policy"), profile["text_graph_bf16_policy"],
+                      "native text graph BF16 policy")
             _same(producer.get("expected_kv_types"), profile["expected_kv_types"], "native text expected Sage KV types")
             _same(producer.get("sage_kv_policy"), profile["sage_kv_policy"], "native text Sage KV policy")
             for key in ("kv_type_k_requested", "kv_type_v_requested"):
@@ -235,6 +240,8 @@ def _validate_output(manifest: dict[str, Any], path: Path, dataset: dict[str, An
                     _same(layer.get("value_shape"), shape, "HF KV value positions")
             else:
                 validate_sage_graph_observations(chunk.get("sage_graph_observations"), dataset["comparison_profile"], ContractError)
+                validate_text_bf16_graph_observations(chunk.get("text_bf16_graph_observations"),
+                                                     dataset["comparison_profile"], ContractError)
         for key in ("index", "raw_input_ids", "input_ids", "score_positions", "target_ids", "input_ids_sha256", "score_identity_sha256"):
             _same(chunk.get(key), source[key], f"chunk {index} {key}")
         for key in ("token_offset_begin", "token_offset_end"):

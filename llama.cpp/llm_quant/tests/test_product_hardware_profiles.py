@@ -14,20 +14,20 @@ from llm_quant.logits_precision.hf_reference import preflight as text_hf_preflig
 from llm_quant.logits_precision.metrics import compare as compare_text, validate_dataset
 from llm_quant.logits_precision.profiles import (
     HF_REFERENCE_EXECUTION_PROFILE, PRODUCT_AUDIO_PROFILE_ID, PRODUCT_TEXT_PROFILE_ID,
-    native_product_build_fields, product_profile_fields, reference_execution_fields,
+    TEXT_GRAPH_BF16_POLICY, native_product_build_fields, product_profile_fields, reference_execution_fields,
 )
 from test_glmasr_audio_logits import fixture, profile as old_audio_profile, write
 from test_logits_dataset import data, vocabulary
 from test_logits_precision import fixture as text_fixture
 
 
-def product_audio_profile():
-    return {**old_audio_profile(), **product_profile_fields("audio")}
+def product_audio_profile(*, version=1):
+    return {**old_audio_profile(), **product_profile_fields("audio", version=version)}
 
 
-def product_text_data():
+def product_text_data(*, version=1):
     document = data()
-    document["comparison_profile"].update(product_profile_fields("text"))
+    document["comparison_profile"].update(product_profile_fields("text", version=version))
     document.update(reference_execution_fields(document["comparison_profile"]))
     return document
 
@@ -47,9 +47,24 @@ def sage_graph(profile):
             "scope": "synthetic scheduler metadata fixture, not a claimed CUDA execution"}
 
 
-def product_audio_fixture(root):
+def text_bf16_graph():
+    boundaries = [{"kind": "input_consumed", "layer": -1}]
+    boundaries.extend({"kind": kind, "layer": layer} for layer in range(28)
+                      for kind in ("q_rope", "k_rope", "attn_residual", "ffn_residual"))
+    for row in boundaries:
+        shape = {"q_rope": [128, 16, 8, 1], "k_rope": [128, 4, 8, 1]}.get(row["kind"], [2048, 8, 1, 1])
+        row.update({"input_dtype": "f32", "store_dtype": "bf16", "ne": shape,
+                    "graph_observations": 1, "executed_sample_checks": 1,
+                    "sampled_elements": 32, "rne_mismatches": 0})
+    return {"schema": "reex.glmasr-bf16-graph-observations.v1", "policy": TEXT_GRAPH_BF16_POLICY,
+            "expected_model_layers": 28, "boundaries": boundaries,
+            "graph_observations_are_not_per_layer_gpu_hit_counts": True,
+            "scope": "synthetic graph/bitcheck fixture, not a claimed model execution"}
+
+
+def product_audio_fixture(root, *, version=1):
     hf, native, reference, candidate, selection = fixture(root)
-    profile = product_audio_profile()
+    profile = product_audio_profile(version=version)
     selected = json.loads((hf / "selected-inputs.json").read_bytes())
     selected["comparison_profile"] = profile
     selected.update(reference_execution_fields(profile))
@@ -67,8 +82,10 @@ def product_audio_fixture(root):
     header.update(reference_execution_fields(profile))
     header.update({"expected_kv_types": profile["expected_kv_types"],
                    "sage_kv_policy": profile["sage_kv_policy"],
-                   "native_build_profile": native_product_build_fields(),
+                   "native_build_profile": native_product_build_fields(profile),
                    "hf_selected_inputs_sha256": sha_file(hf / "selected-inputs.json")})
+    if "text_graph_bf16_policy" in profile:
+        header["text_graph_bf16_policy"] = profile["text_graph_bf16_policy"]
     sample = candidate["samples"][0]
     teacher = sample["teacher_forced"]
     for key in ("comparison_profile", "target_identity_sha256", "reference_execution_profile"):
@@ -78,6 +95,8 @@ def product_audio_fixture(root):
         phase["expected_kv_types"] = profile["expected_kv_types"]
         phase["sage_kv_policy"] = profile["sage_kv_policy"]
         phase["sage_graph_observations"] = sage_graph(profile)
+        if "text_graph_bf16_policy" in profile:
+            phase["text_bf16_graph_observations"] = text_bf16_graph()
     write(native / "manifest.json", candidate)
     return hf, native, reference, candidate, selection
 
@@ -164,10 +183,10 @@ def test_product_audio_full_metrics_keep_hf_bf16_and_native_sage_separate(tmp_pa
     assert result["reference_execution_profile"]["kv_type"] == "bf16"
 
 
-def product_text_output_fixture(root):
+def product_text_output_fixture(root, *, version=1):
     dataset, reference, candidate = text_fixture(root)
     document = json.loads(dataset.read_bytes())
-    document["comparison_profile"].update(product_profile_fields("text"))
+    document["comparison_profile"].update(product_profile_fields("text", version=version))
     profile = document["comparison_profile"]
     document.update(reference_execution_fields(profile))
     write(dataset, document)
@@ -187,11 +206,15 @@ def product_text_output_fixture(root):
                     "key_shape": [1, 4, profile["context_length"], 128],
                     "value_shape": [1, 4, profile["context_length"], 128]} for i in range(28)]
         else:
-            output["producer"] = {"engine": "llama.cpp", "native_build_profile": native_product_build_fields(),
+            output["producer"] = {"engine": "llama.cpp", "native_build_profile": native_product_build_fields(profile),
                 "expected_kv_types": profile["expected_kv_types"], "sage_kv_policy": profile["sage_kv_policy"],
                 "kv_type_k_requested": "f16", "kv_type_v_requested": "f16"}
+            if "text_graph_bf16_policy" in profile:
+                output["producer"]["text_graph_bf16_policy"] = profile["text_graph_bf16_policy"]
             for chunk in output["chunks"]:
                 chunk["sage_graph_observations"] = sage_graph(profile)
+                if "text_graph_bf16_policy" in profile:
+                    chunk["text_bf16_graph_observations"] = text_bf16_graph()
         write(path, output)
     return dataset, reference, candidate
 

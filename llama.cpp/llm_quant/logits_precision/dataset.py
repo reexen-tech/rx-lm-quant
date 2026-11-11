@@ -11,7 +11,7 @@ import shutil
 import struct
 import sys
 from typing import Any
-from .profiles import (PRODUCT_TEXT_PROFILE_ID, is_product_profile, reference_execution_fields, validate_product_profile,
+from .profiles import (is_product_profile, reference_execution_fields, validate_product_profile,
                        validate_reference_execution)
 
 
@@ -78,7 +78,7 @@ def validate_input(document: dict[str, Any]) -> None:
     require(isinstance(profile, dict) and profile.get("execution") == "bulk", "only explicit bulk profile is supported")
     require(isinstance(profile.get("profile_id"), str) and bool(profile["profile_id"]), "missing profile identity")
     if is_product_profile(profile):
-        require(profile.get("profile_id") == PRODUCT_TEXT_PROFILE_ID,
+        require(is_product_profile(profile, "text"),
                 "text input requires the text-domain product profile")
         validate_product_profile(profile, "text", InputError)
         validate_reference_execution(document, profile, InputError)

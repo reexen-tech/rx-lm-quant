@@ -6,6 +6,15 @@ from typing import Any
 
 PRODUCT_AUDIO_PROFILE_ID = "audio-serving-product-hardware-sage-fullattn-v1"
 PRODUCT_TEXT_PROFILE_ID = "text4096x32-product-hardware-sage-fullattn-v1"
+PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID = "audio-serving-product-hardware-sage-fullattn-bf16graph-v2"
+PRODUCT_TEXT_BF16GRAPH_PROFILE_ID = "text4096x32-product-hardware-sage-fullattn-bf16graph-v2"
+TEXT_GRAPH_BF16_POLICY = "glmasr-graph-boundary-v1"
+GLMASR_TEXT_MODEL_LAYERS = 28
+
+_PRODUCT_PROFILE_IDS = {
+    "audio": (PRODUCT_AUDIO_PROFILE_ID, PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID),
+    "text": (PRODUCT_TEXT_PROFILE_ID, PRODUCT_TEXT_BF16GRAPH_PROFILE_ID),
+}
 
 HF_REFERENCE_EXECUTION_PROFILE = {
     "profile_id": "hf-native-bf16-eager-no-reex-v1",
@@ -21,16 +30,24 @@ HF_REFERENCE_EXECUTION_PROFILE = {
 }
 
 
-def is_product_profile(profile: Any) -> bool:
+def is_product_profile(profile: Any, domain: str | None = None) -> bool:
+    ids = (_PRODUCT_PROFILE_IDS["audio"] + _PRODUCT_PROFILE_IDS["text"]
+           if domain is None else _PRODUCT_PROFILE_IDS.get(domain, ()))
+    return isinstance(profile, dict) and profile.get("profile_id") in ids
+
+
+def is_bf16_graph_profile(profile: Any) -> bool:
     return isinstance(profile, dict) and profile.get("profile_id") in (
-        PRODUCT_AUDIO_PROFILE_ID, PRODUCT_TEXT_PROFILE_ID)
+        PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID, PRODUCT_TEXT_BF16GRAPH_PROFILE_ID)
 
 
-def product_profile_fields(domain: str) -> dict[str, Any]:
-    if domain not in ("audio", "text"):
+def product_profile_fields(domain: str, *, version: int = 1) -> dict[str, Any]:
+    if domain not in _PRODUCT_PROFILE_IDS:
         raise ValueError("unknown product profile domain")
-    return {
-        "profile_id": PRODUCT_AUDIO_PROFILE_ID if domain == "audio" else PRODUCT_TEXT_PROFILE_ID,
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("unknown product profile version")
+    result = {
+        "profile_id": _PRODUCT_PROFILE_IDS[domain][version - 1],
         "execution": "serving" if domain == "audio" else "bulk",
         "kv_type": "f16", "expected_kv_types": {"k": "q8_0", "v": "f16"},
         "sage_kv_policy": "default_auto", "sage_f16_kv": False,
@@ -41,6 +58,9 @@ def product_profile_fields(domain: str) -> dict[str, Any]:
         "sage": True, "sage_group": 64, "tf32": False,
         "cuda_graphs": False, "a16w4": False, "psum_bits": None,
     }
+    if version == 2:
+        result["text_graph_bf16_policy"] = TEXT_GRAPH_BF16_POLICY
+    return result
 
 
 def _canonical(value: Any) -> str:
@@ -49,20 +69,28 @@ def _canonical(value: Any) -> str:
 
 def validate_product_profile(profile: dict[str, Any], domain: str,
                              error: type[ValueError] = ValueError) -> None:
-    for key, expected in product_profile_fields(domain).items():
+    version = 2 if is_bf16_graph_profile(profile) else 1
+    for key, expected in product_profile_fields(domain, version=version).items():
         if key not in profile or _canonical(profile[key]) != _canonical(expected):
             raise error("native product profile differs at " + key)
+    if version == 1 and "text_graph_bf16_policy" in profile:
+        raise error("native product profile differs at text_graph_bf16_policy: v2 identity required")
 
 
 def reference_execution_fields(profile: dict[str, Any]) -> dict[str, Any]:
     return {"reference_execution_profile": dict(HF_REFERENCE_EXECUTION_PROFILE)} if is_product_profile(profile) else {}
 
 
-def native_product_build_fields() -> dict[str, bool]:
-    return {"lut": True, "lut_sfu": True, "lut_sfu_tanh": True,
-            "lut_div_high_precision": True, "bf16_pipeline": True,
-            "gdn_step_bf16": True, "bf16_fma": False, "sage_compiled": True,
-            "q64": True, "bf16_scale": True}
+def native_product_build_fields(profile: dict[str, Any] | None = None) -> dict[str, bool]:
+    result = {"lut": True, "lut_sfu": True, "lut_sfu_tanh": True,
+              "lut_div_high_precision": True, "bf16_pipeline": True,
+              "gdn_step_bf16": True, "bf16_fma": False, "sage_compiled": True,
+              "q64": True, "bf16_scale": True}
+    if is_bf16_graph_profile(profile):
+        # Effective LLAMA graph capability derived from the existing pipeline,
+        # not an independently selectable compile or runtime option.
+        result["glmasr_bf16_pipeline"] = result["bf16_pipeline"]
+    return result
 
 
 def validate_sage_graph_observations(evidence: Any, profile: dict[str, Any],
@@ -92,6 +120,59 @@ def validate_sage_graph_observations(evidence: Any, profile: dict[str, Any],
                 if (item.get("src0", {}).get("dtype") != profile["expected_kv_types"][cache] or
                         item.get("src1", {}).get("dtype") != "f32" or item.get("dst", {}).get("dtype") != "f32"):
                     raise error("Sage graph operand/view types differ")
+
+
+def validate_text_bf16_graph_observations(evidence: Any, profile: dict[str, Any],
+                                          error: type[ValueError] = ValueError) -> None:
+    """Validate GLM's fixed 28-layer contract and sampled BF16 stores, not GPU hits."""
+    if not is_bf16_graph_profile(profile):
+        return
+    if not isinstance(evidence, dict):
+        raise error("text BF16 graph evidence is missing")
+    if evidence.get("schema") != "reex.glmasr-bf16-graph-observations.v1":
+        raise error("text BF16 graph evidence schema differs")
+    if evidence.get("policy") != profile["text_graph_bf16_policy"]:
+        raise error("text BF16 graph evidence policy differs")
+    # This evaluator is bound to GLM-ASR-Nano, not a configurable tiny-model test.
+    if (type(evidence.get("expected_model_layers")) is not int or
+            evidence["expected_model_layers"] != GLMASR_TEXT_MODEL_LAYERS):
+        raise error("text BF16 graph model layer count must be 28")
+    if evidence.get("graph_observations_are_not_per_layer_gpu_hit_counts") is not True:
+        raise error("text BF16 graph observation scope differs")
+    if "empty_pruned_graph_observations" in evidence:
+        pruned = evidence["empty_pruned_graph_observations"]
+        if type(pruned) is not int or pruned < 0:
+            raise error("text BF16 graph empty-pruned observation count must be a nonnegative integer")
+    rows = evidence.get("boundaries")
+    if not isinstance(rows, list):
+        raise error("text BF16 graph boundary list is missing")
+    kinds = ("q_rope", "k_rope", "attn_residual", "ffn_residual")
+    required = {("input_consumed", -1)} | {
+        (kind, layer) for layer in range(GLMASR_TEXT_MODEL_LAYERS) for kind in kinds}
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise error("text BF16 graph boundary must be an object")
+        kind, layer = row.get("kind"), row.get("layer")
+        if (kind not in (*kinds, "input_consumed", "cvec") or type(layer) is not int or
+                (layer != -1 if kind == "input_consumed" else not 0 <= layer < GLMASR_TEXT_MODEL_LAYERS)):
+            raise error("text BF16 graph boundary kind/layer differs")
+        key = (kind, layer)
+        if key in seen:
+            raise error("text BF16 graph duplicate boundary")
+        seen.add(key)
+        if row.get("input_dtype") != "f32" or row.get("store_dtype") != "bf16":
+            raise error("text BF16 graph boundary input/store dtype differs")
+        shape = row.get("ne")
+        if not isinstance(shape, list) or len(shape) != 4 or any(type(value) is not int or value <= 0 for value in shape):
+            raise error("text BF16 graph boundary shape must contain four positive integers")
+        for field in ("graph_observations", "executed_sample_checks", "sampled_elements"):
+            if type(row.get(field)) is not int or row[field] <= 0:
+                raise error("text BF16 graph positive execution/observation counter required: " + field)
+        if type(row.get("rne_mismatches")) is not int or row["rne_mismatches"] != 0:
+            raise error("text BF16 graph RNE mismatch count must be zero")
+    if not required <= seen:
+        raise error("text BF16 graph mandatory boundary coverage differs")
 
 
 def validate_reference_execution(record: dict[str, Any], profile: dict[str, Any],

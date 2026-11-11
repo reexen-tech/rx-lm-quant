@@ -13,9 +13,9 @@ from llm_quant.logits_precision.metrics import distribution_metrics, independent
 from .contract import (OUTPUT_SCHEMA, VOCABULARY, identity, imported_sources, payload_path,
                        read_json, require, same, sha_file, validate_profile,
                        validate_reference, validate_selection, write_json)
-from llm_quant.logits_precision.profiles import (is_product_profile,
+from llm_quant.logits_precision.profiles import (is_bf16_graph_profile, is_product_profile,
     native_product_build_fields, reference_execution_fields, validate_reference_execution,
-    validate_sage_graph_observations)
+    validate_sage_graph_observations, validate_text_bf16_graph_observations)
 
 
 def validate_hf_execution(reference: dict, manifest: dict, folder: Path) -> None:
@@ -84,6 +84,7 @@ def validate_native_sage_graph(phase: dict, profile: dict) -> None:
     same(phase.get("expected_kv_types"), profile["expected_kv_types"], "native expected Sage KV types")
     same(phase.get("sage_kv_policy"), profile["sage_kv_policy"], "native expected Sage KV policy")
     validate_sage_graph_observations(phase.get("sage_graph_observations"), profile, ValueError)
+    validate_text_bf16_graph_observations(phase.get("text_bf16_graph_observations"), profile, ValueError)
 
 
 def load_output(directory: Path, selected: dict, hf: Path, references: list[dict]) -> tuple[dict, list[Path], list[dict]]:
@@ -105,7 +106,11 @@ def load_output(directory: Path, selected: dict, hf: Path, references: list[dict
     if is_product_profile(selected["comparison_profile"]) and kind != "hf":
         same(header.get("expected_kv_types"), selected["comparison_profile"]["expected_kv_types"], "native header expected Sage KV types")
         same(header.get("sage_kv_policy"), selected["comparison_profile"]["sage_kv_policy"], "native header Sage KV policy")
-        same(header.get("native_build_profile"), native_product_build_fields(), "native product build flags")
+        same(header.get("native_build_profile"), native_product_build_fields(selected["comparison_profile"]),
+             "native product build flags")
+        if is_bf16_graph_profile(selected["comparison_profile"]):
+            same(header.get("text_graph_bf16_policy"), selected["comparison_profile"]["text_graph_bf16_policy"],
+                 "native text graph BF16 policy")
     same(header.get("vocabulary"), VOCABULARY, "output audio vocabulary order")
     rows = manifest.get("samples")
     require(isinstance(rows, list) and len(rows) == len(selected["samples"]), "INCOMPLETE: missing/extra audio samples")
