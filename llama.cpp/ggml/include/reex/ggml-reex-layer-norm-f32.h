@@ -8,9 +8,23 @@
 
 #ifdef REEX_AUDIO_ADAPTERS
 
+static inline bool ggml_reex_has_layer_norm_f32_marker(const struct ggml_tensor * tensor) {
+    return tensor != NULL && tensor->op == GGML_OP_ADD && tensor->op_params[3] == 0x4C4E4632;
+}
+
+static inline void ggml_reex_validate_layer_norm_f32_policy(const struct ggml_tensor * tensor) {
+    if (ggml_reex_has_layer_norm_f32_marker(tensor) &&
+            tensor->op_params[4] != 0 && tensor->op_params[4] != 0x4c555431) {
+        GGML_ABORT("unknown audio F32 LayerNorm policy: %d", (int) tensor->op_params[4]);
+    }
+}
+
 static inline bool ggml_reex_is_layer_norm_f32(const struct ggml_tensor * tensor) {
     if (tensor == NULL || tensor->op != GGML_OP_ADD || tensor->type != GGML_TYPE_F32 ||
             tensor->op_params[3] != 0x4C4E4632 || tensor->src[0] == NULL || tensor->src[1] == NULL) {
+        return false;
+    }
+    if (tensor->op_params[4] != 0 && tensor->op_params[4] != 0x4c555431) {
         return false;
     }
     const struct ggml_tensor * multiply = tensor->src[0];
@@ -45,6 +59,10 @@ static inline bool ggml_reex_is_layer_norm_f32(const struct ggml_tensor * tensor
     return epsilon > 0.0f && epsilon <= FLT_MAX;
 }
 
+static inline bool ggml_reex_is_layer_norm_f32_lut(const struct ggml_tensor * tensor) {
+    return ggml_reex_is_layer_norm_f32(tensor) && tensor->op_params[4] == 0x4c555431;
+}
+
 // Inference-only: the extra edges keep original input/gamma buffers live until ADD recomputes the affine norm.
 static inline struct ggml_tensor * ggml_reex_mark_layer_norm_f32(struct ggml_tensor * tensor) {
     GGML_ASSERT(tensor != NULL && tensor->op == GGML_OP_ADD && tensor->src[0] != NULL);
@@ -55,7 +73,15 @@ static inline struct ggml_tensor * ggml_reex_mark_layer_norm_f32(struct ggml_ten
     tensor->src[2] = norm->src[0];
     tensor->src[3] = multiply->src[1];
     tensor->op_params[3] = 0x4C4E4632;
+    tensor->op_params[4] = 0;
     GGML_ASSERT(ggml_reex_is_layer_norm_f32(tensor));
+    return tensor;
+}
+
+static inline struct ggml_tensor * ggml_reex_mark_layer_norm_f32_lut(struct ggml_tensor * tensor) {
+    ggml_reex_mark_layer_norm_f32(tensor);
+    tensor->op_params[4] = 0x4c555431;
+    GGML_ASSERT(ggml_reex_is_layer_norm_f32_lut(tensor));
     return tensor;
 }
 
@@ -64,6 +90,13 @@ static inline struct ggml_tensor * ggml_reex_layer_norm_f32(struct ggml_context 
     struct ggml_tensor * norm = ggml_norm(context, input, epsilon);
     struct ggml_tensor * multiply = ggml_mul(context, norm, gamma);
     return ggml_reex_mark_layer_norm_f32(ggml_add(context, multiply, beta));
+}
+
+static inline struct ggml_tensor * ggml_reex_layer_norm_f32_lut(struct ggml_context * context,
+        struct ggml_tensor * input, struct ggml_tensor * gamma, struct ggml_tensor * beta, float epsilon) {
+    struct ggml_tensor * norm = ggml_norm(context, input, epsilon);
+    struct ggml_tensor * multiply = ggml_mul(context, norm, gamma);
+    return ggml_reex_mark_layer_norm_f32_lut(ggml_add(context, multiply, beta));
 }
 
 #endif

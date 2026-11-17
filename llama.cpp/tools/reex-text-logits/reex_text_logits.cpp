@@ -145,7 +145,8 @@ struct protocol {
 bool product_profile(const json & profile) {
     const auto id = profile.value("profile_id", "");
     return id == "text4096x32-product-hardware-sage-fullattn-v1" ||
-           id == "text4096x32-product-hardware-sage-fullattn-bf16graph-v2";
+           id == "text4096x32-product-hardware-sage-fullattn-bf16graph-v2" ||
+           id == "text4096x32-product-hardware-sage-fullattn-lutgraph-v3";
 }
 
 void validate_product_profile(const json & profile) {
@@ -171,7 +172,8 @@ protocol validate_input(const json & input) {
         !profile.at("profile_id").get<std::string>().empty(), "profile_id is required");
     const auto profile_id = profile.at("profile_id").get<std::string>();
     require(profile_id != "audio-serving-product-hardware-sage-fullattn-v1" &&
-        profile_id != "audio-serving-product-hardware-sage-fullattn-bf16graph-v2",
+        profile_id != "audio-serving-product-hardware-sage-fullattn-bf16graph-v2" &&
+        profile_id != "audio-serving-product-hardware-sage-fullattn-lutgraph-v3",
         "audio product profile is not valid for text logits");
     reex_eval::check_graph_policy(profile);
     require(profile.at("execution") == "bulk", "only the explicit bulk profile is supported");
@@ -351,8 +353,18 @@ void self_test() {
     value = graph; value["comparison_profile"].erase("text_graph_bf16_policy"); rejected(value);
     value = graph; value["comparison_profile"]["text_graph_bf16_policy"] = true; rejected(value);
     value = graph; value["comparison_profile"]["text_graph_bf16_policy"] = "unknown"; rejected(value);
+    auto lut_graph = graph;
+    lut_graph["comparison_profile"]["profile_id"] = "text4096x32-product-hardware-sage-fullattn-lutgraph-v3";
+    const auto lut_fields = reex_eval::lut_graph_policy_fields();
+    lut_graph["comparison_profile"].update(lut_fields);
+    validate_input(lut_graph); ++count;
+    for (const auto & item : lut_fields.items()) {
+        value = lut_graph; value["comparison_profile"].erase(item.key()); rejected(value);
+        value = lut_graph; value["comparison_profile"][item.key()] = 0; rejected(value);
+    }
     for (const char * id : {"audio-serving-product-hardware-sage-fullattn-v1",
-                           "audio-serving-product-hardware-sage-fullattn-bf16graph-v2"}) {
+                           "audio-serving-product-hardware-sage-fullattn-bf16graph-v2",
+                           "audio-serving-product-hardware-sage-fullattn-lutgraph-v3"}) {
         for (bool sage : {false, true}) {
             value = good;
             value["comparison_profile"]["profile_id"] = id;

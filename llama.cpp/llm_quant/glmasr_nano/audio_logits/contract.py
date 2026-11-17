@@ -64,6 +64,8 @@ def same(actual: Any, expected: Any, field: str) -> None:
 
 def validate_profile(profile: Any) -> dict[str, Any]:
     require(isinstance(profile, dict), "audio profile must be an object")
+    require(not is_product_profile(profile, "text"),
+            "identity differs: audio profile profile_id: text product profile is not valid for audio logits")
     if is_product_profile(profile, "audio"):
         validate_product_profile(profile, "audio", ContractError)
         fixed = {"max_new_tokens": 500}

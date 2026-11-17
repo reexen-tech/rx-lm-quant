@@ -5597,6 +5597,15 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
 static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
 
+// === REEX BEGIN: reject unknown private policies before fusion or graph replay ===
+#ifdef REEX_AUDIO_ADAPTERS
+    for (int index = 0; index < cgraph->n_nodes; ++index) {
+        ggml_reex_validate_softmax_f32_policy(cgraph->nodes[index]);
+        ggml_reex_validate_layer_norm_f32_policy(cgraph->nodes[index]);
+    }
+#endif
+// === REEX END ===
+
     ggml_cuda_set_device(cuda_ctx->device);
 
     bool use_cuda_graph             = false;

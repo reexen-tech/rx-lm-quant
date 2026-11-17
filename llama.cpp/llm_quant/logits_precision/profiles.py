@@ -8,12 +8,18 @@ PRODUCT_AUDIO_PROFILE_ID = "audio-serving-product-hardware-sage-fullattn-v1"
 PRODUCT_TEXT_PROFILE_ID = "text4096x32-product-hardware-sage-fullattn-v1"
 PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID = "audio-serving-product-hardware-sage-fullattn-bf16graph-v2"
 PRODUCT_TEXT_BF16GRAPH_PROFILE_ID = "text4096x32-product-hardware-sage-fullattn-bf16graph-v2"
+PRODUCT_AUDIO_LUTGRAPH_PROFILE_ID = "audio-serving-product-hardware-sage-fullattn-lutgraph-v3"
+PRODUCT_TEXT_LUTGRAPH_PROFILE_ID = "text4096x32-product-hardware-sage-fullattn-lutgraph-v3"
 TEXT_GRAPH_BF16_POLICY = "glmasr-graph-boundary-v1"
+AUDIO_NONLINEAR_POLICY = "glmasr-lut-sfu-v1"
+GELU_ERF_POLICY = "native-erf-v1"
+LUT_NATIVE_FIELDS = ("lut_native_sin_cos", "lut_native_exp", "lut_native_log",
+                     "lut_native_reciprocal", "lut_native_rsqrt", "lut_native_sqrt")
 GLMASR_TEXT_MODEL_LAYERS = 28
 
 _PRODUCT_PROFILE_IDS = {
-    "audio": (PRODUCT_AUDIO_PROFILE_ID, PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID),
-    "text": (PRODUCT_TEXT_PROFILE_ID, PRODUCT_TEXT_BF16GRAPH_PROFILE_ID),
+    "audio": (PRODUCT_AUDIO_PROFILE_ID, PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID, PRODUCT_AUDIO_LUTGRAPH_PROFILE_ID),
+    "text": (PRODUCT_TEXT_PROFILE_ID, PRODUCT_TEXT_BF16GRAPH_PROFILE_ID, PRODUCT_TEXT_LUTGRAPH_PROFILE_ID),
 }
 
 HF_REFERENCE_EXECUTION_PROFILE = {
@@ -38,13 +44,24 @@ def is_product_profile(profile: Any, domain: str | None = None) -> bool:
 
 def is_bf16_graph_profile(profile: Any) -> bool:
     return isinstance(profile, dict) and profile.get("profile_id") in (
-        PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID, PRODUCT_TEXT_BF16GRAPH_PROFILE_ID)
+        PRODUCT_AUDIO_BF16GRAPH_PROFILE_ID, PRODUCT_TEXT_BF16GRAPH_PROFILE_ID,
+        PRODUCT_AUDIO_LUTGRAPH_PROFILE_ID, PRODUCT_TEXT_LUTGRAPH_PROFILE_ID)
+
+
+def is_lut_graph_profile(profile: Any) -> bool:
+    return isinstance(profile, dict) and profile.get("profile_id") in (
+        PRODUCT_AUDIO_LUTGRAPH_PROFILE_ID, PRODUCT_TEXT_LUTGRAPH_PROFILE_ID)
+
+
+def lut_graph_policy_fields() -> dict[str, Any]:
+    return {"audio_nonlinear_policy": AUDIO_NONLINEAR_POLICY, "gelu_erf_policy": GELU_ERF_POLICY,
+            **{field: False for field in LUT_NATIVE_FIELDS}}
 
 
 def product_profile_fields(domain: str, *, version: int = 1) -> dict[str, Any]:
     if domain not in _PRODUCT_PROFILE_IDS:
         raise ValueError("unknown product profile domain")
-    if type(version) is not int or version not in (1, 2):
+    if type(version) is not int or version not in (1, 2, 3):
         raise ValueError("unknown product profile version")
     result = {
         "profile_id": _PRODUCT_PROFILE_IDS[domain][version - 1],
@@ -58,8 +75,10 @@ def product_profile_fields(domain: str, *, version: int = 1) -> dict[str, Any]:
         "sage": True, "sage_group": 64, "tf32": False,
         "cuda_graphs": False, "a16w4": False, "psum_bits": None,
     }
-    if version == 2:
+    if version >= 2:
         result["text_graph_bf16_policy"] = TEXT_GRAPH_BF16_POLICY
+    if version == 3:
+        result.update(lut_graph_policy_fields())
     return result
 
 
@@ -69,19 +88,23 @@ def _canonical(value: Any) -> str:
 
 def validate_product_profile(profile: dict[str, Any], domain: str,
                              error: type[ValueError] = ValueError) -> None:
-    version = 2 if is_bf16_graph_profile(profile) else 1
+    version = 3 if is_lut_graph_profile(profile) else 2 if is_bf16_graph_profile(profile) else 1
     for key, expected in product_profile_fields(domain, version=version).items():
         if key not in profile or _canonical(profile[key]) != _canonical(expected):
             raise error("native product profile differs at " + key)
     if version == 1 and "text_graph_bf16_policy" in profile:
         raise error("native product profile differs at text_graph_bf16_policy: v2 identity required")
+    if version < 3:
+        for field in lut_graph_policy_fields():
+            if field in profile:
+                raise error("native product profile differs at " + field + ": v3 identity required")
 
 
 def reference_execution_fields(profile: dict[str, Any]) -> dict[str, Any]:
     return {"reference_execution_profile": dict(HF_REFERENCE_EXECUTION_PROFILE)} if is_product_profile(profile) else {}
 
 
-def native_product_build_fields(profile: dict[str, Any] | None = None) -> dict[str, bool]:
+def native_product_build_fields(profile: dict[str, Any] | None = None) -> dict[str, Any]:
     result = {"lut": True, "lut_sfu": True, "lut_sfu_tanh": True,
               "lut_div_high_precision": True, "bf16_pipeline": True,
               "gdn_step_bf16": True, "bf16_fma": False, "sage_compiled": True,
@@ -90,6 +113,8 @@ def native_product_build_fields(profile: dict[str, Any] | None = None) -> dict[s
         # Effective LLAMA graph capability derived from the existing pipeline,
         # not an independently selectable compile or runtime option.
         result["glmasr_bf16_pipeline"] = result["bf16_pipeline"]
+    if is_lut_graph_profile(profile):
+        result.update(lut_graph_policy_fields())
     return result
 
 

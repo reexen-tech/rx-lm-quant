@@ -55,7 +55,11 @@ ggml_tensor * reex_glmasr_nano_graph::layer_norm(
         cb(result, "glmasr_ffn_norm_baseline_weighted", trace_layer);
     }
     result = ggml_add(ctx0, result, f32(bias));
+#ifdef GGML_REEX_LUT
+    result = ggml_reex_mark_layer_norm_f32_lut(result);
+#else
     result = ggml_reex_mark_layer_norm_f32(result);
+#endif
     if (trace_layer >= 0) {
         cb(result, "glmasr_ffn_norm_affine", trace_layer);
     }
@@ -126,7 +130,11 @@ ggml_tensor * reex_glmasr_nano_graph::attention(
     scores = round_bf16(ggml_scale(ctx0, scores, kq_scale));
     cb(scores, "glmasr_attn_scores", index);
     // HF attends to the full padded window; input_features_mask only selects final projector rows.
+#ifdef GGML_REEX_LUT
+    ggml_tensor * probabilities = ggml_reex_soft_max_f32_lut(ctx0, scores);
+#else
     ggml_tensor * probabilities = ggml_reex_soft_max_f32(ctx0, scores);
+#endif
     cb(probabilities, "glmasr_attn_probs_f32", index);
     probabilities = round_bf16(probabilities);
     cb(probabilities, "glmasr_attn_probs", index);
@@ -176,8 +184,13 @@ ggml_cgraph * reex_glmasr_nano_graph::build() {
     positions = ggml_reshape_2d(ctx0, positions, 1, encoder_frames);
     ggml_tensor * frequencies = ggml_mul_mat(ctx0, inverse_frequency, positions);
     ggml_prec_set_acc(frequencies, GGML_PREC_F32);
+#ifdef GGML_REEX_LUT
+    ggml_tensor * cosine = round_bf16(ggml_cos(ctx0, frequencies));
+    ggml_tensor * sine = round_bf16(ggml_sin(ctx0, frequencies));
+#else
     ggml_tensor * cosine = round_bf16(ggml_reex_cos_precise(ctx0, frequencies));
     ggml_tensor * sine = round_bf16(ggml_reex_sin_precise(ctx0, frequencies));
+#endif
     cosine = ggml_reshape_3d(ctx0, cosine, rotary_half, 1, encoder_frames);
     sine = ggml_reshape_3d(ctx0, sine, rotary_half, 1, encoder_frames);
     cb(cosine, "glmasr_rope_cos", -1);

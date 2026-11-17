@@ -56,7 +56,7 @@ def test_v2_adds_only_versioned_native_graph_policy(domain, profile_id):
     assert reference_execution_fields(new)["reference_execution_profile"] == HF_REFERENCE_EXECUTION_PROFILE
 
 
-@pytest.mark.parametrize("version", [0, 3, True, 2.0, "2"])
+@pytest.mark.parametrize("version", [0, 4, True, 2.0, "2"])
 def test_unknown_product_versions_rejected(version):
     with pytest.raises(ValueError, match="product profile version"):
         product_profile_fields("text", version=version)

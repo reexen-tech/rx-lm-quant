@@ -19,10 +19,26 @@ namespace reex_eval {
 
 using json = nlohmann::ordered_json;
 
+inline bool lut_graph_profile(const json & profile) {
+    const auto id = profile.value("profile_id", "");
+    return id == "text4096x32-product-hardware-sage-fullattn-lutgraph-v3" ||
+           id == "audio-serving-product-hardware-sage-fullattn-lutgraph-v3";
+}
+
 inline bool bf16_graph_profile(const json & profile) {
     const auto id = profile.value("profile_id", "");
     return id == "text4096x32-product-hardware-sage-fullattn-bf16graph-v2" ||
-           id == "audio-serving-product-hardware-sage-fullattn-bf16graph-v2";
+           id == "audio-serving-product-hardware-sage-fullattn-bf16graph-v2" || lut_graph_profile(profile);
+}
+
+inline json lut_graph_policy_fields() {
+    return {{"audio_nonlinear_policy", "glmasr-lut-sfu-v1"}, {"gelu_erf_policy", "native-erf-v1"},
+        {"lut_native_sin_cos", false}, {"lut_native_exp", false}, {"lut_native_log", false},
+        {"lut_native_reciprocal", false}, {"lut_native_rsqrt", false}, {"lut_native_sqrt", false}};
+}
+
+inline bool same(const json & left, const json & right) {
+    return nlohmann::json::parse(left.dump()).dump() == nlohmann::json::parse(right.dump()).dump();
 }
 
 inline bool bf16_pipeline_build_enabled() {
@@ -42,10 +58,16 @@ inline void check_graph_policy(const json & profile) {
     } else if (profile.contains("text_graph_bf16_policy")) {
         throw std::runtime_error("legacy profile cannot select a text BF16 graph policy");
     }
-}
-
-inline bool same(const json & left, const json & right) {
-    return nlohmann::json::parse(left.dump()).dump() == nlohmann::json::parse(right.dump()).dump();
+    const auto fields = lut_graph_policy_fields();
+    for (const auto & item : fields.items()) {
+        if (lut_graph_profile(profile)) {
+            if (!profile.contains(item.key()) || !same(profile.at(item.key()), item.value())) {
+                throw std::runtime_error("product profile differs at " + item.key());
+            }
+        } else if (profile.contains(item.key())) {
+            throw std::runtime_error("legacy profile cannot select a LUT graph policy: " + item.key());
+        }
+    }
 }
 
 inline json hf_reference_execution_profile() {
@@ -114,6 +136,30 @@ inline json build_profile(const json * profile = nullptr) {
         result["glmasr_bf16_pipeline"] = false;
 #endif
     }
+    if (profile && lut_graph_profile(*profile)) {
+        result.update(lut_graph_policy_fields());
+#ifndef REEX_EVAL_BUILD_GGML_REEX_LUT
+        result["audio_nonlinear_policy"] = "native-precise-v1";
+#endif
+#ifdef REEX_EVAL_BUILD_GGML_REEX_LUT_NATIVE_SIN_COS
+        result["lut_native_sin_cos"] = true;
+#endif
+#ifdef REEX_EVAL_BUILD_GGML_REEX_LUT_NATIVE_EXP
+        result["lut_native_exp"] = true;
+#endif
+#ifdef REEX_EVAL_BUILD_GGML_REEX_LUT_NATIVE_LOG
+        result["lut_native_log"] = true;
+#endif
+#ifdef REEX_EVAL_BUILD_GGML_REEX_LUT_NATIVE_RECIPROCAL
+        result["lut_native_reciprocal"] = true;
+#endif
+#ifdef REEX_EVAL_BUILD_GGML_REEX_LUT_NATIVE_RSQRT
+        result["lut_native_rsqrt"] = true;
+#endif
+#ifdef REEX_EVAL_BUILD_GGML_REEX_LUT_NATIVE_SQRT
+        result["lut_native_sqrt"] = true;
+#endif
+    }
     return result;
 }
 
@@ -122,6 +168,9 @@ inline void check_product_build(const json & profile) {
     const auto built = build_profile(&profile);
     if (built.at("bf16_pipeline") == true && !bf16_graph_profile(profile)) {
         throw std::runtime_error("direct GGML_REEX_BF16_PIPELINE requires the bf16graph-v2 product profile; legacy v1 is historical");
+    }
+    if (built.at("lut") == true && bf16_graph_profile(profile) && !lut_graph_profile(profile)) {
+        throw std::runtime_error("direct GGML_REEX_LUT requires the lutgraph-v3 product profile; bf16graph-v2 is historical");
     }
     if (bf16_graph_profile(profile) && built.at("glmasr_bf16_pipeline") != true) {
         throw std::runtime_error("product profile requires actual build capability: glmasr_bf16_pipeline");
@@ -135,6 +184,14 @@ inline void check_product_build(const json & profile) {
     for (const auto * name : {"sage_compiled", "q64", "bf16_scale"}) {
         if (built.at(name) != true) {
             throw std::runtime_error("product profile requires actual build capability: " + std::string(name));
+        }
+    }
+    if (lut_graph_profile(profile)) {
+        const auto fields = lut_graph_policy_fields();
+        for (const auto & item : fields.items()) {
+            if (!same(profile.at(item.key()), built.at(item.key()))) {
+                throw std::runtime_error("product profile differs from actual build: " + item.key());
+            }
         }
     }
 }

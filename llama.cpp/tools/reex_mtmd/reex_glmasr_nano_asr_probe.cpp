@@ -557,8 +557,14 @@ void validate_audio_profile(options & opt, bool gpu) {
     require(hash_sha256_hex(bytes.data(), bytes.size()) == opt.audio_logits_profile_sha256,
             "audio logits profile SHA differs");
     const json profile = json::parse(bytes.begin(), bytes.end());
-    const auto profile_id = profile.value("profile_id", "");
-    const bool graph = profile_id == "audio-serving-product-hardware-sage-fullattn-bf16graph-v2";
+    require(profile.is_object() && profile.contains("profile_id") && profile.at("profile_id").is_string() &&
+            !profile.at("profile_id").get<std::string>().empty(), "audio logits profile_id is required");
+    const auto profile_id = profile.at("profile_id").get<std::string>();
+    require(profile_id != "text4096x32-product-hardware-sage-fullattn-v1" &&
+            profile_id != "text4096x32-product-hardware-sage-fullattn-bf16graph-v2" &&
+            profile_id != "text4096x32-product-hardware-sage-fullattn-lutgraph-v3",
+            "text product profile is not valid for audio logits");
+    const bool graph = reex_eval::bf16_graph_profile(profile);
     const bool product = graph || profile_id == "audio-serving-product-hardware-sage-fullattn-v1";
     reex_eval::check_graph_policy(profile);
     json fixed {{"profile_id", product ? profile_id : "audio-serving-structure-bf16kv-v1"},
