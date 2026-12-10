@@ -50,9 +50,10 @@ token 序列与实际 BOS，可用于正式输入冻结前核验。词表-only�
 
 ## 产品数值与 Sage 组
 
-`text4096x32-product-hardware-sage-fullattn-v1` 显式选择产品 LUT/SFU、BF16 pipeline、
-GDN step 和 Sage A8W8 编译/运行合同；不改变结构组默认行为。完整字段由
-`llm_quant/logits_precision/profiles.py` 定义，模型/输入/词表/BOS/位置检查仍完整执行。
+启用 LLAMA 的 BF16 图边界和产品 LUT 时，使用文本测量配置
+`text4096x32-product-hardware-sage-fullattn-lutgraph-v3`。旧 v1 与 v2 分别描述早期产品组和
+BF16 图边界组。工具按实际构建与运行条件校验配置，保留模型、输入、词表、BOS 和评分位置检查。
+各版本的适用范围见[量化与评测说明](../../docs/reex/GLM_ASR_NANO.md)。
 本组请求 F16 K/V，沿现有 Sage 策略预期主缓存 Q8_0 K/F16 V，FA关闭、group64；
 TF32、CUDA graphs、A16W4关闭，Psum截断未设。BF16 FMA、视觉 Sage 和其他实验数学保持关闭。
 

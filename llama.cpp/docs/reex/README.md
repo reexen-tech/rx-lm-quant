@@ -7,6 +7,7 @@
 | 要查什么 | 文件 |
 |----------|------|
 | **现在**相对官方多了哪些功能、接缝、类型号、开关 | [OUR_CHANGES.md](OUR_CHANGES.md) |
+| GLM-ASR-Nano 的模型如何量化、音频如何推理、识别结果如何比较 | [GLM-ASR-Nano 量化与评测](GLM_ASR_NANO.md) |
 | **某一次**官方快照怎么合进来的（冻结 SHA、分类、接缝处理） | [official-merge-log/](official-merge-log/README.md) |
 | 本期同步的精度数字与 KL 例外 | [official-merge-log/20260916-e13469a-quality-compare.md](official-merge-log/20260916-e13469a-quality-compare.md)；历史各期见合并日志索引 |
 | **以后怎么再合官方** | [sync.md](sync.md) |

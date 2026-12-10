@@ -1,9 +1,9 @@
 # GLM-ASR-Nano 离线转换与音频量化
 
-本入口为现代 `GlmAsrForConditionalGeneration` checkpoint 导出配对的文本 GGUF 和
-完整音频 GGUF，并核验源到目标的映射、形状、dtype、字节及配对身份。当前范围为
-M1 的结构性转换及独立选择的音频 Q8/Q4 工程入口。原生音频适配另有默认关闭的模块入口，
-结构/工程验证不表示完整语音识别精度已通过。
+本模块把现代 `GlmAsrForConditionalGeneration` 模型导出为配对的文本和音频 GGUF 文件，
+校验两者的来源、张量映射、形状、类型和数据，再按需量化音频侧的线性层。
+本页给出转换、量化和诊断命令。要从模型文件追到原生推理及最终评分，见
+[GLM-ASR-Nano 量化与评测](../../docs/reex/GLM_ASR_NANO.md)。
 
 ## 导出和校验
 
@@ -36,9 +36,8 @@ python3 convert_hf_to_gguf.py /models/GLM-ASR-Nano-2512 \
   --mmproj --outtype bf16 --outfile /workspace/results/glmasr-audio-bf16.gguf
 ```
 
-单文件音频导出不产生文本配对，完整配对请使用前述 export 入口。普通文本转换入口
-保持原行为；配对入口在内部显式选择全部 BF16，避免 1D/norm 默认 F32。M1 不提供
-现代音频 Q8/Q4 导出或 plan，不改变既有 mixed preset 的含义。
+配对请使用前述 `export` 入口。它还会将一维张量和归一化层权重写成 BF16。
+如需 Q8 或 Q4 音频文件，先校验这对 BF16 文件，再使用下文的音频量化入口。
 
 ## 存储和身份合同
 
@@ -78,14 +77,17 @@ HF 的 mask 仅用于最终 projector 有效前缀，encoder 始终计算完整 
 现代 loader 在分配权重前校验实际文件范围，并在每次 payload 读取后检查完整性；
 合法张量排列可以变化，缺失末尾 payload 也会明确拒绝，不依赖后续 seek 才发现短读。
 
-现代图在 CUDA 上显式选择准确 sin/cos、F32 warp softmax，以及源顺序 Welford/FMA
-仿射 LayerNorm；RoPE inverse frequency 在 host 按分离的 F32 power/reciprocal 计算。
-这些选择不修改普通节点和公开 GGML ABI。softmax/LayerNorm 自有文件独立关闭 FTZ，
-LayerNorm 另启准确 division/sqrt；CPU 保留既有 norm/softmax 计算，并分别报告误差。
-LayerNorm trace 中的 `baseline_raw`/`baseline_weighted` 是未选择的普通图诊断值，
-`affine` 才是 CUDA 选中实现的实际输出。M2 固定 mel 范围已经独立审查，正确原有
-cuBLAS/cuDNN 卷积后端差异接受例外；原 197 达标/55 未达及历史 `not_met` 记录保留。
-该例外不覆盖新输入处理错误，完整 ASR 尚未验收。
+当前音频图在主机端按源公式分两步计算旋转位置编码的逆频率。CUDA 上的正弦、余弦和
+softmax、LayerNorm 中的指定运算由 `GGML_REEX_LUT` 选择精确或查表路径。
+两条路径都保留 softmax 的 warp 规约、LayerNorm 的 Welford/FMA 顺序和原生 erf 激活。
+CPU 参考与 CUDA 实测分别报告。私有参数保留普通节点的行为和公开 GGML ABI。
+专用 softmax 和 LayerNorm 源文件关闭 FTZ，LayerNorm 另启准确 division/sqrt。
+LayerNorm 追踪中的 `affine` 是实际选中实现的输出，`baseline_raw` 和
+`baseline_weighted` 是供比较的普通图诊断值。
+
+历史 M2 固定 mel 验收使用当时的精确三角函数及专用 F32 规约路径，原报告记录 197 项达标、
+55 项未达和相应的 `not_met`。独立审查接受的是该输入范围内原有 cuBLAS/cuDNN 卷积后端的差异。
+当前查表路径、新的音频输入处理和完整转写质量各按相应评测验证。
 
 ## 独立音频 Q8/Q4 工程入口
 
@@ -175,11 +177,12 @@ ASR 生成或 CER/WER。输入 cases 为含 `cases` 数组的 JSON；每项包�
 
 只替换 59260 音频占位行，59261/59262 使用文本 embedding；typed-audio 模板中
 紧随音频的额外 `<|user|>` 必须保留。59246、59253、59255 属于停止集合。
-当前输入路径提交待独立审查，不由上述诊断结果宣称完整 BF16 ASR 精度通过。
+M3 复验通过的范围从规范 PCM 波形开始，覆盖已测前处理、提示词和音频置入。
+HF 独立读取和重采样音频文件的一致性仍待验证，完整转写质量由开发集和正式留出集分别评估。
 
 ## 人工标签指标准备
 
-独立 `metrics` 入口用于待审的公开工程集 CER/WER 口径，不改变模型导出。可选依赖固定为
+独立 `metrics` 入口按历史 v2 规则重算公开开发集的中文字符错误率和英文词错误率。可选依赖固定为
 `rapidfuzz==3.14.3`；安装到单独目录以保持共享运行镜像不变：
 
 ```bash
@@ -219,8 +222,7 @@ casefold 或全部 `P*` 删除。保留数值正负号、小数点、百分号�
 NFC 和语种空白处理，保留大小写、标点、全角形式及数字原文。配对结果同时提供主/辅助
 绝对百分点差值、净错误数及逐句新增/减少错误分别求和和 S/D/I，避免增减相抵掩盖差异。
 旧 v1 提案及历史结果保留，不跨规范直接比较。
-M4 开发合同允许用固定 v2 开展 dev 测量，代码和政策实现仍须独立审查；质量预算未批准，
-不得据开发结果放行正式 holdout 或完整 ASR 精度。
+v2 的实现和判例已按开发集口径审查。重算历史结果使用对应版本；当前字、词计数规则见下文 v4-r1。
 
 ## 数值等价新口径
 
@@ -257,7 +259,7 @@ HF输出默认用于引擎一致性对照，按语言/结构与产品分别报�
 新代码、政策、标注和四卡绑定完整实现闭包及新候选，旧candidate/accepted不授权新版本。
 修订前v3源码和结果保留；旧候选引用的live源码SHA变化后须拒绝重执行，保留旧bundle不代表它仍匹配当前源码。
 旧v2兼容路径保持；没有新增运行时数学或权重能力，无需原生重建或伪CMake开关。
-数值等价原则已确认，但实现/新结果仍待独立审查，预算、一致率阈值、关键保护范围和真实姓名风险没有因此获批。
+基于数字等价原则的 v3 修复已按所提交的技术范围复审。质量预算、关键保护范围和姓名风险另行决定。
 
 ## 字、词与混合错误率 v4
 

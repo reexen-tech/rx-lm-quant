@@ -1444,6 +1444,10 @@ static void reex_sage_launch_pv_ktile(
 
 } // namespace
 
+// The mask can advance inside a fixed, padded physical NK.
+static int reex_sage_prefix_length(ggml_backend_cuda_context & ctx, const char * mask, int mask_type,
+        size_t nb0, size_t nb1, int n_q, int nk);
+
 bool reex_sage_try_full_mm(
         ggml_backend_cuda_context & ctx,
         const ggml_tensor * src0,
@@ -1491,10 +1495,12 @@ bool reex_sage_try_full_mm(
             CUDA_CHECK(cudaStreamIsCapturing(ctx.stream(), &capture));
             const int sage_layer = reex_sage_node_layer(dst);
             const int sage_swa = reex_sage_node_swa(dst);
-            reex_sage_k_slot & kslot = reex_sage_k_slot_for(src0->data, sage_layer);
-            const bool slot_ready = kslot.k8 != nullptr && kslot.cap_nk >= cap_need &&
-                kslot.d == D && kslot.n_kv == n_kv_head && kslot.batch == n_batch;
-            const bool use_slot = capture != cudaStreamCaptureStatusActive || slot_ready;
+            // Captured launches can replay with different masks and registry occupants.
+            const bool use_slot = capture != cudaStreamCaptureStatusActive;
+            reex_sage_k_slot scratch{};
+            reex_sage_k_slot & kslot = use_slot ? reex_sage_k_slot_for(src0->data, sage_layer) : scratch;
+            const int prefix = use_slot ? reex_sage_prefix_length(
+                ctx, mask_ptr, (int) mask_type, mask_nb0, mask_nb1, n_q_mask, NK) : 0;
 
             int cap_nk = NK;
             int t_off = 0;
@@ -1511,42 +1517,31 @@ bool reex_sage_try_full_mm(
                 }
                 unsigned long long saved_hash = 0;
                 int saved_nk = 0;
-                if (reex_sage_prefix_hash_enabled() && capture != cudaStreamCaptureStatusActive && kslot.hash_pending) {
+                if (reex_sage_prefix_hash_enabled() && kslot.hash_pending) {
                     saved_hash = reex_sage_hash_collect(kslot.hash_pending, kslot.hash_ev, kslot.h_hash);
                     saved_nk = kslot.packed_nk;
                 }
-                if (capture != cudaStreamCaptureStatusActive) {
-                    reex_sage_k_slot_ensure(kslot, cap_need, D, n_kv_head, n_batch);
-                    reex_sage_reg_bind(kslot, REEX_SAGE_SLOT_FULL_K, src0->data, sage_layer, node_epoch);
-                    if (reex_sage_prefix_hash_enabled()) {
-                        reex_sage_hash_prepare(kslot.d_hash, kslot.h_hash, kslot.hash_ev);
-                        if (kslot.packed_nk > 0 && NK > kslot.packed_nk && saved_nk == kslot.packed_nk) {
-                            reex_sage_hash_queue(
-                                ctx.stream(), kslot.d_hash, kslot.h_hash, kslot.hash_ev, kslot.hash_pending,
-                                (const char *) src0->data, src0->type, 1,
-                                D, kslot.packed_nk, n_kv_head, n_batch,
-                                src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
-                            const unsigned long long now = reex_sage_hash_collect(
-                                kslot.hash_pending, kslot.hash_ev, kslot.h_hash);
-                            if (now != saved_hash) {
-                                kslot.packed_nk = 0;
-                            }
+                reex_sage_k_slot_ensure(kslot, cap_need, D, n_kv_head, n_batch);
+                reex_sage_reg_bind(kslot, REEX_SAGE_SLOT_FULL_K, src0->data, sage_layer, node_epoch);
+                if (reex_sage_prefix_hash_enabled()) {
+                    reex_sage_hash_prepare(kslot.d_hash, kslot.h_hash, kslot.hash_ev);
+                    if (kslot.packed_nk > 0 && NK > kslot.packed_nk && saved_nk == kslot.packed_nk) {
+                        reex_sage_hash_queue(
+                            ctx.stream(), kslot.d_hash, kslot.h_hash, kslot.hash_ev, kslot.hash_pending,
+                            (const char *) src0->data, src0->type, 1,
+                            D, kslot.packed_nk, n_kv_head, n_batch,
+                            src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
+                        const unsigned long long now = reex_sage_hash_collect(
+                            kslot.hash_pending, kslot.hash_ev, kslot.h_hash);
+                        if (now != saved_hash) {
+                            kslot.packed_nk = 0;
                         }
                     }
-                } else {
-                    reex_sage_reg_bind(kslot, REEX_SAGE_SLOT_FULL_K, src0->data, sage_layer, node_epoch);
                 }
                 cap_nk = kslot.cap_nk;
                 k8_ptr = kslot.k8;
                 ksc_ptr = kslot.k_scale;
-                const int prev_last = (!force && kslot.packed_nk > 0) ? kslot.packed_nk - 1 : -1;
-                const int length_act = reex_sage_pack_act(
-                    force, prev_last, NK > 0 ? NK - 1 : -1, 1, n_batch, sage_swa);
-                const int causal = length_act == REEX_SAGE_PACK_REBUILD || capture == cudaStreamCaptureStatusActive
-                    ? 1
-                    : reex_sage_prefix_causal(
-                        ctx.stream(), mask_ptr, (int) mask_type, mask_nb0, mask_nb1, n_q_mask, NK);
-                t_off = reex_sage_t_off(kslot.packed_nk, NK, force, n_batch, sage_swa, causal, 1);
+                t_off = prefix > 0 ? reex_sage_t_off(kslot.packed_nk, prefix, force, n_batch, sage_swa, 1, 1) : 0;
             }
 
             ggml_cuda_pool_alloc<float> mean_alloc(ctx.pool(), use_slot ? 1 : size_t(n_kv_head) * n_batch * D);
@@ -1585,14 +1580,14 @@ bool reex_sage_try_full_mm(
                 g_reex_sage_time.pack_k_ms += ev.stop();
             }
             if (use_slot) {
-                if (reex_sage_prefix_hash_enabled() && capture != cudaStreamCaptureStatusActive) {
+                if (reex_sage_prefix_hash_enabled()) {
                     reex_sage_hash_queue(
                         ctx.stream(), kslot.d_hash, kslot.h_hash, kslot.hash_ev, kslot.hash_pending,
                         (const char *) src0->data, src0->type, 1,
-                        D, NK, n_kv_head, n_batch,
+                        D, std::max(prefix, 0), n_kv_head, n_batch,
                         src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
                 }
-                kslot.packed_nk = NK;
+                kslot.packed_nk = std::max(prefix, 0);
             }
             {
                 reex_sage_ev ev(ctx.stream());
@@ -1686,11 +1681,12 @@ bool reex_sage_try_full_mm(
             CUDA_CHECK(cudaStreamIsCapturing(ctx.stream(), &capture));
             const int sage_layer = reex_sage_node_layer(dst);
             const int sage_swa = reex_sage_node_swa(dst);
-            reex_sage_full_slot & slot = reex_sage_full_slot_for(src0->data, sage_layer);
-            const bool slot_ready = slot.v8 != nullptr && slot.cap_nk >= cap_need &&
-                slot.dv == DV && slot.n_kv == n_kv_head && slot.batch == n_batch &&
-                slot.p_block == p_block;
-            const bool use_slot = capture != cudaStreamCaptureStatusActive || slot_ready;
+            // Captured launches can replay with different masks and registry occupants.
+            const bool use_slot = capture != cudaStreamCaptureStatusActive;
+            reex_sage_full_slot scratch{};
+            reex_sage_full_slot & slot = use_slot ? reex_sage_full_slot_for(src0->data, sage_layer) : scratch;
+            const int prefix = use_slot ? reex_sage_prefix_length(
+                ctx, mask_ptr, (int) mask_type, mask_nb0, mask_nb1, n_q_mask, NK) : 0;
 
             int cap_nk = NK;
             int n_blocks = n_blocks_nk;
@@ -1709,43 +1705,32 @@ bool reex_sage_try_full_mm(
                 }
                 unsigned long long saved_hash = 0;
                 int saved_nk = 0;
-                if (reex_sage_prefix_hash_enabled() && capture != cudaStreamCaptureStatusActive && slot.hash_pending) {
+                if (reex_sage_prefix_hash_enabled() && slot.hash_pending) {
                     saved_hash = reex_sage_hash_collect(slot.hash_pending, slot.hash_ev, slot.h_hash);
                     saved_nk = slot.packed_nk;
                 }
-                if (capture != cudaStreamCaptureStatusActive) {
-                    reex_sage_full_slot_ensure(slot, cap_need, DV, n_kv_head, n_batch, p_block);
-                    reex_sage_reg_bind(slot, REEX_SAGE_SLOT_FULL_V, src0->data, sage_layer, node_epoch);
-                    if (reex_sage_prefix_hash_enabled()) {
-                        reex_sage_hash_prepare(slot.d_hash, slot.h_hash, slot.hash_ev);
-                        if (slot.packed_nk > 0 && NK > slot.packed_nk && saved_nk == slot.packed_nk) {
-                            reex_sage_hash_queue(
-                                ctx.stream(), slot.d_hash, slot.h_hash, slot.hash_ev, slot.hash_pending,
-                                (const char *) src0->data, src0->type, v_fa_layout,
-                                DV, slot.packed_nk, n_kv_head, n_batch,
-                                src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
-                            const unsigned long long now = reex_sage_hash_collect(
-                                slot.hash_pending, slot.hash_ev, slot.h_hash);
-                            if (now != saved_hash) {
-                                slot.packed_nk = 0;
-                            }
+                reex_sage_full_slot_ensure(slot, cap_need, DV, n_kv_head, n_batch, p_block);
+                reex_sage_reg_bind(slot, REEX_SAGE_SLOT_FULL_V, src0->data, sage_layer, node_epoch);
+                if (reex_sage_prefix_hash_enabled()) {
+                    reex_sage_hash_prepare(slot.d_hash, slot.h_hash, slot.hash_ev);
+                    if (slot.packed_nk > 0 && NK > slot.packed_nk && saved_nk == slot.packed_nk) {
+                        reex_sage_hash_queue(
+                            ctx.stream(), slot.d_hash, slot.h_hash, slot.hash_ev, slot.hash_pending,
+                            (const char *) src0->data, src0->type, v_fa_layout,
+                            DV, slot.packed_nk, n_kv_head, n_batch,
+                            src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
+                        const unsigned long long now = reex_sage_hash_collect(
+                            slot.hash_pending, slot.hash_ev, slot.h_hash);
+                        if (now != saved_hash) {
+                            slot.packed_nk = 0;
                         }
                     }
-                } else {
-                    reex_sage_reg_bind(slot, REEX_SAGE_SLOT_FULL_V, src0->data, sage_layer, node_epoch);
                 }
                 cap_nk = slot.cap_nk;
                 n_blocks = cap_nk / p_block;
                 v8_ptr = slot.v8;
                 vsc_ptr = slot.v_scale;
-                const int prev_last = (!force && slot.packed_nk > 0) ? slot.packed_nk - 1 : -1;
-                const int length_act = reex_sage_pack_act(
-                    force, prev_last, NK > 0 ? NK - 1 : -1, 1, n_batch, sage_swa);
-                const int causal = length_act == REEX_SAGE_PACK_REBUILD || capture == cudaStreamCaptureStatusActive
-                    ? 1
-                    : reex_sage_prefix_causal(
-                        ctx.stream(), mask_ptr, (int) mask_type, mask_nb0, mask_nb1, n_q_mask, NK);
-                t_off = reex_sage_t_off(slot.packed_nk, NK, force, n_batch, sage_swa, causal, p_block);
+                t_off = prefix > 0 ? reex_sage_t_off(slot.packed_nk, prefix, force, n_batch, sage_swa, 1, p_block) : 0;
             }
 
             {
@@ -1756,14 +1741,14 @@ bool reex_sage_try_full_mm(
                 g_reex_sage_time.pack_v_ms += ev.stop();
             }
             if (use_slot) {
-                if (reex_sage_prefix_hash_enabled() && capture != cudaStreamCaptureStatusActive) {
+                if (reex_sage_prefix_hash_enabled()) {
                     reex_sage_hash_queue(
                         ctx.stream(), slot.d_hash, slot.h_hash, slot.hash_ev, slot.hash_pending,
                         (const char *) src0->data, src0->type, v_fa_layout,
-                        DV, NK, n_kv_head, n_batch,
+                        DV, std::max(prefix, 0), n_kv_head, n_batch,
                         src0->nb[0], src0->nb[1], src0->nb[2], src0->nb[3]);
                 }
-                slot.packed_nk = NK;
+                slot.packed_nk = std::max(prefix, 0);
             }
 
             if (NQ >= REEX_SAGE_TC_BM && NK >= REEX_SAGE_TC_BN && DV >= REEX_SAGE_TC_BN) {
@@ -1925,6 +1910,20 @@ __global__ void reex_sage_mask_span_kernel(
         *last_out = s_last[0];
         *kept_out = s_kept[0];
     }
+}
+
+static int reex_sage_prefix_length(ggml_backend_cuda_context & ctx, const char * mask, int mask_type,
+        size_t nb0, size_t nb1, int n_q, int nk) {
+    if (mask == nullptr) {
+        return nk;
+    }
+    ggml_cuda_pool_alloc<int> span(ctx.pool(), 2);
+    int host[2];
+    reex_sage_mask_span_kernel<<<1, 256, 0, ctx.stream()>>>(
+        mask, mask_type, nb0, nb1, n_q, nk, span.get(), span.get() + 1);
+    CUDA_CHECK(cudaMemcpyAsync(host, span.get(), sizeof(host), cudaMemcpyDeviceToHost, ctx.stream()));
+    CUDA_CHECK(cudaStreamSynchronize(ctx.stream()));
+    return host[1] == host[0] + 1 ? host[1] : -1;
 }
 
 int reex_sage_prefix_causal(

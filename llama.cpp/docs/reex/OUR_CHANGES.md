@@ -560,6 +560,7 @@ F16 上传，不随 `vision_bf16_pipeline` 把 mask 改成 BF16；K/V dtype 独�
 **自有文件。**
 
 - 公共头：`ggml/include/ggml-reex-sage.h`（1a per-channel V side-store 的 C API）
+- 文本 full-mm TC 按统计 mask 最后一行的连续有效前缀记录可复用长度。物理 NK 可以包含 padding；K 重打包变动后缀，V append 回到受影响的 P/V 块首，K mean 每次重扫。非连续 mask 重建。CUDA Graph 捕获时使用临时打包缓冲，使重放按当次主 KV 和 mask 计算。定向 CUDA 用例和 NumPy 参考位于 `tests/reex/glmasr-b3/`。
 - CUDA：`ggml/src/ggml-cuda/reex/reex_sage_*.cu/.cuh`，含 `reex_sage_fused_decode_1a.cu`、`reex_sage_v_pc_*.cu/.cuh/.cpp`
 - llama 上层：`src/reex/reex_sage_attention.cpp/.h`
 - 运行时关闭时，`reex_sage_tag_mm`不再给普通矩阵乘写Sage标签，修复编译ON/运行OFF的
@@ -645,7 +646,7 @@ EOM 标记，旧产物须用增强后的验证器重新检查，不能沿用旧�
 - `llm_quant/glmasr_nano/`：现代音频 converter、源/配对合同、显式 BF16 export、独立 GGUF/source verifier 和使用说明；`tokenizer_validation.py` 负责源到实际 tokenizer 内容，`model_semantics.py` 负责受支持计算语义与覆盖字段边界。
 - `llm_quant/tests/test_glmasr_audio_conversion.py`、`test_glmasr_contract.py`：完整音频映射、BF16 存储和依赖/配对身份回归；仓库根 `tests/test_glmasr_pair_validation.py` 覆盖独立解析、结构/字节和损坏/错配负例。
 - 仓库根 `tests/test_glmasr_tokenizer_validation.py`、`test_glmasr_model_semantics.py`：在源/配对摘要和权重不变时篡改实际 GGUF tokenizer/计算字段，覆盖合法描述与等效默认、错误类型及 CLI 结构化拒绝。
-- `llm_quant/glmasr_nano/metrics.py`、`data_identity.py`、`normalization_v2.json` 及 `llm_quant/tests/test_glmasr_metrics.py`：人工标签 CER/WER 的 schema v2 计分和配对；绑定预期manifest、来源、顺序、实际音频/PCM和人工参考身份。有限规范化v2使用NFC、明确全半角/引号映射、ASCII英文大小写及保护数字的句读白名单，保留原样辅助结果；旧v1提案/结果保留。重复序列化身份严格比较类型，必需实现/Unicode/政策/代码身份不可缺失。按split/语言/子集汇总主/辅助S/D/I、可大于1的rate及配对新增/减少错误数；模型/预测可不同。政策已由M4开发合同确认，实际代码待审，质量预算未批准。
+- `llm_quant/glmasr_nano/metrics.py`、`data_identity.py`、`normalization_v2.json` 及 `llm_quant/tests/test_glmasr_metrics.py`：人工标签 CER/WER 的 schema v2 计分和配对；绑定预期manifest、来源、顺序、实际音频/PCM和人工参考身份。有限规范化v2使用NFC、明确全半角/引号映射、ASCII英文大小写及保护数字的句读白名单，保留原样辅助结果；旧v1提案/结果保留。重复序列化身份严格比较类型，必需实现/Unicode/政策/代码身份不可缺失。按split/语言/子集汇总主/辅助S/D/I、可大于1的rate及配对新增/减少错误数；模型/预测可不同。v2 实现与判例已按开发集口径审查。
 - `llm_quant/glmasr_nano/numeric_equivalence.py`、`normalization_v3.json`、`metrics_v3.py`、`critical_spans_v3.py`：
   显式离线数值等价版本，使用精确有理数、类型/单位和局部歧义保留；人工标签、HF/native一致性和关键span共用typed单位。
   `v3-numeric-r1`对中文单位增加有限数量语境，拒绝将词内形似单位前缀直接当量值；原始有符号/带单位列表及畸形小数在v2句读处理前局部保留。
@@ -658,7 +659,7 @@ EOM 标记，旧产物须用增强后的验证器重新检查，不能沿用旧�
   无法证明的冲突局部字面保留为unsupported，不让合法MER数量表达因内部候选重叠异常，也不伪造未输出候选的canonical坐标。
   原始/v2/新文本、单位分母/对齐/解析依据及未支持片段均保留，旧v2源码和默认行为不变。
   `acceptance`通过bundle.evaluation_version显式选择，并核对完整实现闭包、迁移标注及新四卡身份；原生数学/权重/二进制不改。
-  新实现及基于冻结dev输出的重算待审，不自批预算、一致率阈值、姓名风险或holdout。
+  v4-r1 计数修复及其冻结开发结果的重算已通过该修复范围的独立复验。质量预算、姓名风险与正式留出集仍单独处理。
 - `llm_quant/glmasr_nano/acceptance/`：独立正式合同、HF worker、全覆盖计分/逐occurrence关键
   消费者及无加载计划入口。复用已审有限规范化、身份和对齐核心；批准、真实确认来源、
   预算/姓名事实与风险、独立审查、数据/标注/模型/代码/构建/配置任一缺失或变化均拒绝。
@@ -686,9 +687,12 @@ EOM 标记，旧产物须用增强后的验证器重新检查，不能沿用旧�
 **做什么。** 通用能力选项 `REEX_AUDIO_ADAPTERS` 默认 OFF，隔离新增音频 loader 和
 计算图适配模块。当前实现现代 GLM-ASR 的 BF16 存储验证、Conv1d、LayerNorm、精确
 GELU、partial split-half RoPE、全窗口非因果 attention、四帧 stack 和两层 projector。
-RoPE 频率按源公式分别做 F32 power 和 reciprocal；旋转表显式选择准确 sin/cos。
-CUDA attention 显式选择 F32 warp softmax；仿射 LayerNorm 使用源顺序 Welford 统计和
-FMA。它们通过私有 op 参数标记选择，普通节点保留既有路径；未扩展公开 op/type ABI。
+RoPE 频率按源公式分别做 F32 power 和 reciprocal。音频图按既有 `GGML_REEX_LUT`
+构建选项选择旋转表的 sin/cos，以及专用 CUDA softmax 和 LayerNorm 中的非线性运算。
+开启时 softmax 的指数与每项归一化除法、LayerNorm 的指定除法与平方根倒数使用 REEX 实现；
+关闭时使用精确对照路径。专用 softmax 保留原 warp 规约，LayerNorm 保留 Welford 统计、
+FMA 和仿射变换顺序。GELU_ERF 使用原生 erf。带私有标记的节点在 CUDA 图提交入口校验算法编号；
+普通节点继续使用各自的分发路径，公开 op/type ABI 沿用原定义。
 激活使用 F32 临时容器，在 HF 对应边界显式 BF16 RNE；H200 GEMM 使用 BF16 操作数
 与 F32 累加，LayerNorm/非线性等在 F32 容器中计算，并非全链路 BF16 算子。
 未选择量化时权重保持 BF16，不覆盖旧 GLMA 的绝对位置、额外 norm 或 BOI/EOI 行为。
@@ -784,13 +788,13 @@ sidecar 与 F32 scale，small-query 路径按当前实现动态定点计算。�
 由独立 `reference_execution_profile` 如实记录，不能将其标成执行产品 REEX 数学。
 两独立评测 target 的 CMake 局部定义暴露实际构建 flags；Sage scheduler ask 图观察记录
 layer/kind/epoch/shape/type，结合真实 CUDA trace 证明路径，不把图观察或去重日志行数当
-逐层 GPU hit 计数。音频 encoder 原有 precise RoPE/F32 softmax/GELU_ERF 仍走专用路径，
-全局 LUT 开关不自动替换这些模型专用数学。BF16 pipeline 编译开启也不代表所有模型
-启用逐步舍入：本 checkpoint 导出为 `llama`，其图未设置默认 false 的
-`reex_bf16_pipeline`，共享 step-cast 仍不生效；音频自有显式 BF16 边界另计。
-该组记录既有开关的实际语义，不证明物理硬件的全图逐步 BF16 位级等价。
-产品数值测量与结构参考单列，正式 holdout
-和产品打包/发布不由该评测组授权。
+逐层 GPU hit 计数。
+
+历史 v1 构建导出的 LLAMA 图没有启用共享 BF16 舍入，音频旋转表和专用规约使用原精确路径。
+当前 LLAMA 图直接随 `GGML_REEX_BF16_PIPELINE` 启用指定边界的舍入；v2 配置记录这一变化。
+v3 同时记录上述音频 LUT 行为。文本和音频评测分别校验所属配置及实际构建能力。
+配置标识用于标注和核验一次测量，计算路径由构建与运行设置决定。
+各版本的比较方式见[量化与评测说明](GLM_ASR_NANO.md)。
 
 新增自有`reex_acceptance_permit.{h,cpp}`仅静态编入该独立工具，沿用默认OFF的通用能力；
 `tools/mtmd/CMakeLists.txt`只增加受控源登记。显式`--acceptance-permit`验证结构化确认链、
