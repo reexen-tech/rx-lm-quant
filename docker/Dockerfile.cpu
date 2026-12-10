@@ -29,11 +29,12 @@ COPY scripts/package_native.sh /opt/rx-lm-quant-src/scripts/package_native.sh
 
 RUN RX_LM_QUANT_VERSION="${RX_LM_QUANT_VERSION}" ./scripts/package_native.sh
 
-COPY VERSION README.md pyproject.toml /opt/rx-lm-quant-src/
+COPY README.md pyproject.toml /opt/rx-lm-quant-src/
 COPY quant_pipeline /opt/rx-lm-quant-src/quant_pipeline
 COPY scripts/build_wheel.sh /opt/rx-lm-quant-src/scripts/build_wheel.sh
 
-RUN ./scripts/build_wheel.sh \
+RUN printf '%s\n' "${RX_LM_QUANT_VERSION}" > VERSION \
+    && ./scripts/build_wheel.sh \
     && cd /opt/project-artifacts \
     && find native wheels -maxdepth 2 -type f -print0 \
         | sort -z \

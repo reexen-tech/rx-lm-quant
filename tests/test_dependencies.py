@@ -7,6 +7,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,7 +58,7 @@ class DependencyConfigurationTest(unittest.TestCase):
         )
 
     def test_project_version_is_semver(self) -> None:
-        self.assertEqual("1.0.0", dependencies.load_project_version())
+        self.assertRegex(dependencies.load_project_version(), r"^[0-9]+\.[0-9]+\.[0-9]+$")
 
     def test_cpu_is_optional_in_bake_groups(self) -> None:
         bake = dependencies.render_bake(self.matrix)
@@ -87,6 +88,10 @@ class DependencyConfigurationTest(unittest.TestCase):
 
     def test_generated_artifacts_are_current(self) -> None:
         dependencies.check_generated_artifacts(self.matrix)
+
+    def test_generated_artifacts_do_not_read_product_version(self) -> None:
+        with patch.object(dependencies, "load_project_version", side_effect=AssertionError("read VERSION")):
+            dependencies.check_generated_artifacts(self.matrix)
 
     def test_variant_locks_are_complete(self) -> None:
         for name in self.matrix["variants"]:
