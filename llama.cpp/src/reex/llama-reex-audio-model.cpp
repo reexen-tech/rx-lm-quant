@@ -3,11 +3,37 @@
 #ifdef REEX_AUDIO_ADAPTERS
 
 #include "../llama-model.h"
+#include "llama-reex-glmasr-quant.h"
+#include "gguf.h"
 
 #include <array>
 #include <map>
 #include <stdexcept>
 #include <string>
+
+void llama_reex_glmasr_validate_text_metadata(const gguf_context * metadata) {
+    const int64_t role = gguf_find_key(metadata, "reex.glmasr.role");
+    if (role < 0 || gguf_get_kv_type(metadata, role) != GGUF_TYPE_STRING ||
+            std::string(gguf_get_val_str(metadata, role)) != "text") {
+        return;
+    }
+    const int64_t scale = gguf_find_key(metadata, GLMASR_SCALE_DTYPE);
+    // Legacy Q64 text has no declaration; an ARRAY declaration is still present.
+    if (scale < 0) {
+        return;
+    }
+    const gguf_type type = gguf_get_kv_type(metadata, scale);
+    const int64_t storage = gguf_find_key(metadata, "reex.glmasr.storage_dtype");
+    const std::string format = storage >= 0 && gguf_get_kv_type(metadata, storage) == GGUF_TYPE_STRING
+        ? gguf_get_val_str(metadata, storage) : "";
+    if ((format != "q8_0_64" && format != "q4_0_64") || type != GGUF_TYPE_STRING ||
+            std::string(gguf_get_val_str(metadata, scale)) != "bf16") {
+        throw std::runtime_error(std::string("incompatible text Q64 scale dtype: ") + GLMASR_SCALE_DTYPE +
+            " (GGUF type " + gguf_type_name(type) +
+            (type == GGUF_TYPE_STRING ? ", value '" + std::string(gguf_get_val_str(metadata, scale)) + "'" : "") +
+            "): expected STRING 'bf16' for Q8_0_64/Q4_0_64 text; current storage '" + format + "'");
+    }
+}
 
 void llama_reex_glmasr_validate_text_storage(const llama_model * model, const char * storage) {
     const auto invalid = [](const std::string & message) {

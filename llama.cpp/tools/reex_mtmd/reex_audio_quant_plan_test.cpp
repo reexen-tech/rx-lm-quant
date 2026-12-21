@@ -9,6 +9,7 @@
 #include "../../vendor/hash/hash.h"
 
 #include <array>
+#include <cstdio>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -17,6 +18,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "../../src/reex/llama-reex-glmasr-quant.h"
 
 namespace {
 
@@ -46,6 +49,23 @@ void require(bool condition, const std::string & reason) {
     if (!condition) {
         throw std::runtime_error(reason);
     }
+}
+
+void check_extent_without_reading(const gguf_context * metadata, const char * path) {
+    struct seek_only_file : std::filebuf {
+        std::streamsize xsgetn(char *, std::streamsize) override {
+            throw std::runtime_error("extent check read the weight data");
+        }
+        int_type underflow() override {
+            throw std::runtime_error("extent check read the weight data");
+        }
+    } file;
+    require(file.open(path, std::ios::in | std::ios::binary) != nullptr, "cannot open audio GGUF");
+    std::istream source(&file);
+    source.exceptions(std::ios::badbit);
+    source.seekg(17);
+    reex_glmasr_nano_validate_payload_extent(metadata, source);
+    require(source.tellg() == std::streampos(17), "extent check moved read position");
 }
 
 std::vector<std::string> array(const gguf_context * metadata, const char * field) {
@@ -123,11 +143,129 @@ struct checks {
     }
 };
 
+int text_scale_matrix(const char * audio_path, const char * text_path, const std::string & output_prefix) {
+    model_metadata audio(audio_path);
+    reex_glmasr_nano_validate(audio.metadata, audio.tensors);
+    std::ifstream audio_payload(audio_path, std::ios::binary);
+    reex_glmasr_nano_validate_payload_extent(audio.metadata, audio_payload);
+    model_metadata source(text_path);
+    const size_t payload_offset = gguf_get_data_offset(source.metadata);
+    std::ifstream original(text_path, std::ios::binary | std::ios::ate);
+    require(original.good(), "cannot open source text payload");
+    const size_t payload_bytes = static_cast<size_t>(original.tellg()) - payload_offset;
+    original.seekg(payload_offset);
+    const std::string payload_sha256 = hash_sha256_hex(original, payload_bytes);
+    const std::string storage = gguf_get_val_str(source.metadata,
+        gguf_find_key(source.metadata, "reex.glmasr.storage_dtype"));
+    struct scale_case {
+        const char * name;
+        bool valid_q64;
+        std::function<void(gguf_context *)> set;
+    };
+    const std::vector<scale_case> cases {
+        {"absent", true, [](gguf_context * ctx) { gguf_remove_key(ctx, GLMASR_SCALE_DTYPE); }},
+        {"string-bf16", true, [](gguf_context * ctx) { gguf_set_val_str(ctx, GLMASR_SCALE_DTYPE, "bf16"); }},
+        {"string-fp16", false, [](gguf_context * ctx) { gguf_set_val_str(ctx, GLMASR_SCALE_DTYPE, "fp16"); }},
+        {"string-empty", false, [](gguf_context * ctx) { gguf_set_val_str(ctx, GLMASR_SCALE_DTYPE, ""); }},
+        {"string-other", false, [](gguf_context * ctx) { gguf_set_val_str(ctx, GLMASR_SCALE_DTYPE, "BF16"); }},
+        {"array-bf16", false, [](gguf_context * ctx) {
+            const char * values[] = {"bf16"}; gguf_set_arr_str(ctx, GLMASR_SCALE_DTYPE, values, 1);
+        }},
+        {"array-fp16", false, [](gguf_context * ctx) {
+            const char * values[] = {"fp16"}; gguf_set_arr_str(ctx, GLMASR_SCALE_DTYPE, values, 1);
+        }},
+        {"array-empty", false, [](gguf_context * ctx) { gguf_set_arr_str(ctx, GLMASR_SCALE_DTYPE, nullptr, 0); }},
+        {"array-u32", false, [](gguf_context * ctx) {
+            const uint32_t value = 1; gguf_set_arr_data(ctx, GLMASR_SCALE_DTYPE, GGUF_TYPE_UINT32, &value, 1);
+        }},
+        {"bool", false, [](gguf_context * ctx) { gguf_set_val_bool(ctx, GLMASR_SCALE_DTYPE, true); }},
+        {"u8", false, [](gguf_context * ctx) { gguf_set_val_u8(ctx, GLMASR_SCALE_DTYPE, 1); }},
+        {"i8", false, [](gguf_context * ctx) { gguf_set_val_i8(ctx, GLMASR_SCALE_DTYPE, -1); }},
+        {"u16", false, [](gguf_context * ctx) { gguf_set_val_u16(ctx, GLMASR_SCALE_DTYPE, 1); }},
+        {"i16", false, [](gguf_context * ctx) { gguf_set_val_i16(ctx, GLMASR_SCALE_DTYPE, -1); }},
+        {"u32", false, [](gguf_context * ctx) { gguf_set_val_u32(ctx, GLMASR_SCALE_DTYPE, 1); }},
+        {"i32", false, [](gguf_context * ctx) { gguf_set_val_i32(ctx, GLMASR_SCALE_DTYPE, -1); }},
+        {"u64", false, [](gguf_context * ctx) { gguf_set_val_u64(ctx, GLMASR_SCALE_DTYPE, 1); }},
+        {"i64", false, [](gguf_context * ctx) { gguf_set_val_i64(ctx, GLMASR_SCALE_DTYPE, -1); }},
+        {"f32", false, [](gguf_context * ctx) { gguf_set_val_f32(ctx, GLMASR_SCALE_DTYPE, 1.0f); }},
+        {"f64", false, [](gguf_context * ctx) { gguf_set_val_f64(ctx, GLMASR_SCALE_DTYPE, 1.0); }},
+    };
+    ggml_backend_load_all();
+    llama_backend_init();
+    checks check;
+    for (const auto & item : cases) {
+        check.test(std::string("text-scale-") + storage + "-" + item.name, [&] {
+            model_metadata fixture(text_path);
+            item.set(fixture.metadata);
+            const std::string path = output_prefix + "-" + item.name + ".gguf";
+            require(!std::ifstream(path).good(), "fixture output already exists: " + path);
+            require(gguf_write_to_file(fixture.metadata, path.c_str(), true), "cannot write fixture metadata");
+            original.clear();
+            original.seekg(payload_offset);
+            {
+                std::ofstream output(path, std::ios::binary | std::ios::app);
+                output << original.rdbuf();
+                require(output.good(), "cannot copy complete text payload");
+            }
+            model_metadata readback(path.c_str());
+            std::ifstream payload(path, std::ios::binary | std::ios::ate);
+            const size_t new_offset = gguf_get_data_offset(readback.metadata);
+            require(static_cast<size_t>(payload.tellg()) == new_offset + payload_bytes, "fixture payload extent differs");
+            payload.seekg(new_offset);
+            const std::string digest = hash_sha256_hex(payload, payload_bytes);
+            require(digest == payload_sha256, "fixture changed full weight region");
+            std::cout << "FIXTURE " << path << " payload_sha256=" << digest << '\n';
+            const int64_t scale = gguf_find_key(readback.metadata, GLMASR_SCALE_DTYPE);
+            const bool accept = scale < 0 || (storage != "bf16" && item.valid_q64);
+            const std::string type = scale < 0 ? "absent" : gguf_type_name(gguf_get_kv_type(readback.metadata, scale));
+            std::string messages;
+            llama_log_set([](ggml_log_level, const char * text, void * user) {
+                static_cast<std::string *>(user)->append(text);
+                std::fputs(text, stderr);
+            }, &messages);
+            llama_model_params params = llama_model_default_params();
+            params.n_gpu_layers = 0;
+            std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
+                llama_model_load_from_file(path.c_str(), params), llama_model_free);
+            llama_log_set(nullptr, nullptr);
+            if (model) {
+                try {
+                    reex_glmasr_nano_validate_text_pair(audio_path, model.get());
+                } catch (const std::runtime_error & error) {
+                    messages += error.what();
+                    model.reset();
+                }
+            }
+            if (accept) {
+                require(model != nullptr, "valid text scale declaration rejected: " + messages);
+            } else {
+                require(model == nullptr, "invalid text scale declaration accepted");
+                require(messages.find(std::string("incompatible text Q64 scale dtype: ") + GLMASR_SCALE_DTYPE) != std::string::npos,
+                        "missing scale-specific rejection: " + messages);
+                require(messages.find("GGUF type " + type) != std::string::npos, "missing incompatible GGUF type");
+            }
+        });
+    }
+    std::cout << "text scale matrix: " << check.passed << " passed, " << check.failed << " failed\n";
+    return check.failed ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char ** argv) {
+    if (argc == 5 && std::string(argv[3]) == "--text-scale-matrix") {
+        try {
+            return text_scale_matrix(argv[1], argv[2], argv[4]);
+        } catch (const std::exception & error) {
+            std::cerr << error.what() << '\n';
+            return 2;
+        }
+    }
     if (argc == 4 && std::string(argv[3]) == "--full-text-pair") {
         try {
+            model_metadata audio(argv[1]);
+            reex_glmasr_nano_validate(audio.metadata, audio.tensors);
+            check_extent_without_reading(audio.metadata, argv[1]);
             ggml_backend_load_all();
             llama_backend_init();
             llama_model_params params = llama_model_default_params();
@@ -144,7 +282,7 @@ int main(int argc, char ** argv) {
         }
     }
     if (argc != 3) {
-        std::cerr << "usage: reex-audio-quant-plan-test Q64_AUDIO_GGUF TEXT_GGUF [--full-text-pair]\n";
+        std::cerr << "usage: reex-audio-quant-plan-test AUDIO_GGUF TEXT_GGUF [--full-text-pair | --text-scale-matrix OUTPUT_PREFIX]\n";
         return 2;
     }
     checks check;
@@ -197,12 +335,9 @@ int main(int argc, char ** argv) {
             });
         });
     }
-    check.test("all-real-payload-sha256-and-stream-position", [&] {
+    check.test("real-payload-extent-without-weight-reads", [&] {
         model_metadata audio(audio_path);
-        std::ifstream source(audio_path, std::ios::binary);
-        source.seekg(17);
-        reex_glmasr_nano_validate_payload_extent(audio.metadata, source);
-        require(source.tellg() == std::streampos(17), "payload verifier moved read position");
+        check_extent_without_reading(audio.metadata, audio_path);
     });
     auto mutate = [&](const std::string & name, const std::function<void(model_metadata &)> & action) {
         check.reject(name, [&] {
@@ -306,8 +441,7 @@ int main(int argc, char ** argv) {
     mutate("retained-tensor-cannot-have-strict-flag", [&](model_metadata & audio) {
         ggml_get_tensor(audio.tensors, "a.conv1d.1.bias")->flags |= GGML_TENSOR_FLAG_REEX_VISION_Q64;
     });
-    check.reject("different-current-payload-with-valid-plan-digest", [&] {
-        model_metadata audio(audio_path);
+    mutate("changed-payload-digest-with-stale-plan-digest", [&](model_metadata & audio) {
         auto values = array(audio.metadata, "payload_sha256");
         const auto types = array(audio.metadata, "tensor_types");
         for (size_t row = 0; row < values.size(); ++row) {
@@ -317,10 +451,6 @@ int main(int argc, char ** argv) {
             }
         }
         set_array(audio.metadata, "payload_sha256", values);
-        update_digest(audio.metadata);
-        reex_glmasr_nano_validate(audio.metadata, audio.tensors);
-        std::ifstream source(audio_path, std::ios::binary);
-        reex_audio_quant_plan_validate_payload(audio.metadata, source);
     });
     check.reject("wrong-text-source-pair", [&] {
         model_metadata audio(audio_path);

@@ -19,6 +19,7 @@
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 #include "llama-reex-custom.h"
+#include "reex/llama-reex-audio-model.h"
 
 #include "llama.h"
 #include "models/models.h"
@@ -1379,6 +1380,10 @@ void llama_model_base::load_stats(llama_model_loader & ml) {
 
 void llama_model_base::load_hparams(llama_model_loader & ml) {
     const gguf_context * ctx = ml.metadata;
+
+#ifdef REEX_AUDIO_ADAPTERS
+    llama_reex_glmasr_validate_text_metadata(ctx);
+#endif
 
     // get metadata as string
     for (int i = 0; i < gguf_get_n_kv(ctx); i++) {

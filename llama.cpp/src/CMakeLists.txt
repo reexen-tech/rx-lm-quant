@@ -83,6 +83,13 @@ endif()
 if (GGML_USE_REEX_Q64)
     target_compile_definitions(llama PRIVATE GGML_USE_REEX_Q64)
 endif()
+# === REEX BEGIN: GLM-ASR file metadata for the offline quantizer ===
+target_sources(llama PRIVATE reex/llama-reex-glmasr-quant.cpp)
+target_link_libraries(llama PRIVATE vendor::hash)
+if (GGML_REEX_BF16_SCALE)
+    set_property(SOURCE reex/llama-reex-glmasr-quant.cpp APPEND PROPERTY COMPILE_DEFINITIONS GGML_REEX_BF16_SCALE)
+endif()
+# === REEX END ===
 # === REEX BEGIN: verify loaded text storage for modern audio pairs ===
 if (REEX_AUDIO_ADAPTERS)
     target_compile_definitions(llama PRIVATE REEX_AUDIO_ADAPTERS)

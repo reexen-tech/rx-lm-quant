@@ -1,9 +1,11 @@
 """Audio Q64 format tests use tiny descriptor-driven models and literal blocks."""
 
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 
@@ -11,12 +13,11 @@ import gguf
 import numpy as np
 import torch
 
-from llm_quant.glmasr_nano.audio_quant import (
-    describe_audio_tensors, export_audio_q8, export_audio_q4, metadata_values, read_audio_gguf,
-    reference_q8_payload, reference_q4_payload, verify_audio_export,
+from llm_quant.glmasr_nano.verify_audio_quant import (
+    describe_audio_tensors, read_audio_gguf, reference_q8_payload, reference_q4_payload, verify_audio_weights,
 )
 from llm_quant.glmasr_nano.audio_quant_plan import AudioQuantPlan, AudioTensorPlan, PREFIX
-from llm_quant.glmasr_nano.contract import _digest, pair_metadata_keys, sha256_file
+from llm_quant.glmasr_nano.contract import _digest, pair_metadata_keys
 from llm_quant.gptq.q8_0_64 import (
     dequantize_q8_0_64, pack_q8_0_64 as pack_codes, quantize_with_scales, unpack_q8_0_64,
 )
@@ -71,20 +72,6 @@ def write_fixture(path, metadata, tensors):
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()
     writer.close()
-
-
-def create_fixture_pair(root):
-    audio, text = root / "audio-bf16.gguf", root / "text-bf16.gguf"
-    metadata = fixture_metadata() | source_pair_metadata("audio")
-    tensors = []
-    for index, (name, description) in enumerate(sorted(describe_audio_tensors(metadata).items())):
-        values = (torch.arange(np.prod(description.shape), dtype=torch.float32).reshape(tuple(reversed(description.shape))) % 251 - 125) / (127 + index)
-        bits = values.to(torch.bfloat16).view(torch.uint16).numpy()
-        tensors.append((name, bits, gguf.GGMLQuantizationType.BF16))
-    write_fixture(audio, metadata, tensors)
-    write_fixture(text, {"general.architecture": "llama", "general.file_type": 32} | source_pair_metadata("text"),
-                  [("token_embd.weight", np.zeros((2, 64), dtype=np.uint16), gguf.GGMLQuantizationType.BF16)])
-    return audio, text
 
 
 class AudioQ8PackTests(unittest.TestCase):
@@ -270,84 +257,76 @@ class AudioQ4PackTests(unittest.TestCase):
                 reference_q4_payload(values.view(torch.uint16).numpy())
 
 
-class AudioExportTests(unittest.TestCase):
-    def test_full_q4_direct_export_and_all_tensor_oracle(self):
-        torch.set_num_threads(2)
+class AudioReadbackTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("LLAMA_QUANTIZE_BIN"), "set LLAMA_QUANTIZE_BIN to a BF16-scale Q64 build")
+    def test_public_cli_quantizes_an_audio_file_on_its_own(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            source_audio, source_text = create_fixture_pair(root)
-            kwargs = {"expected_audio_sha256": sha256_file(source_audio), "expected_text_sha256": sha256_file(source_text)}
-            report = export_audio_q4(source_audio, source_text, root / "q4", **kwargs)
-            self.assertEqual(report["dtype_counts"], {"Q4_0_64": 14, "BF16": 26})
-            self.assertTrue(all(row["independent_payload_match"] for row in report["tensors"]))
-            artifact = Path(report["artifact"]["path"])
-            plan = AudioQuantPlan.from_metadata(metadata_values(read_audio_gguf(artifact)))
-            self.assertEqual(plan.mode, "w4a8")
-            for case in ("payload-bit", "truncate", "overlap", "unaligned", "type", "shape"):
-                candidate = root / (case + ".gguf")
-                shutil.copy2(artifact, candidate)
-                reader = read_audio_gguf(candidate)
-                tensor = next(item for item in reader.tensors if item.tensor_type == gguf.GGMLQuantizationType.Q4_0_64
-                              and item.data_offset > reader.data_offset)
-                with candidate.open("r+b") as stream:
-                    if case == "payload-bit":
-                        stream.seek(tensor.data_offset + 3)
-                        stream.write(bytes([int(tensor.data.view(np.uint8).reshape(-1)[3]) ^ 1]))
-                    elif case == "truncate":
-                        stream.truncate(reader.tensors[-1].data_offset + reader.tensors[-1].n_bytes - 1)
-                    else:
-                        part = tensor.field.parts[5 if case in ("overlap", "unaligned") else 4 if case == "type" else 3]
-                        stream.seek(part.ctypes.data - reader.data.ctypes.data)
-                        stream.write(struct.pack("<Q", 0 if case == "overlap" else 1) if case in ("overlap", "unaligned") else
-                                     struct.pack("<I", int(gguf.GGMLQuantizationType.Q8_0_64)) if case == "type" else struct.pack("<Q", int(tensor.shape[0]) + 1))
-                with self.subTest(case=case), self.assertRaises(ValueError):
-                    verify_audio_export(source_audio, source_text, candidate, **kwargs)
+            source = root / "source.gguf"
+            metadata = fixture_metadata(1) | source_pair_metadata("audio")
+            tensors = []
+            for name, spec in describe_audio_tensors(metadata).items():
+                values = np.arange(np.prod(spec.shape), dtype=np.float32) % 29 - 14
+                bits = (values.view(np.uint32) >> 16).astype(np.uint16).reshape(spec.shape[::-1])
+                tensors.append((name, bits, gguf.GGMLQuantizationType.BF16))
+            write_fixture(source, metadata, tensors)
+            for kind in ("Q8_0_64", "Q4_0_64"):
+                output = root / (kind + ".gguf")
+                subprocess.run([os.environ["LLAMA_QUANTIZE_BIN"], "--pure", source, output, kind],
+                               check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env=os.environ | {"CUDA_VISIBLE_DEVICES": ""})
+                self.assertEqual(verify_audio_weights(source, output), {kind: 8, "BF16": 17})
 
-    def test_full_direct_export_readback_and_physical_negative_cases(self):
-        torch.set_num_threads(2)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source_audio, source_text = create_fixture_pair(root)
-            audio_sha, text_sha = sha256_file(source_audio), sha256_file(source_text)
-            kwargs = {"expected_audio_sha256": audio_sha, "expected_text_sha256": text_sha}
-            report = export_audio_q8(source_audio, source_text, root / "output", **kwargs)
-            self.assertEqual(report["dtype_counts"], {"Q8_0_64": 14, "BF16": 26})
-            self.assertEqual(report["tensor_count"], 40)
-            self.assertTrue(all(row["independent_payload_match"] for row in report["tensors"]))
-            artifact = Path(report["artifact"]["path"])
-            plan = AudioQuantPlan.from_metadata(metadata_values(read_audio_gguf(artifact)))
-            self.assertEqual(plan.digest, report["plan_sha256"])
-            self.assertEqual(sha256_file(source_audio), audio_sha)
-            self.assertEqual(sha256_file(source_text), text_sha)
-            with self.assertRaises(FileExistsError):
-                export_audio_q8(source_audio, source_text, root / "output", **kwargs)
-            with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
-                verify_audio_export(source_audio, source_text, artifact, expected_audio_sha256="0" * 64, expected_text_sha256=text_sha)
-            for case in ("payload-bit", "truncate", "overlap", "unaligned", "type", "shape"):
-                candidate = root / (case + ".gguf")
-                shutil.copy2(artifact, candidate)
-                reader = read_audio_gguf(candidate)
-                tensor = reader.tensors[1]
-                with candidate.open("r+b") as stream:
-                    if case == "payload-bit":
-                        stream.seek(tensor.data_offset + 3)
-                        stream.write(bytes([int(tensor.data.view(np.uint8).reshape(-1)[3]) ^ 1]))
-                    elif case == "truncate":
-                        stream.truncate(reader.tensors[-1].data_offset + reader.tensors[-1].n_bytes - 1)
-                    else:
-                        part = tensor.field.parts[5 if case in ("overlap", "unaligned") else 4 if case == "type" else 3]
-                        stream.seek(part.ctypes.data - reader.data.ctypes.data)
-                        stream.write(struct.pack("<Q", 0 if case == "overlap" else 1) if case in ("overlap", "unaligned") else
-                                     struct.pack("<I", int(gguf.GGMLQuantizationType.F16)) if case == "type" else struct.pack("<Q", int(tensor.shape[0]) + 1))
-                with self.subTest(case=case), self.assertRaises(ValueError):
-                    verify_audio_export(source_audio, source_text, candidate, **kwargs)
-            bad_audio = root / "wrong-source.gguf"
-            metadata = fixture_metadata() | source_pair_metadata("audio")
-            metadata["reex.glmasr.source_sha256"] = "9" * 64
-            source = read_audio_gguf(source_audio)
-            write_fixture(bad_audio, metadata, [(item.name, item.data, item.tensor_type) for item in source.tensors])
-            with self.assertRaisesRegex(ValueError, "Mismatched|pair ID"):
-                export_audio_q8(bad_audio, source_text, root / "wrong-source-output", expected_audio_sha256=sha256_file(bad_audio), expected_text_sha256=text_sha)
+    def test_literal_zero_files_and_physical_corruption(self):
+        for kind, block in (("Q8_0_64", bytes(66)), ("Q4_0_64", b"\x00\x80" + bytes(32))):
+            with tempfile.TemporaryDirectory() as directory, self.subTest(kind=kind):
+                root = Path(directory)
+                source, artifact = root / "source.gguf", root / "quantized.gguf"
+                metadata = fixture_metadata(1) | source_pair_metadata("audio")
+                originals, packed = [], []
+                for name, spec in describe_audio_tensors(metadata).items():
+                    shape = tuple(reversed(spec.shape))
+                    raw = np.zeros(shape, dtype=np.uint16)
+                    originals.append((name, raw, gguf.GGMLQuantizationType.BF16))
+                    if spec.quantize:
+                        raw = np.tile(np.frombuffer(block, dtype=np.uint8), (shape[0], shape[1] // 64))
+                    packed.append((name, raw, gguf.GGMLQuantizationType[kind if spec.quantize else "BF16"]))
+                write_fixture(source, metadata, originals)
+                # Literal zero blocks have one known representation per target type.
+                digest = hashlib.sha256()
+                for _, raw, _ in packed:
+                    digest.update(raw.tobytes())
+                    digest.update(bytes((-raw.nbytes) % 32))
+                metadata.update({
+                    "general.file_type": int(gguf.LlamaFileType["MOSTLY_" + kind]),
+                    "reex.glmasr.storage_dtype": kind.lower(), "reex.glmasr.source_storage_dtype": "bf16",
+                    "reex.glmasr.audio.weight_storage": kind + "+BF16",
+                    "reex.glmasr.quant.scale_dtype": "bf16", "reex.glmasr.audio.payload_sha256": digest.hexdigest(),
+                })
+                write_fixture(artifact, metadata, packed)
+                counts = verify_audio_weights(source, artifact)
+                self.assertEqual(counts, {kind: 8, "BF16": 17})
+                for case in ("payload-bit", "truncate", "overlap", "unaligned", "type", "shape"):
+                    candidate = root / (case + ".gguf")
+                    shutil.copyfile(artifact, candidate)
+                    reader = read_audio_gguf(candidate)
+                    tensor = next(t for t in reader.tensors if t.tensor_type.name == kind and t.data_offset > reader.data_offset)
+                    with candidate.open("r+b") as stream:
+                        if case == "payload-bit":
+                            stream.seek(tensor.data_offset + 3)
+                            stream.write(b"\x01")
+                        elif case == "truncate":
+                            stream.truncate(reader.tensors[-1].data_offset + reader.tensors[-1].n_bytes - 1)
+                        else:
+                            index, fmt, value = {
+                                "overlap": (5, "<Q", 0), "unaligned": (5, "<Q", 1),
+                                "type": (4, "<I", int(gguf.GGMLQuantizationType.F16)),
+                                "shape": (3, "<Q", int(tensor.shape[0]) + 1),
+                            }[case]
+                            stream.seek(tensor.field.parts[index].ctypes.data - reader.data.ctypes.data)
+                            stream.write(struct.pack(fmt, value))
+                    with self.subTest(case=case), self.assertRaises(ValueError):
+                        verify_audio_weights(source, candidate)
 
 
 if __name__ == "__main__":

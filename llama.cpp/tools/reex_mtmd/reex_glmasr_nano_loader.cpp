@@ -5,6 +5,7 @@
 #include "clip-model.h"
 #include "reex_audio_quant_plan.h"
 #include "../../src/llama-reex-ftype.h"
+#include "../../src/reex/llama-reex-glmasr-quant.h"
 #include "gguf.h"
 #include "hash/hash.h"
 
@@ -153,21 +154,48 @@ std::map<std::string, shape> expected_tensors() {
 
 } // namespace
 
+std::string reex_glmasr_nano_audio_storage(const gguf_context * metadata) {
+    metadata_contract check { metadata, {} };
+    const uint32_t ftype = gguf_get_val_u32(metadata, check.key("general.file_type", GGUF_TYPE_UINT32));
+    const bool legacy_plan = reex_audio_quant_plan_present(metadata);
+    if (ftype == LLAMA_FTYPE_MOSTLY_BF16) {
+        if (legacy_plan || gguf_find_key(metadata, GLMASR_SCALE_DTYPE) >= 0 ||
+                gguf_find_key(metadata, GLMASR_AUDIO_PAYLOAD_SHA256) >= 0) {
+            invalid("BF16 file type disagrees with quantized audio metadata");
+        }
+        return "bf16";
+    }
+    if (ftype != LLAMA_FTYPE_MOSTLY_Q4_0_64 && ftype != LLAMA_FTYPE_MOSTLY_Q8_0_64) {
+        invalid("unsupported audio general.file_type");
+    }
+#if !defined(GGML_USE_REEX_Q64) || !defined(GGML_REEX_BF16_SCALE)
+    invalid("audio Q64 requires a GGML_USE_REEX_Q64 and GGML_REEX_BF16_SCALE build");
+#endif
+    const bool q4 = ftype == LLAMA_FTYPE_MOSTLY_Q4_0_64;
+    if (legacy_plan) {
+        reex_audio_quant_plan_validate_metadata(metadata);
+        check.text("reex.audio.quant.mode", q4 ? "w4a8" : "w8a8");
+    }
+    if (!legacy_plan || gguf_find_key(metadata, GLMASR_SCALE_DTYPE) >= 0) {
+        check.text(GLMASR_SCALE_DTYPE, "bf16");
+    }
+    if (!legacy_plan || gguf_find_key(metadata, GLMASR_AUDIO_PAYLOAD_SHA256) >= 0) {
+        check.digest(GLMASR_AUDIO_PAYLOAD_SHA256);
+    }
+    check.text("reex.glmasr.source_storage_dtype", "bf16");
+    return q4 ? "q4_0_64" : "q8_0_64";
+}
+
 void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
     if (!metadata || gguf_get_version(metadata) != 3 || gguf_get_alignment(metadata) != 32) {
         invalid("expected GGUF v3 with 32-byte alignment");
     }
     metadata_contract check { metadata, {} };
-    const bool quantized = reex_audio_quant_plan_present(metadata);
-    if (quantized) {
-        reex_audio_quant_plan_validate_metadata(metadata);
-    }
-    const bool q4 = quantized && check.text("reex.audio.quant.mode") == "w4a8";
+    const auto storage = reex_glmasr_nano_audio_storage(metadata);
+    const bool quantized = storage != "bf16";
+    check.allowed.insert({"general.file_type", GLMASR_SCALE_DTYPE, GLMASR_AUDIO_PAYLOAD_SHA256});
     check.text("general.architecture", "clip");
     check.text("general.type", "mmproj");
-    check.u32("general.file_type", quantized ?
-        static_cast<uint32_t>(q4 ? LLAMA_FTYPE_MOSTLY_Q4_0_64 : LLAMA_FTYPE_MOSTLY_Q8_0_64) :
-        static_cast<uint32_t>(LLAMA_FTYPE_MOSTLY_BF16));
     check.u32("general.quantization_version", 2, false);
     check.u32("general.alignment", 32, false);
     check.boolean("clip.has_audio_encoder", true);
@@ -210,7 +238,7 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
     for (const auto & item : strings) {
         check.text(prefix + item.first, item.second);
     }
-    check.text(prefix + "weight_storage", quantized ? (q4 ? "Q4_0_64+BF16" : "Q8_0_64+BF16") : "BF16");
+    check.text(prefix + "weight_storage", quantized ? (storage == "q4_0_64" ? "Q4_0_64+BF16" : "Q8_0_64+BF16") : "BF16");
     check.f32(prefix + "rope.theta", 10000.0f);
     check.f32(prefix + "rope.partial_factor", 0.5f);
     check.f32(prefix + "mel.floor", 1e-10f);
@@ -220,7 +248,7 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
 
     check.u32("reex.glmasr.contract_version", 1);
     check.text("reex.glmasr.architecture", "GlmAsrForConditionalGeneration");
-    check.text("reex.glmasr.storage_dtype", quantized ? (q4 ? "q4_0_64" : "q8_0_64") : "bf16");
+    check.text("reex.glmasr.storage_dtype", storage);
     if (quantized) {
         check.text("reex.glmasr.source_storage_dtype", "bf16");
     }
@@ -253,22 +281,30 @@ void reex_glmasr_nano_validate(const gguf_context * metadata, ggml_context * ten
     }
     std::set<std::string> names;
     std::vector<std::pair<size_t, size_t>> intervals;
-    const bool quantized = reex_audio_quant_plan_present(metadata);
-    if (quantized) {
+    if (reex_audio_quant_plan_present(metadata)) {
         reex_audio_quant_plan_validate(metadata, tensors);
     }
+    const uint32_t ftype = gguf_get_val_u32(metadata, gguf_find_key(metadata, "general.file_type"));
+    const ggml_type linear_type = ftype == LLAMA_FTYPE_MOSTLY_BF16 ? GGML_TYPE_BF16 :
+        ftype == LLAMA_FTYPE_MOSTLY_Q4_0_64 ? GGML_TYPE_Q4_0_64 : GGML_TYPE_Q8_0_64;
+    std::vector<ggml_tensor *> targets;
     for (int64_t index = 0; index < gguf_get_n_tensors(metadata); ++index) {
         const std::string name = gguf_get_tensor_name(metadata, index);
         const auto spec = expected.find(name);
         if (spec == expected.end() || !names.insert(name).second) {
             invalid("unexpected or duplicate tensor: " + name);
         }
-        const ggml_tensor * tensor = ggml_get_tensor(tensors, name.c_str());
+        ggml_tensor * tensor = ggml_get_tensor(tensors, name.c_str());
         const ggml_type type = gguf_get_tensor_type(metadata, index);
-        if (!tensor || tensor->type != type ||
-                (type != GGML_TYPE_BF16 && (!quantized ||
-                    (type != GGML_TYPE_Q8_0_64 && type != GGML_TYPE_Q4_0_64)))) {
-            invalid("tensor storage disagrees with the BF16/quant plan contract: " + name);
+        // Only the known two-dimensional weights in the model inventory are Linear layers.
+        const bool linear = spec->second[1] > 1 && spec->second[2] == 1;
+        if (!tensor || tensor->type != type || type != (linear ? linear_type : GGML_TYPE_BF16)) {
+            invalid("actual tensor type disagrees with expected audio layer storage: " + name);
+        }
+        if (type != GGML_TYPE_BF16) {
+            targets.push_back(tensor);
+        } else if (tensor->flags & GGML_TENSOR_FLAG_REEX_VISION_Q64) {
+            invalid("retained BF16 tensor has a strict Q64 flag: " + name);
         }
         const int64_t * dimensions = gguf_get_tensor_ne(metadata, index);
         for (int axis = 0; axis < GGML_MAX_DIMS; ++axis) {
@@ -315,6 +351,9 @@ void reex_glmasr_nano_validate(const gguf_context * metadata, ggml_context * ten
         }
         cursor = interval.second;
     }
+    for (auto * tensor : targets) {
+        tensor->flags |= GGML_TENSOR_FLAG_REEX_VISION_Q64;
+    }
 }
 
 void reex_glmasr_nano_validate_payload_extent(const gguf_context * metadata, std::istream & source) {
@@ -350,9 +389,6 @@ void reex_glmasr_nano_validate_payload_extent(const gguf_context * metadata, std
         if (static_cast<uintmax_t>(payload_end) > static_cast<uintmax_t>(file_bytes)) {
             invalid(std::string("truncated tensor payload: ") + gguf_get_tensor_name(metadata, index));
         }
-    }
-    if (reex_audio_quant_plan_present(metadata)) {
-        reex_audio_quant_plan_validate_payload(metadata, source);
     }
 }
 

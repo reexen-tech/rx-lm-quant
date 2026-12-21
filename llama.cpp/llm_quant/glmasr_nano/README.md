@@ -37,7 +37,7 @@ python3 convert_hf_to_gguf.py /models/GLM-ASR-Nano-2512 \
 ```
 
 配对请使用前述 `export` 入口。它还会将一维张量和归一化层权重写成 BF16。
-如需 Q8 或 Q4 音频文件，先校验这对 BF16 文件，再使用下文的音频量化入口。
+已有配对导出的 BF16 文件时，可直接量化其中任一侧。[量化命令](#量化文本和音频-gguf)
 
 ## 存储和身份合同
 
@@ -74,7 +74,7 @@ HF 的 mask 仅用于最终 projector 有效前缀，encoder 始终计算完整 
 不将 mask 送入 attention。输出为带布局信息的 TC 检查点，数值比较须绑定相同输入、
 有效长度及 mask。权重保持 BF16；中间 F32 计算容器在明确边界舍入为 BF16，不宣称
 原生全 BF16 算子链。通用适配能力关闭时，旧音频/视觉分支仍由既有实现处理。
-现代 loader 在分配权重前校验实际文件范围，并在每次 payload 读取后检查完整性；
+现代 loader 在分配权重前校验实际文件范围，并在每次读取后检查是否读足预期字节数。
 合法张量排列可以变化，缺失末尾 payload 也会明确拒绝，不依赖后续 seek 才发现短读。
 
 当前音频图在主机端按源公式分两步计算旋转位置编码的逆频率。CUDA 上的正弦、余弦和
@@ -89,48 +89,25 @@ LayerNorm 追踪中的 `affine` 是实际选中实现的输出，`baseline_raw` 
 55 项未达和相应的 `not_met`。独立审查接受的是该输入范围内原有 cuBLAS/cuDNN 卷积后端的差异。
 当前查表路径、新的音频输入处理和完整转写质量各按相应评测验证。
 
-## 独立音频 Q8/Q4 工程入口
+## 量化文本和音频 GGUF
 
-`audio_quant` 从经独立结构核验的冻结 BF16 GGUF 配对直接导出 Q8_0_64 音频，
-不修改 BF16 text、原转换器默认值或既有 BF16 产物。输入 SHA 是调用者提供的冻结信任锚，
-必须先核验其来源；输出目录必须全新。示例从 `llama.cpp/` 运行：
+从同一份 HF 模型导出 BF16 文本和音频 GGUF 后，用本仓库的 `llama-quantize` 分别量化。构建时启用 `GGML_USE_REEX_Q64=ON` 和 `GGML_REEX_BF16_SCALE=ON`。推理用的构建还需启用 `REEX_AUDIO_ADAPTERS=ON`。
+
+下面四条命令各读取一份输入文件，输入和输出文件名都可以替换。
 
 ```bash
-PYTHONPATH=.:gguf-py python3 -m llm_quant.glmasr_nano.audio_quant \
-  --source-audio /models/glm-asr-nano-audio-bf16.gguf \
-  --source-text /models/glm-asr-nano-text-bf16.gguf \
-  --source-audio-sha256 AUDIO_SHA256 --source-text-sha256 TEXT_SHA256 \
-  --output-dir /workspace/audio-q8-new
+llama-quantize --pure glm-asr-nano-text-bf16.gguf  text-q8.gguf  Q8_0_64
+llama-quantize --pure glm-asr-nano-audio-bf16.gguf audio-q8.gguf Q8_0_64
+llama-quantize --pure glm-asr-nano-text-bf16.gguf  text-q4.gguf  Q4_0_64
+llama-quantize --pure glm-asr-nano-audio-bf16.gguf audio-q4.gguf Q4_0_64
 ```
 
-当前 checkpoint 完整 490 张量中，194 个 encoder/projector Linear 为 Q8_0_64，
-296 个卷积、norm 和 bias 保持 BF16；角色和形状由架构描述推导，数量不作为通用分发条件。
-`reex.audio.quant.*` v1 记录完整 logical/stored shape、源/目标 dtype、block64、BF16 scale、
-保留原因、源与当前逐张量摘要及 plan digest。共同 BF16 pair_id 与当前 Q8 storage/file_type 分开，
-原 BF16 text 无需改写。导出复用现有 packer 并显式选择 BF16 scale，读回以独立 NumPy 参考逐字节验证。
+两个目标格式都为每 64 个权重保存一个 BF16 缩放值。Q8 每块占 66 字节，Q4 每块占 34 字节。原生 `Q8_0` 的块长为 32。当前模型的文本解码器有 198 个矩阵按目标类型量化，其中包括词嵌入和输出矩阵，另外 57 个张量保留 BF16。音频编码器和投影层共量化 194 个线性权重，296 个卷积、归一化和偏置张量保留源 BF16 字节。
 
-添加 `--verify-artifact /workspace/audio-q8-new/glm-asr-nano-audio-q8_0_64.gguf` 并选择另一个
-新输出目录，可仅读回现有产物。输出包括 `plan.json`、`verification.json`、实际导入模块身份，
-导出还保存源码与产物 manifest。plan 的语义 digest 与 `plan.json` 文件 SHA 是不同身份。
+转写时可以分别为文本和音频选择 BF16、Q8 或 Q4。加载器核对两个文件共同的 BF16 来源、配对标识、词表和模板，并检查实际张量类型及形状。加载器按已知线性层的名称和形状标记量化权重，CUDA 后端对这些权重的矩阵乘法执行严格 Q64 检查。
 
-原生加载需 `REEX_AUDIO_ADAPTERS=ON`、`GGML_USE_REEX_Q64=ON` 和
-`GGML_REEX_BF16_SCALE=ON`，缺失或错配明确拒绝；使用原 BF16 text 与新 Q8 audio 配对。
-实际 Linear 设置 strict 标记并检查 F32 activation/dst 容器，沿用现有动态 A8/MMVQ；
-保留 BF16 张量是存储策略，不属于 strict fallback。显式探针 `--q64-stats` 在图前 reset、图后
-CUDA 同步，配合 `LLAMA_REEX_Q64_TRACE=1` 核验实际命中集合及形状，而非只比较计数。
-未选择量化的 BF16 和旧 vision/GLMA 继续使用原合同。Q8 误差仅报告测量事实，
-本入口不批准量化 ASR 质量、M4 holdout 或产品发布。
+量化器把音频权重区的 SHA-256 写入 GGUF。加载器检查摘要字段的格式，对旧文件仍校验 `reex.audio.quant.*` 清单，但不会为计算摘要再读一遍权重。文件长度不变的权重损坏可能通过加载检查。需要核对权重内容时，可用 [`verify_audio_weights`](verify_audio_quant.py) 离线比较 BF16 音频源文件和量化产物。
 
-显式选择 `--quantization q4_0_64` 从同一批准 BF16 源直接导出完整 basic Q4；
-默认仍为 Q8，不需要 GPTQ 或校准，不接受 Q8 重量化来源。Q4 使用独立 v2/w4a8 plan，
-194 个目标矩阵全部 Q4_0_64（34 字节/block64，BF16 scale），296 个非目标保持源 BF16 字节。
-旧 Q8 的 v1/w8a8 规范摘要保持兼容。独立读回使用 NumPy pack oracle 检查全部目标 payload，
-并将 pack 正确性与相对 BF16 的量化误差分别报告。
-
-配对来源仍以共同 BF16 pair_id 绑定；当前 text/audio 的 storage 与实际 artifact 身份单独核验。
-支持 BF16/Q8/Q4 的 D/A/DA 组合，文本 embedding/output 必须与所选完整目标位宽一致。
-原生配对核验实际加载的全部文本张量类型和形状、完整词表顺序及模板/EOG；
-来源错误、伪 BF16 或损坏的量化产物明确拒绝。
 完整音频条件分布测量采用独立 [audio_logits](audio_logits/README.md) 合同，
 以 HF 原生 BF16 完整 greedy 历史冻结正文与首个自然 EOG 目标，再由所有候选消费同一历史。
 Q8/Q4 都比较同一 native BF16 参考；普通转写另按已审 v4-r1 CER/WER 规则计分。

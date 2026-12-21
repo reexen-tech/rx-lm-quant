@@ -5,7 +5,7 @@
 #include "gguf.h"
 #include "hash/hash.h"
 #include "llama.h"
-#include "reex_audio_quant_plan.h"
+#include "reex_glmasr_nano_loader.h"
 #include "../../src/llama-reex-ftype.h"
 #include "../../src/reex/llama-reex-audio-model.h"
 #include "../../vendor/nlohmann/json.hpp"
@@ -73,18 +73,8 @@ void reex_glmasr_nano_validate_pair_fields(
     if (!supported_storage.count(audio_storage) || !supported_storage.count(text_storage)) {
         invalid("unsupported current audio/text storage dtype");
     }
-    const bool quantized = reex_audio_quant_plan_present(audio);
-    if (quantized) {
-        reex_audio_quant_plan_validate_metadata(audio);
-        const std::string expected_storage = audio_string(audio, "reex.audio.quant.mode") == "w4a8" ?
-            "q4_0_64" : "q8_0_64";
-        if (audio_storage != expected_storage ||
-                audio_string(audio, prefix + "source_storage_dtype") != "bf16") {
-            invalid("incompatible quantized artifact or source storage dtype");
-        }
-    }
-    if (!quantized && audio_storage != "bf16") {
-        invalid("quantized audio storage requires a validated audio quant plan");
+    if (audio_storage != reex_glmasr_nano_audio_storage(audio)) {
+        invalid("audio file type disagrees with current storage dtype");
     }
     if (text_storage != "bf16" && text_field(prefix + "source_storage_dtype") != "bf16") {
         invalid("incompatible quantized text source storage dtype");

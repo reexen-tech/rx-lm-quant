@@ -36,6 +36,7 @@ using gguf_ptr = std::unique_ptr<gguf_context, decltype(&gguf_free)>;
 
 gguf_ptr audio_metadata(const std::map<std::string, std::string> & fields) {
     gguf_ptr result(gguf_init_empty(), gguf_free);
+    gguf_set_val_u32(result.get(), "general.file_type", LLAMA_FTYPE_MOSTLY_BF16);
     for (const auto & field : fields) {
         const std::string key = prefix + field.first;
         if (field.first == "contract_version") {

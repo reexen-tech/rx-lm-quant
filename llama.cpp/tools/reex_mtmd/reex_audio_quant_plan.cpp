@@ -6,15 +6,10 @@
 #include "gguf.h"
 #include "hash/hash.h"
 
-extern "C" {
-#include "hash/sha256/sha256.h"
-}
-
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
-#include <istream>
 #include <limits>
 #include <map>
 #include <set>
@@ -262,53 +257,6 @@ void reex_audio_quant_plan_validate(const gguf_context * metadata, ggml_context 
     }
     for (ggml_tensor * tensor : targets) {
         tensor->flags |= GGML_TENSOR_FLAG_REEX_VISION_Q64;
-    }
-}
-
-void reex_audio_quant_plan_validate_payload(const gguf_context * metadata, std::istream & source) {
-    const plan parsed = read_plan(metadata);
-    const std::streampos position = source.tellg();
-    if (!source.good() || position == std::streampos(-1)) {
-        invalid("cannot inspect payload stream");
-    }
-    std::array<unsigned char, 1024 * 1024> buffer;
-    for (size_t row = 0; row < parsed.columns[0].size(); ++row) {
-        const std::string & name = parsed.columns[0][row];
-        const int64_t id = gguf_find_tensor(metadata, name.c_str());
-        const size_t relative = gguf_get_tensor_offset(metadata, id);
-        const size_t data_offset = gguf_get_data_offset(metadata);
-        if (relative > std::numeric_limits<size_t>::max() - data_offset ||
-                data_offset + relative > static_cast<uintmax_t>(std::numeric_limits<std::streamoff>::max())) {
-            invalid("absolute payload stream offset overflow: " + name);
-        }
-        source.seekg(static_cast<std::streamoff>(data_offset + relative));
-        sha256_t hash;
-        sha256_init(&hash);
-        size_t remaining = gguf_get_tensor_size(metadata, id);
-        while (remaining) {
-            const size_t bytes = std::min(remaining, buffer.size());
-            source.read(reinterpret_cast<char *>(buffer.data()), static_cast<std::streamsize>(bytes));
-            if (!source.good() || source.gcount() != static_cast<std::streamsize>(bytes)) {
-                invalid("incomplete tensor payload: " + name);
-            }
-            sha256_update(&hash, buffer.data(), bytes);
-            remaining -= bytes;
-        }
-        unsigned char digest[SHA256_DIGEST_SIZE];
-        sha256_final(&hash, digest);
-        static constexpr char hex[] = "0123456789abcdef";
-        std::string actual;
-        for (unsigned char byte : digest) {
-            actual.push_back(hex[byte >> 4]);
-            actual.push_back(hex[byte & 15]);
-        }
-        if (actual != parsed.columns[8][row]) {
-            invalid("tensor payload SHA256 mismatch: " + name);
-        }
-    }
-    source.seekg(position);
-    if (!source.good()) {
-        invalid("cannot restore payload stream position");
     }
 }
 

@@ -13,6 +13,7 @@ struct ggml_tensor;
 struct clip_hparams;
 struct clip_model;
 
+std::string reex_glmasr_nano_audio_storage(const gguf_context * metadata);
 void reex_glmasr_nano_validate_metadata(const gguf_context * metadata);
 void reex_glmasr_nano_validate(const gguf_context * metadata, ggml_context * tensors);
 void reex_glmasr_nano_validate_payload_extent(const gguf_context * metadata, std::istream & source);

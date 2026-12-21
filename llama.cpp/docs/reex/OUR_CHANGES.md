@@ -697,7 +697,7 @@ FMA 和仿射变换顺序。GELU_ERF 使用原生 erf。带私有标记的节点
 与 F32 累加，LayerNorm/非线性等在 F32 容器中计算，并非全链路 BF16 算子。
 未选择量化时权重保持 BF16，不覆盖旧 GLMA 的绝对位置、额外 norm 或 BOI/EOI 行为。
 M3 输入适配接入波形与文本边界，独立开发工具支持完整生成；ASR 质量仍按单独评测合同验收。
-显式音频 plan 支持 BF16-scale Q8_0_64/Q4_0_64 Linear，卷积、norm、bias 保持 BF16。
+音频编码器及投影层的 Linear 支持 BF16-scale Q8_0_64/Q4_0_64，卷积、norm、bias 保持 BF16。
 
 **自有文件。** `tools/reex_mtmd/reex_glmasr_nano_loader.{h,cpp}` 核验完整 490 张量及
 语义/配对声明，加载独有头部。现代入口在同一已打开输入流上按实际 type/block 校验文件长度、
@@ -750,26 +750,20 @@ logits和带位置的decoder检查点；合法末层空裁剪明确N/A，不把�
 工具链接原有common/hash，不新增共享图或kernel，官方仅CMake短target登记；
 `tools/reex_mtmd/reex_glmasr_nano_asr.md`描述入口和证据边界。
 
-音频量化合同由自有 `reex_audio_quant_plan.{h,cpp}` 承载，使用独立
-`reex.audio.quant.*` v1/w8a8 及显式 v2/w4a8 schema，核验纯音频模态、完整角色/形状/类型、block64、BF16 scale、
-build、源 BF16 配对、当前 packed payload 及 plan 摘要。当前量化产物使用独立 storage/file_type，
-保留共同源 pair_id；prompt 区分当前 BF16/Q8/Q4 storage 与共同 BF16 来源，不能以源摘要代替当前 payload。
-自有 `src/reex/llama-reex-audio-model.{h,cpp}` 在同一默认 OFF 能力下读取已加载文本的完整
-tensor inventory，核验类型、形状及 embedding/output；prompt 还核验完整词表 ID 顺序，
-保留来源、config、template 和 EOG 拒绝合同。`src/CMakeLists.txt` 仅增加成对受控源登记，
-不扩展公开 `llama.h` 或量化类型号。
-`clip.cpp` 在既有 vision validator 前仅短调用音频 validator，保留原 vision schema 与 has_vision 约束。
-旧 BF16/无 plan 路径继续使用原存储合同；适配关闭后不编译或引用音频 plan。
-自有 `reex_audio_q64_linear.h` 检查已校验目标 weight 的 strict flag、矩阵/block 布局及 F32
-activation/dst 容器，沿用现有动态 A8/MMVQ，非目标 BF16 运算沿用原图。
-复用历史名 `GGML_TENSOR_FLAG_REEX_VISION_Q64`，不新增 kernel、类型号或公开 ABI。
-现有 opt-in CUDA trace 增补 weight/src1/dst shape；probe 的显式 `--q64-stats` 在完整图前 reset、
-执行后同步并读取原有计数，实际集合由 trace 与 plan 独立比对。普通未标记张量不计入 strict 命中。
-`reex_audio_quant_plan_test.cpp`、`reex_audio_q64_linear_test.cpp` 覆盖 schema/来源/布局/build 与
-标记控制；音频 adapters、Q64 和 BF16-scale 的关闭组合分别验证明确拒绝及 BF16 兼容。
-离线 `llm_quant/glmasr_nano/audio_quant_plan.py`、`audio_quant.py` 是独立显式入口，从冻结
-BF16 GGUF 配对导出并读回 Q8/Q4 音频，复用既有 basic packer，所有 scale 参数显式 BF16；
-Q4 使用 34B/block64，Q8 使用 66B/block64，保留 Q8 原 canonical 摘要，不改变原转换器默认值。
+GLM-ASR-Nano 的文本与音频 GGUF 共用 `llama-quantize --pure`。公共量化器沿用原有的选层和打包算法。
+输入带有 GLM-ASR 配对身份且目标为 `Q8_0_64` 或 `Q4_0_64` 时，量化器核对源 BF16 类型，
+写入实际存储类型及 `reex.glmasr.quant.scale_dtype=bf16`，并从本次音频输出的权重区计算 SHA-256。
+两种块格式每 64 个权重占 66 或 34 字节。单侧量化只使用输入文件中已有的来源和配对信息。[命令与构建选项](../../llm_quant/glmasr_nano/README.md#量化文本和音频-gguf)
+
+`reex_glmasr_nano_loader.cpp` 根据 `general.file_type` 和已知层的名称、形状检查每个实际张量。
+新版量化音频文件须声明 BF16 缩放格式，加载器检查权重区摘要字段的格式。旧量化音频文件仍由
+`reex_audio_quant_plan.cpp` 校验 v1/w8a8 或 v2/w4a8 清单及其来源和摘要。两种格式在加载时都检查
+文件范围和实际读取字节数，不再扫描权重计算 SHA-256。权重内容由 `verify_audio_weights` 离线核对。
+加载器对通过校验的线性权重设置
+`GGML_TENSOR_FLAG_REEX_VISION_Q64`，`reex_audio_q64_linear.h` 检查标记、block64 布局以及
+F32 激活和输出容器。CUDA 执行沿用动态 A8/MMVQ 路径。
+配对加载时，`reex_glmasr_nano_prompt.cpp` 和 `llama-reex-audio-model.cpp` 核对共同来源、
+词表 ID 顺序、模板、EOG、文本权重类型和形状。旧文本量化文件按原 BF16 缩放约定读取。
 独立 `llm_quant/glmasr_nano/audio_logits/` 提供变长音频输入/profile/完整 HF BF16 prefix 和
 原始 F32 全词表分布合同，复用文本 F64 KL/Top-1 数值核心，不改变文本 32 块协议。
 `reex_glmasr_nano_asr_probe.cpp` 以显式参数消费完整共同历史和正文/EOG mask，保留普通
