@@ -351,9 +351,9 @@ void ggml_cuda_op_reex_gated_delta_net_fixed(
         return bits == 16 ? 32767 : 127;
     };
     // mark() writes S/V=8, δ=16. Fused kernel follows those op params.
-    const int qmax_s = qmax_from_bits(ggml_get_op_params_i32(dst, 2));
-    const int qmax_v = qmax_from_bits(ggml_get_op_params_i32(dst, 3));
-    const int qmax_d = qmax_from_bits(ggml_get_op_params_i32(dst, 4));
+    const int qmax_s = qmax_from_bits(ggml_get_op_params_i32(dst, 9));
+    const int qmax_v = qmax_from_bits(ggml_get_op_params_i32(dst, 10));
+    const int qmax_d = qmax_from_bits(ggml_get_op_params_i32(dst, 11));
 
     float * dst_data = (float *) dst->data;
     float * state = state_cache != nullptr ?

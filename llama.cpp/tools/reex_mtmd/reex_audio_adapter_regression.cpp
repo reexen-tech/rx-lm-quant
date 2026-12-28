@@ -1,5 +1,5 @@
-#include "../mtmd/clip.h"
-#include "../mtmd/clip-impl.h"
+#include "../mtmd/mtmd-subcontext.h"
+#include "../mtmd/mtmd-impl.h"
 #include "../../vendor/nlohmann/json.hpp"
 
 #include <algorithm>
@@ -28,9 +28,8 @@ int main(int argc, char ** argv) {
             throw std::runtime_error("input dimensions out of range");
         }
         ggml_backend_load_all();
-        clip_context_params params{};
+        mtmd_context_params params{};
         params.use_gpu = backend == "gpu";
-        params.flash_attn_type = CLIP_FLASH_ATTN_TYPE_DISABLED;
         params.warmup = false;
         if (params.use_gpu) {
             params.device = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
@@ -38,14 +37,16 @@ int main(int argc, char ** argv) {
                 throw std::runtime_error("GPU unavailable");
             }
         }
-        const auto loaded = clip_init(argv[1], params);
-        std::unique_ptr<clip_ctx, decltype(&clip_free)> audio(loaded.ctx_a, clip_free);
-        std::unique_ptr<clip_ctx, decltype(&clip_free)> vision(loaded.ctx_v, clip_free);
-        std::unique_ptr<clip_ctx, decltype(&clip_free)> generation(loaded.ctx_gen_a, clip_free);
-        clip_ctx * context = modality == "audio" ? audio.get() : vision.get();
-        if (context == nullptr) {
+        auto buft = ggml_backend_dev_buffer_type(params.device ? params.device :
+                ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+        const auto loaded = mtmd_model_load(argv[1], mtmd_model_params{}, buft);
+        const auto * model = modality == "audio" ? loaded.a.get() : loaded.v.get();
+        if (!model) {
             throw std::runtime_error("requested encoder unavailable");
         }
+        mtmd_backends backends(params.device, 4, model->max_nodes, nullptr, nullptr);
+        mtmd_subcontext encoder(*model, backends, {MTMD_FLASH_ATTN_TYPE_DISABLED, false});
+        auto * context = &encoder;
         const size_t elements = static_cast<size_t>(width) * height * (modality == "audio" ? 1 : 3);
         std::vector<float> input(elements);
         std::ifstream source(argv[3], std::ios::binary | std::ios::ate);
@@ -59,19 +60,19 @@ int main(int argc, char ** argv) {
                 throw std::runtime_error("nonfinite input");
             }
         }
-        clip_image_f32 image;
+        mtmd_image_f32 image;
         image.set_size({width, height}, false, modality == "audio");
         image.cpy_buf(input);
-        const int tokens = clip_n_output_tokens(context, &image);
-        const int dimensions = clip_n_mmproj_embd(context);
+        const int tokens = context->model.n_output_tokens(&image);
+        const int dimensions = context->model.n_mmproj_embd();
         if (tokens <= 0 || dimensions <= 0) {
             throw std::runtime_error("invalid output shape");
         }
         std::vector<float> output(static_cast<size_t>(tokens) * dimensions);
-        clip_image_f32_batch batch;
+        mtmd_image_f32_batch batch;
         batch.is_audio = modality == "audio";
         batch.entries.push_back(std::move(image));
-        if (!clip_image_batch_encode(context, 4, &batch, output)) {
+        if (!context->encode_batch(4, &batch, output)) {
             throw std::runtime_error("legacy graph execution failed");
         }
         double square_sum = 0.0;

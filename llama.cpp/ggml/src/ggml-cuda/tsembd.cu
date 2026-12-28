@@ -1,3 +1,4 @@
+#include "common-context.cuh"
 #include "tsembd.cuh"
 // === REEX BEGIN: include optional REEX helpers for timestep embeddings ===
 #ifdef GGML_REEX_LUT

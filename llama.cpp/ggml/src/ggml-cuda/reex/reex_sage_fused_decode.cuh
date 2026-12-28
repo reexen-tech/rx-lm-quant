@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
 
 // REEX-owned SageAttention A8W8 fused decode.
 // Not an upstream llama.cpp FlashAttention kernel.

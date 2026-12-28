@@ -1,3 +1,5 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
 #include "softcap.cuh"
 // === REEX BEGIN: include optional REEX helpers for softcap ===
 #ifdef GGML_REEX_LUT

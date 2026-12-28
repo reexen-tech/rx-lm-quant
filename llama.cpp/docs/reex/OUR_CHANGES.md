@@ -1,8 +1,8 @@
 # REEX 相对官方 llama.cpp 的变更清单
 
-当前官方基线：`ggml-org/llama.cpp@7df8b876b91208a86a6d792e1140b3deec14535b`（与 manifest 一致）。
+当前官方基线：`ggml-org/llama.cpp@7635c1fd4ea1183536bbefe7bf1f2d5aafafdad9`（与 manifest 一致）。
 
-本轮同步、验证、接纳及文档更新已完成，19 项 required 检查全部通过，无质量例外。迁移与指标见 [本期日志](official-merge-log/20261029-7df8b87.md)；以下接缝描述当前源码。
+本轮已完成同步、验证和接纳，18 项必测检查全部通过，无质量例外。见 [本期日志](official-merge-log/20261228-7635c1f.md) 和 [精度表](official-merge-log/20261228-7635c1f-quality-compare.md)。
 
 只记录**当前树**相对官方多了什么、改了什么。某次合入过程见 [official-merge-log/](official-merge-log/README.md)；以后怎么再合见 [sync.md](sync.md)。Q64 文件级清单和内核细节见 [REEX_Q64_CHANGES.md](REEX_Q64_CHANGES.md)，这里只讲模块职责和接缝。
 
@@ -10,14 +10,13 @@
 
 ## 本轮迁移说明
 
-本轮官方 U 为 `7df8b876b91208a86a6d792e1140b3deec14535b`，同步前内部 L 为 `a8ad29a7176a1c91cb9de2b5beaa89aa53b0dfbd`。以下接缝已完成迁移与本轮验证；源码交付、正式基线和配套文档在同一次待提交变更中完成收尾。一个小模型的 BF16/Q8 回归通过，不代表完整产品矩阵已验证。
+本轮从官方 `7df8b87` 同步至 `7635c1fd4ea1183536bbefe7bf1f2d5aafafdad9`，内部起点为 `9e14d8a20b40d56f6a5410351d2cc659ebb0cb48`。正式门禁覆盖 RTX 6000D 上 Qwen2.5-0.5B 的 BF16 和纯 Q8_0_64。交付后的修复及 Qwen3.5、GLM-ASR 和 CUDA 对照见[扩展回归](official-merge-log/20261228-7635c1f-expanded.md)。
 
-- GDN 接纳官方 chunked MMA 及原有 AR 路径；有每 token BF16、LUT 或 Q64 state 仿真合同时继续使用带 REEX 接缝的 AR 路径，fixed tag 独立分发优先。本轮 H200/SM90 不在官方 MMA 允许列表，不能覆盖新加速路径。
-- RMSNorm 接纳官方分发和 kernel；启用 REEX LUT/BF16 pipeline 时使用新版现有标量规约以保持 BF16 舍入兼容，其余配置沿用上游 float4/寄存器路径。MRoPE 接纳独立源/目标类型及 `SET_ROWS` 融合，保留 theta helper 和 BF16 实例。
-- MMQ 接纳官方 dense/MoE gate/up + GLU 融合白名单；REEX 私有权重类型仍遵守原有 MMVQ、精度及硬件协议约束。
-- KV/混合 memory 接纳 `no_alloc` 参数和 `llama_memory_bufs` 所有权，保留逐层 TurboQuant 类型及 REEX `cparams`；视觉 temporal merge 迁入基类并保留 BF16 边界，FlashAttention mask 使用官方 F16 输入合同。
-- 保留官方共享库的隐藏符号设置，显式导出跨库使用的 REEX Q64、LUT、QServe 和 dump API；新增 CPU GELU SIMD 与 F16 SwiGLU 路径保留既有 LUT 数学。
-- Qwen4 普通 HF 权重采用官方共享输入合并；存在 REEX GPTQ sidecar 时保持独立 tensor 的名称、块和 scale，避免合并后无法完整消费 sidecar。
+- 计算图使用上游权重缩放接口和 MoE 缓存分发，保留 BF16 舍入与回调。行索引 KV、显式缩放和索引偏置使用上游路径，Sage 元数据与 InnerQ 逆缩放保留在对应路径。
+- CUDA 数学、架构、上下文和规约头已拆分。Q16_0 使用新的专家分块描述。启用 `GGML_REEX_LUT` 时，MMA 注意力保持 K/V 原始遍历顺序，避免运行最大值的更新顺序改变查表 softmax 结果。其他构建沿用上游块轮转。
+- GDN 复用逐行预计算门值，保留状态更新和注意力输出的 BF16 舍入、LUT 与定点仿真分发。`build_rs` 对 BF16 缓存使用 `get_rows` 输出的 F32 状态。非融合 GDN 在 Q/K 头数少于 V 时按 V 头数循环展开，融合和回放路径沿用上游映射。
+- 多模态加载、计算图和执行分别迁至 `mtmd-model.cpp`、`mtmd-graph.cpp` 和 `mtmd-subcontext.cpp`。GLM-ASR 保留有效帧数、输出裁剪和配对解码器的 R1。视觉路径保留逐张量计划、输入补齐和 Sage 标记。
+- Q16_0 和 Sage Vision 测试迁至 `tests/test-backend-ops/`。Q16_0 保留旧编号和专用 A16W16 路径，跳过通用 MMVQ，不列入专项回归。通用量化测试按 `ggml_row_size` 分配含缩放数据的整行空间。
 
 ---
 
@@ -88,7 +87,7 @@
 - **自有文件**：`reex/`、私有头、内部工具等，合官方时通常整目录保留。
 - **官方接缝**：改了哪些官方文件、改的是表项/分发/CLI 还是计算图。合官方时这些是必须手工移植的点。
 
-当前 CMake 默认启用 Q64、REEX LUT、LUT_SFU、BF16_SCALE、BF16_PIPELINE、GDN_STEP_BF16 和文本 SageAttention 编译支持；文本 Sage 的运行时开关仍默认关闭。GEMM / TurboQuant / 视觉 SageAttention / HW dump 默认关闭。历史 Q4/Q8 产品门禁与当前 skill 小模型同步门禁分别见 [MERGE_QUALITY.md](MERGE_QUALITY.md)；本次同步仅评测 BF16 与 `Q8_0_64 --pure`，不代表其他量化类型已验证。
+当前 CMake 默认启用 Q64、REEX LUT、LUT_SFU、BF16_SCALE、BF16_PIPELINE、GDN_STEP_BF16 和文本 SageAttention 编译支持。文本 Sage 的运行时开关仍默认关闭。GEMM / TurboQuant / 视觉 SageAttention / HW dump 默认关闭。历史 Q4/Q8 产品门禁与当前 skill 小模型同步门禁分别见 [MERGE_QUALITY.md](MERGE_QUALITY.md)。扩展回归不改变正式门禁。
 
 ---
 
@@ -452,7 +451,7 @@ classify/normalize -> DSP SFU RCP -> NR1(2*FMA.RN) -> MUL.RN
 `GGML_REEX_GDN_STATE_Q8_0_64` 时才尝试官方 MMA。其余走新版官方已有 AR
 路径并保留每 token BF16、LUT、Q64 state 和 snapshot 接缝，不关闭这些功能。
 `GGML_REEX_BF16_SCALE` 单独开启不阻止普通 GDN MMA。官方硬件允许列表不含
-H200/SM90，因此本轮 H200 小模型回归不能代表新 MMA 路径已验证。
+H200/SM90。本轮小模型回归未覆盖 GDN MMA。
 
 ---
 
@@ -492,7 +491,7 @@ Serving：只改路由存储 0.0038；gate + 当前 decode 2D/3D FMA 0.0075；�
 
 ## GDN BF16×BF16 SIMT GEMM
 
-**做什么。** `GGML_REEX_GDN_STEP_BF16` 把 GDN `mul_mat` 两边 cast 成 BF16。官方 CUDA 见 `src1!=F32` 就进 cuBLAS（`CUDA_R_16BF` + `COMPUTE_32F`）。改为与 `reex_bf16_fma_mm` 同一套 packed `__hfma2`：两边已是 BF16，不再从 F32 pack；dst 仍 F32。额外覆盖 GDN 的 batched `ne[2]/ne[3]`（chunk × head），这是 2D 权重 FMA intercept 明确不做的。命中失败（非 NVIDIA / 奇数 K / `PREC_F32` 等）回退 cuBLAS。
+**执行条件。** `GGML_REEX_GDN_STEP_BF16` 把 GDN `mul_mat` 两边转为 BF16。内核用 `__hfma2` 成对读取和累加，输出为 F32，支持 `ne[2]/ne[3]` 批次。两个输入的起始地址和各高维步长都必须满足 4 字节对齐。对齐不满足、K 为奇数或指定 `PREC_F32` 时，交给上游 CUDA 分发。
 
 开关随 `GGML_REEX_GDN_STEP_BF16`；不要求 `GGML_REEX_BF16_FMA`。
 
@@ -500,8 +499,8 @@ Serving：只改路由存储 0.0038；gate + 当前 decode 2D/3D FMA 0.0075；�
 
 **官方接缝。**
 
-- `ggml/src/ggml-cuda/common.cuh`：`nv_bfloat162` 的 `ggml_cuda_mad` 在 `BF16_FMA` 或 `GDN_STEP_BF16` 下编译
-- `ggml/src/ggml-cuda/ggml-cuda.cu`：在 `src1!=F32` 的 cuBLAS 回退之前拦 BF16×BF16
+- `ggml/src/ggml-cuda/common-math.cuh` 在 `BF16_FMA` 或 `GDN_STEP_BF16` 下编译 `nv_bfloat162` 的 `ggml_cuda_mad`。
+- `ggml/src/ggml-cuda/mm.cu` 对 BF16×BF16 调用专用分发，使用 `common-context.cuh` 的 `ggml_cuda_is_aligned` 检查视图。
 - `ggml/src/ggml-cuda/CMakeLists.txt`：开 `GDN_STEP_BF16` 才编译该 kernel
 
 ---
@@ -554,7 +553,7 @@ Decode `kδᵀ` 的 δ = INT16，无运行时位宽环境变量。
 当前视觉门禁是 `Q=F32`、`K/V=F16 or BF16`（两者必须同 dtype）、`D=72`、MHA、batch=1、无 mask/sinks，patch 序列范围 `64 <= P <= 16384`；不满足条件时自动回退官方 FlashAttention。视觉 kernel 在内部把 Q/K/V 动态量化到 INT8，保持输出 F32。strict basic-quantization W8A8 + BF16 视觉合同直接使用 graph-side BF16 K/V，不经过 F16 cast。
 
 普通 FlashAttention 的可选 mask 使用 F16；视觉 Sage 仍只接受无 mask 的节点。
-`clip_graph::build_inp_attn_mask()` 在启用 FlashAttention 时建立 F16 输入并按
+`mtmd_graph::build_inp_attn_mask()` 在启用 FlashAttention 时建立 F16 输入并按
 F16 上传，不随 `vision_bf16_pipeline` 把 mask 改成 BF16；K/V dtype 独立选择。
 
 **自有文件。**
@@ -576,8 +575,8 @@ F16 上传，不随 `vision_bf16_pipeline` 把 mask 改成 BF16；K/V dtype 独�
 - `ggml/src/ggml-cuda/cpy.cu`、`ggml-cuda.cu`：INT8 KV copy 与 full_mm。
 - `src/llama-graph.cpp`：`build_attn_mha` 里 FA 判定、QK/PV mul_mat、softmax scale。
 - `src/llama-context.cpp`：可选把 KV cache 设成 Q8。
-- `tools/mtmd/clip-graph.h`、`clip.cpp`、`models/qwen3vl.cpp`：只给 Qwen3VL 视觉 attention 节点写 marker；其他模型不命中。`clip.cpp` 另保留运行时 opt-in 调试接缝：embedding 调试路径启用时，显式设置 `MTMD_DEBUG_EMBEDDINGS_FILE` 会把 embedding 写成二进制并覆盖目标文件；该 dump 在任意 mtmd build 中可用，不依赖 `REEX_SAGE_VISION`，环境变量未设置时不写文件。
-- `tests/test-backend-ops.cpp`：D=72 的短序列正确性与 P=5776/P=12400 split-K smoke。
+- `tools/mtmd/mtmd-graph.h`、`mtmd-graph.cpp`、`models/qwen3vl.cpp`：只给 Qwen3VL 视觉 attention 节点写 marker；其他模型不命中。`mtmd-subcontext.cpp` 另保留运行时 opt-in 调试接缝：embedding 调试路径启用时，显式设置 `MTMD_DEBUG_EMBEDDINGS_FILE` 会把 embedding 写成二进制并覆盖目标文件；该 dump 在任意 mtmd build 中可用，不依赖 `REEX_SAGE_VISION`，环境变量未设置时不写文件。
+- `tests/test-backend-ops/attention.cpp`：D=72 的短序列正确性与 P=5776/P=12400 split-K smoke。
 - 根 / `src/` / `ggml/src/ggml-cuda/` 的 `CMakeLists.txt`：文本与视觉开关可独立组合；1a 源文件挂在 `REEX_SAGE_A8W8` 下。
 
 不移植已删除的 QSERVE/QOQ 参考路径。
@@ -717,9 +716,9 @@ M3 输入适配接入波形与文本边界，独立开发工具支持完整生�
 NORM/MUL/ADD。三个 `reex_*_test.cpp` 工具验证真实后端、选择合同及普通路径。
 
 **官方接缝。** 根 `CMakeLists.txt` 登记能力与独立测试选项；`tools/mtmd/CMakeLists.txt`
-控制自有模块源列表/宏/探针 target；`clip-impl.h` 增加受控架构表项；`clip.cpp` 通过
-短调用接入 profile/完整校验/头部加载/图分发/输出维度和计数。新增块均有成对 REEX
-标记，能力关闭时不编译或引用新 runtime 模块。模型名用于适配与运行时架构识别，
+控制自有模块源列表/宏/探针 target；`mtmd-impl.h` 增加受控架构表项；`mtmd-model.cpp` 和 `mtmd-graph.cpp` 通过
+短调用接入 profile/完整校验/头部加载/图分发/输出维度和计数。音频适配器使用独立编译单元，
+能力关闭时不编译或引用新 runtime 模块。模型名用于适配与运行时架构识别，
 不作为编译选项。
 `ggml/src/ggml-cuda/CMakeLists.txt` 控制自有 kernel 源列表、定义和逐文件精度选项；
 `unary.cu`、`softmax.cu` 及 `ggml-cuda.cu` 只保留受控分发和融合排除接缝，避免
@@ -754,6 +753,11 @@ logits和带位置的decoder检查点；合法末层空裁剪明确N/A，不把�
 输入带有 GLM-ASR 配对身份且目标为 `Q8_0_64` 或 `Q4_0_64` 时，量化器核对源 BF16 类型，
 写入实际存储类型及 `reex.glmasr.quant.scale_dtype=bf16`，并从本次音频输出的权重区计算 SHA-256。
 两种块格式每 64 个权重占 66 或 34 字节。单侧量化只使用输入文件中已有的来源和配对信息。[命令与构建选项](../../llm_quant/glmasr_nano/README.md#量化文本和音频-gguf)
+
+即使线性层使用 Q4/Q8，文本归一化权重仍可为 BF16。`src/llama-model-loader.cpp` 对
+`LLM_ARCH_LLAMA` 的输出、注意力和前馈归一化参数按 `build_norm()` 的实际顺序选择缓冲区，
+同时检查 BF16 转 F32 以及后续 F32 乘法或加法。CPU 覆盖和自动分配共用此检查，
+无需放宽 CPU 或 CUDA 对混合类型二元算子的限制。
 
 - `src/llama-quant.cpp` 调用 `src/reex/llama-reex-glmasr-quant.{h,cpp}` 准备元数据、限制音频单文件输出，
   并在回写文件头前通过 `vendor/hash/hash.{h,cpp}` 的流式 SHA-256 重载计算音频载荷摘要。
@@ -796,6 +800,10 @@ F32 激活和输出容器。CUDA 执行沿用动态 A8/MMVQ 路径。
 `tools/reex_mtmd/reex_glmasr_nano_graph.cpp` 标记音频注意力并检查各层 CUDA 覆盖，
 保留原缩放和 softmax。`src/reex/reex_sage_attention.{h,cpp}` 与
 `ggml/src/ggml-cuda/reex/reex_sage_full_mm.cu` 支持 BF16 K/V 输入，含文本 BF16 KV 缓存。
+带标记的 QK/PV `MUL_MAT` 节点通过 `ggml/include/reex/reex_sage_mm.h` 约定的
+`REEX_SAGE_MM_MASK_SRC`（`src[4]`）传递掩码。上游将 `src[2]`、`src[3]` 用作操作数
+缩放参数，掩码占用这些位置会触发额外缩放并产生 NaN。同步时用
+`tests/reex/src/test-reex-glmasr-bf16-graph.cpp` 检查归一化权重加载和掩码位置。
 `tools/mtmd/CMakeLists.txt` 在启用音频、CUDA 和 Sage 时登记 `reex-glmasr-sage-test`。
 
 **独立评测。** `llm_quant/glmasr_nano/audio_logits/` 提供变长音频输入/profile/完整 HF BF16 prefix 和
@@ -905,7 +913,7 @@ W8W4A8 plan sidecar，不是 GPTQ Q4 sidecar。
 
   - 官方 `--outtype` 增加 `q8_0_64`（整段参数包在 `REEX_VISION_QUANT BEGIN/END`）
   - CLI 增加 `--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype` 和 `--vision-quant-pad`；旧 vision contract/precision/pad-ffn 参数已删除，不兼容
-- `tools/mtmd/clip.cpp`、`clip-graph.h`、`clip-model.h` 和 `tools/mtmd/CMakeLists.txt`：校验 plan 数组覆盖实际 GGUF tensor set/type/shape；按 `(logical K, stored K)` 动态补 activation；在实际 weight tensor 上设置 strict Q64 flag。官方 temporal merge 移到 `clip_graph::build_inp_temporal_merge()` 基类入口，保留原始输入、两个 Conv2D 输出及相加结果的 REEX BF16 roundtrip；FlashAttention 的 K/V 按视觉 pipeline 选 BF16/F16，mask 统一使用官方 F16 输入合同
+- `tools/mtmd/mtmd-model.cpp`、`mtmd-graph.cpp`、`mtmd-graph.h`、`mtmd-model.h` 和 `tools/mtmd/CMakeLists.txt`：校验 plan 数组覆盖实际 GGUF tensor set/type/shape；按 `(logical K, stored K)` 动态补 activation；在实际 weight tensor 上设置 strict Q64 flag。官方 temporal merge 移到 `mtmd_graph::build_inp_temporal_merge()` 基类入口，保留原始输入、两个 Conv2D 输出及相加结果的 REEX BF16 roundtrip；FlashAttention 的 K/V 按视觉 pipeline 选 BF16/F16，mask 统一使用官方 F16 输入合同
 - `ggml/include/ggml.h`、CUDA strict dispatch/trace：增加 `GGML_TENSOR_FLAG_REEX_VISION_Q64`；不再按 Qwen name 或全局 registry 分类
 - `tests/reex/CMakeLists.txt`：登记 Q4/Q8 tensor-flag strict dispatch 与 stats 回归
 - `convert_hf_to_gguf.py` 的 MTP CLI 接缝：`--no-mtp` 为 help/error 中的 canonical spelling，`--no-nextn` 保留为写入同一 `no_mtp` dest 的兼容 alias。
@@ -1064,7 +1072,7 @@ HF 实际返回 BF16 logits 时无损扩展到 F32 容器保存，没有额外�
 8. `tools/CMakeLists.txt`、`tools/quantize/quantize.cpp`、`tools/perplexity/perplexity.cpp`、`tools/perplexity/CMakeLists.txt`
 9. `conversion/base.py`、`conversion/__init__.py`、`conversion/llama.py`、`conversion/ultravox.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
-11. `tools/mtmd/clip-graph.h`、`clip-impl.h`、`clip.cpp`、`CMakeLists.txt`、`mtmd.cpp`、`mtmd-helper.cpp`、`mtmd-cli.cpp`、`models/qwen3vl.cpp`
+11. `tools/mtmd/mtmd-graph.h`、`mtmd-impl.h`、`mtmd-model.cpp`、`mtmd-graph.cpp`、`mtmd-subcontext.cpp`、`CMakeLists.txt`、`mtmd.cpp`、`mtmd-helper.cpp`、`mtmd-cli.cpp`、`models/qwen3vl.cpp`
 12. `vendor/hash/hash.h`、`vendor/hash/hash.cpp`（GLM-ASR 单文件音频量化的流式载荷摘要）
 
 更新日期：2026-12-28。

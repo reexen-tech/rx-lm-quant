@@ -1,7 +1,8 @@
 // === REEX_QOQ BEGIN ===
 #pragma once
 
-#include "common.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-reduce.cuh"
 
 // Scope the online-A8 cache to one ggml graph execution. The cache only keeps
 // the most recent stable graph activation, which covers adjacent Q/K/V and

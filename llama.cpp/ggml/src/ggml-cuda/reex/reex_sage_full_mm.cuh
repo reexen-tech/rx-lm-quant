@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
 
 #include <cstdint>
 

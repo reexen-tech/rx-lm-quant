@@ -1,4 +1,5 @@
 #include "reex_sage_attention.h"
+#include "reex/reex_sage_mm.h"
 
 #include "llama-hparams.h"
 #include "llama-impl.h"
@@ -83,7 +84,8 @@ void reex_sage_attach_mask(ggml_tensor * tensor, ggml_tensor * mask) {
     if (!reex_sage_a8w8_enabled() || tensor == nullptr || mask == nullptr) {
         return;
     }
-    tensor->src[2] = mask;
+    GGML_ASSERT(tensor->op == GGML_OP_MUL_MAT);
+    tensor->src[REEX_SAGE_MM_MASK_SRC] = mask;
 }
 
 static bool reex_sage_qk_applies_input_scale(const ggml_tensor * k, const ggml_tensor * q) {

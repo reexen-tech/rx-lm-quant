@@ -1,5 +1,5 @@
-#include "../mtmd/clip.h"
-#include "../mtmd/clip-impl.h"
+#include "../mtmd/mtmd-subcontext.h"
+#include "../mtmd/mtmd-impl.h"
 #include "../../vendor/nlohmann/json.hpp"
 #if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
 #include "../../ggml/src/ggml-cuda/reex/reex_q64_strict_trace.h"
@@ -205,12 +205,11 @@ int main(int argc, char ** argv) {
         if (state.trace_attention && state.trace_layers.empty()) {
             throw std::runtime_error("--trace-attention requires --trace-layers");
         }
-        clip_context_params params{};
+        mtmd_context_params params{};
         params.use_gpu = argc >= 6 && std::string(argv[5]) == "gpu";
         if (argc >= 6 && !params.use_gpu && std::string(argv[5]) != "cpu") {
             throw std::runtime_error("backend must be cpu or gpu");
         }
-        params.flash_attn_type = CLIP_FLASH_ATTN_TYPE_DISABLED;
         params.warmup = false;
         params.cb_eval = dump_tensor;
         params.cb_eval_user_data = &state;
@@ -228,13 +227,14 @@ int main(int argc, char ** argv) {
             throw std::runtime_error("Q64 execution statistics require CUDA and Q64 build support");
         }
 #endif
-        const auto loaded = clip_init(argv[1], params);
-        std::unique_ptr<clip_ctx, decltype(&clip_free)> audio(loaded.ctx_a, clip_free);
-        std::unique_ptr<clip_ctx, decltype(&clip_free)> vision(loaded.ctx_v, clip_free);
-        std::unique_ptr<clip_ctx, decltype(&clip_free)> generation(loaded.ctx_gen_a, clip_free);
-        if (!audio || vision || generation) {
+        auto buft = ggml_backend_dev_buffer_type(params.device ? params.device :
+                ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+        const auto loaded = mtmd_model_load(argv[1], mtmd_model_params{}, buft);
+        if (!loaded.a || loaded.v || loaded.gen_a) {
             throw std::runtime_error("expected exactly one audio encoder");
         }
+        mtmd_backends backends(params.device, 8, loaded.a->max_nodes, params.cb_eval, params.cb_eval_user_data);
+        mtmd_subcontext audio(*loaded.a, backends, {MTMD_FLASH_ATTN_TYPE_DISABLED, false});
         if (argc == 3) {
             if (std::string(argv[2]) != "--load-only") {
                 throw std::runtime_error("expected --load-only");
@@ -262,11 +262,11 @@ int main(int argc, char ** argv) {
                 throw std::runtime_error("nonfinite mel input");
             }
         }
-        clip_image_f32 image;
+        mtmd_image_f32 image;
         image.set_size({frames, 128}, false, true);
         image.cpy_buf(mel);
-        std::vector<float> output(clip_n_output_tokens(audio.get(), &image) * clip_n_mmproj_embd(audio.get()));
-        clip_image_f32_batch batch;
+        std::vector<float> output(audio.model.n_output_tokens(&image) * audio.model.n_mmproj_embd());
+        mtmd_image_f32_batch batch;
         batch.is_audio = true;
         batch.entries.push_back(std::move(image));
 #if defined(GGML_CUDA) && defined(GGML_USE_REEX_Q64)
@@ -275,7 +275,7 @@ int main(int argc, char ** argv) {
             std::cerr << "M5_AUDIO_Q64_EXEC_BEGIN\n" << std::flush;
         }
 #endif
-        if (!clip_image_batch_encode(audio.get(), 8, &batch, output) || !state.error.empty()) {
+        if (!audio.encode_batch(8, &batch, output) || !state.error.empty()) {
             throw std::runtime_error("native encode failed: " + state.error);
         }
         json strict_stats = nullptr;

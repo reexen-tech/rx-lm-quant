@@ -1,7 +1,9 @@
 // === REEX BEGIN: GDN BF16×BF16 SIMT GEMM (same inner HFMA2 as reex_bf16_fma_mm) ===
 #pragma once
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-reduce.cuh"
+#include "ggml-cuda/common-launch.cuh"
 
 #ifdef GGML_REEX_GDN_STEP_BF16
 
