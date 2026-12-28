@@ -1302,9 +1302,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         }
     }
     std::vector<gguf_context_ptr> ctx_outs(n_split);
+    // === REEX BEGIN: require a single GGUF for the GLM-ASR audio payload digest ===
     if (glmasr_role == glmasr_quant_role::audio && n_split > 1) {
         throw std::runtime_error("GLM-ASR audio projector must be stored in a single GGUF");
     }
+    // === REEX END ===
     ctx_outs[0] = std::move(ctx_out);
 
     // flag for --dry-run
@@ -1381,7 +1383,9 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
     int cur_split = -1;
     std::ofstream fout;
+    // === REEX BEGIN: retain the output path for GLM-ASR audio payload verification ===
     std::string current_output;
+    // === REEX END ===
     auto close_ofstream = [&]() {
         // Write metadata and close file handler
         if (fout.is_open()) {
@@ -1407,7 +1411,9 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             fname = std::string(split_path.data());
         }
 
+        // === REEX BEGIN: associate the audio digest with the file being written ===
         current_output = fname;
+        // === REEX END ===
         fout = std::ofstream(fname, std::ios::binary);
         fout.exceptions(std::ofstream::failbit); // fail fast on write errors
         const size_t meta_size = gguf_get_meta_size(ctx_outs[cur_split].get());

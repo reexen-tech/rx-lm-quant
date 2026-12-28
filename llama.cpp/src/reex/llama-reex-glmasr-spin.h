@@ -1,14 +1,14 @@
 #pragma once
 
 #include "gguf.h"
+#include "llama-reex-glmasr-guard.h"
 
 #include <stdexcept>
 #include <string>
 
-namespace reex_glmasr_spin {
+struct llama_model;
 
-constexpr const char * r3_key = "reex.glmasr.spin.r3";
-constexpr const char * r4_key = "reex.glmasr.spin.r4";
+namespace reex_glmasr_spin {
 
 // Both transforms use normalized, natural-order Sylvester matrices.
 // R3 acts on post-RoPE Q/K, R4 acts on the FFN down projection input.
@@ -42,5 +42,7 @@ inline rotations read(const gguf_context * ctx) {
     }
     return {r3, r4};
 }
+
+void configure(const gguf_context * ctx, llama_model & model);
 
 } // namespace reex_glmasr_spin

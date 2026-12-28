@@ -16,10 +16,13 @@ add_test(NAME test-reex-gdn-norm COMMAND test-reex-gdn-norm CPU)
 # CUDA is explicitly requested by the sync validation on a GPU-equipped host:
 # test-reex-gdn-norm CUDA0
 
-add_executable(test-reex-glmasr-spin src/test-reex-glmasr-spin.cpp)
-target_link_libraries(test-reex-glmasr-spin PRIVATE ggml)
-target_include_directories(test-reex-glmasr-spin PRIVATE ${PROJECT_SOURCE_DIR}/src)
-add_test(NAME test-reex-glmasr-spin COMMAND test-reex-glmasr-spin CPU)
+if (GGML_USE_REEX_Q64)
+  add_executable(test-reex-glmasr-spin src/test-reex-glmasr-spin.cpp)
+  target_compile_definitions(test-reex-glmasr-spin PRIVATE GGML_USE_REEX_Q64)
+  target_link_libraries(test-reex-glmasr-spin PRIVATE ggml)
+  target_include_directories(test-reex-glmasr-spin PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  add_test(NAME test-reex-glmasr-spin COMMAND test-reex-glmasr-spin CPU)
+endif()
 
 llama_build_and_test(src/test-reex-custom-switch.cpp)
 llama_build_and_test(src/test-reex-fattn-policy.cpp)
@@ -41,6 +44,9 @@ foreach(kind glm glm-no-bias plain misleading-name missing-metadata wrong-role w
   reex_glmasr_graph_test(${kind} ${kind} ${REEX_LLAMA_BF16_EXPECTATION} --execute)
 endforeach()
 reex_glmasr_graph_test(non-llama non-llama disabled --execute)
+if (NOT GGML_USE_REEX_Q64)
+  reex_glmasr_graph_test(reject-r4 reject-r4 disabled)
+endif()
 reex_glmasr_graph_test(capacity28 glm-no-bias ${REEX_LLAMA_BF16_EXPECTATION} --layers 28)
 reex_glmasr_graph_test(capacity28-moe moe ${REEX_LLAMA_BF16_EXPECTATION} --layers 28)
 if (REEX_SAGE_A8W8)

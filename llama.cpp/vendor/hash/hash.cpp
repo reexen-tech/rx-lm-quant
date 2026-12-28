@@ -1,7 +1,9 @@
 #include "hash.h"
+// === REEX BEGIN: bounded stream reads for GGUF payload hashing ===
 #include <algorithm>
 #include <array>
 #include <stdexcept>
+// === REEX END ===
 
 extern "C" {
 #include "sha256/sha256.h"
@@ -25,6 +27,7 @@ std::string hash_sha256_hex(const void * data, size_t len) {
     return to_hex(digest, SHA256_DIGEST_SIZE);
 }
 
+// === REEX BEGIN: hash exactly the requested GGUF byte range and reject short reads ===
 std::string hash_sha256_hex(std::istream & input, size_t len) {
     sha256_t state;
     sha256_init(&state);
@@ -41,3 +44,4 @@ std::string hash_sha256_hex(std::istream & input, size_t len) {
     sha256_final(&state, digest);
     return to_hex(digest, sizeof(digest));
 }
+// === REEX END ===

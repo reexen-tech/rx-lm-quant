@@ -701,7 +701,7 @@ M3 输入适配接入波形与文本边界，独立开发工具支持完整生�
 
 **自有文件。** `tools/reex_mtmd/reex_glmasr_nano_loader.{h,cpp}` 核验完整 490 张量及
 语义/配对声明，加载独有头部。现代入口在同一已打开输入流上按实际 type/block 校验文件长度、
-完整 payload 区间及摘要，并逐次检查 host/device 上传前的读取完整性，拒绝截断、重叠及 offset 溢出；
+完整 payload 区间及摘要字段格式，并逐次检查 host/device 上传前的读取完整性，拒绝截断、重叠及 offset 溢出；
 纯 metadata 测试仍独立于实际 payload 校验。`reex_glmasr_nano_graph.{h,cpp}` 实现图和舍入边界；
 `reex_glmasr_nano_probe.cpp` 导出固定 mel 检查点；`reex_glmasr_nano_loader_test.cpp`
 覆盖合法及篡改合同。独立回归工具 `reex_audio_adapter_regression.cpp` 由另一默认 OFF
@@ -750,21 +750,55 @@ logits和带位置的decoder检查点；合法末层空裁剪明确N/A，不把�
 工具链接原有common/hash，不新增共享图或kernel，官方仅CMake短target登记；
 `tools/reex_mtmd/reex_glmasr_nano_asr.md`描述入口和证据边界。
 
-GLM-ASR-Nano 的文本与音频 GGUF 共用 `llama-quantize --pure`。公共量化器沿用原有的选层和打包算法。
+**GLM-ASR-Nano 量化与校验。** 文本与音频 GGUF 共用 `llama-quantize --pure`。公共量化器沿用原有的选层和打包算法。
 输入带有 GLM-ASR 配对身份且目标为 `Q8_0_64` 或 `Q4_0_64` 时，量化器核对源 BF16 类型，
 写入实际存储类型及 `reex.glmasr.quant.scale_dtype=bf16`，并从本次音频输出的权重区计算 SHA-256。
 两种块格式每 64 个权重占 66 或 34 字节。单侧量化只使用输入文件中已有的来源和配对信息。[命令与构建选项](../../llm_quant/glmasr_nano/README.md#量化文本和音频-gguf)
 
+- `src/llama-quant.cpp` 调用 `src/reex/llama-reex-glmasr-quant.{h,cpp}` 准备元数据、限制音频单文件输出，
+  并在回写文件头前通过 `vendor/hash/hash.{h,cpp}` 的流式 SHA-256 重载计算音频载荷摘要。
+  `src/CMakeLists.txt` 登记离线量化实现。GLM-ASR Q64 导出要求 `GGML_USE_REEX_Q64` 和
+  `GGML_REEX_BF16_SCALE`，不依赖音频运行时开关。
+- `llm_quant/glmasr_nano/` 下的 `capture_text.py` 和 `audio_calibrate.py` 分别采集文本和音频校准统计量。
+  `export_text_q64.py` 和 `audio_gptq.py` 复用 `block_gptq.py` 导出 Q4/Q8。音频 GPTQ 必须携带
+  v3 计划，绑定校准清单摘要、V/O 旋转策略、源文件及张量摘要。`audio_quant_plan.py` 与
+  `tools/reex_mtmd/reex_audio_quant_plan.cpp` 共同校验该格式，旧版 v1/v2 清单不能声明 GPTQ。
+
 `reex_glmasr_nano_loader.cpp` 根据 `general.file_type` 和已知层的名称、形状检查每个实际张量。
 新版量化音频文件须声明 BF16 缩放格式，加载器检查权重区摘要字段的格式。旧量化音频文件仍由
-`reex_audio_quant_plan.cpp` 校验 v1/w8a8 或 v2/w4a8 清单及其来源和摘要。两种格式在加载时都检查
+`reex_audio_quant_plan.cpp` 校验 v1/w8a8 或 v2/w4a8 清单及其来源和摘要。各格式在加载时都检查
 文件范围和实际读取字节数，不再扫描权重计算 SHA-256。权重内容由 `verify_audio_weights` 离线核对。
 加载器对通过校验的线性权重设置
 `GGML_TENSOR_FLAG_REEX_VISION_Q64`，`reex_audio_q64_linear.h` 检查标记、block64 布局以及
 F32 激活和输出容器。CUDA 执行沿用动态 A8/MMVQ 路径。
 配对加载时，`reex_glmasr_nano_prompt.cpp` 和 `llama-reex-audio-model.cpp` 核对共同来源、
 词表 ID 顺序、模板、EOG、文本权重类型和形状。旧文本量化文件按原 BF16 缩放约定读取。
-独立 `llm_quant/glmasr_nano/audio_logits/` 提供变长音频输入/profile/完整 HF BF16 prefix 和
+
+**SpinQuant 与音频 V/O 旋转。** 离线脚本位于 `llm_quant/glmasr_nano/`。
+加载旋转权重时须使用支持对应元数据的运行库。
+
+- `fit_spin.py` 和 `spin.py` 训练、编码文本残差旋转 R1。开启 `REEX_AUDIO_ADAPTERS` 时，
+  `tools/mtmd/mtmd.cpp` 通过 `tools/reex_mtmd/reex_glmasr_nano_rotation.h` 读取 R1，
+  对裁剪后的有效音频投影行应用同一旋转。
+- `text_rotations.py` 和 `export_text_r234.py` 将文本 R2 融入 V/O 权重，按配置导出含 R3/R4 的
+  `Q4_0_64` 文本模型。纯文本解码也需要 R3/R4，因此运行时由 `GGML_USE_REEX_Q64` 控制。
+  `src/llama-model.cpp` 调用 `src/reex/llama-reex-glmasr-spin.{h,cpp}` 解析旋转元数据、
+  核对解码器维度并登记 R4 的 FFN down 输入 H64 变换。`src/llama-kv-cache.cpp` 对 RoPE 后的 Q/K 启用 R3 H128，
+  移位时先撤销 K 的旋转，完成 RoPE 后再恢复，含 BF16 KV 路径。
+  关闭 Q64 时，`load_tensors()` 调用 `src/reex/llama-reex-glmasr-guard.h`，
+  在分配权重前拒绝带 GLM-ASR 身份的 R3/R4 或 Q4/Q8 块长 64 模型。
+  该检查不影响只读词表、`no_alloc` 和离线量化。
+- 音频编码器可选固定 V/O 旋转或由 `fit_audio_vo.py` 学习逐头旋转。`audio_gptq.py` 在导出时
+  将旋转融入 V/O 权重并同步变换 O 的校准统计量，保持 V 偏置不变。
+
+**双侧 SageAttention。** `REEX_SAGE_A8W8` 提供编译支持。文本 `LLAMA_REEX_SAGE_A8W8` 和
+音频 `LLAMA_REEX_SAGE_AUDIO` 独立控制 QK、PV，默认均关。音频另需 `REEX_AUDIO_ADAPTERS`。
+`tools/reex_mtmd/reex_glmasr_nano_graph.cpp` 标记音频注意力并检查各层 CUDA 覆盖，
+保留原缩放和 softmax。`src/reex/reex_sage_attention.{h,cpp}` 与
+`ggml/src/ggml-cuda/reex/reex_sage_full_mm.cu` 支持 BF16 K/V 输入，含文本 BF16 KV 缓存。
+`tools/mtmd/CMakeLists.txt` 在启用音频、CUDA 和 Sage 时登记 `reex-glmasr-sage-test`。
+
+**独立评测。** `llm_quant/glmasr_nano/audio_logits/` 提供变长音频输入/profile/完整 HF BF16 prefix 和
 原始 F32 全词表分布合同，复用文本 F64 KL/Top-1 数值核心，不改变文本 32 块协议。
 `reex_glmasr_nano_asr_probe.cpp` 以显式参数消费完整共同历史和正文/EOG mask，保留普通
 greedy 转写；各样本 ordinary/teacher 分别 reset、执行音频图、同步和读回 strict 集合及计数，
@@ -983,7 +1017,7 @@ HF 实际返回 BF16 logits 时无损扩展到 F32 容器保存，没有额外�
 
 | 开关                                                            | 默认      | 模块                                                    |
 | --------------------------------------------------------------- | --------- | ------------------------------------------------------- |
-| `GGML_USE_REEX_Q64`                                           | ON        | Q64                                                     |
+| `GGML_USE_REEX_Q64`                                           | ON        | Q64 及 GLM-ASR 文本 R3/R4 旋转                         |
 | `GGML_REEX_BF16_SCALE`                                        | ON        | Q64 Legacy 权重及 CUDA 激活 `d/s` 用 BF16               |
 | `GGML_REEX_LUT`                                               | ON        | LUT                                                     |
 | `GGML_REEX_LUT_SEGMENTS`                                  | 16        | LUT 段数                                                |
@@ -998,16 +1032,16 @@ HF 实际返回 BF16 logits 时无损扩展到 F32 容器保存，没有额外�
 | `GGML_REEX_GDN_STEP_BF16`                                     | ON        | GDN state BF16；BF16×BF16 走 `reex_gdn_bf16_mm`（HFMA2） |
 | `GGML_REEX_LINEAR_ATTN_FIXED_SIM`                             | OFF       | Linear Attention 定点仿真：S/V/conv/QK INT8，Decode δ INT16；要求 BF16 scale |
 | `REEX_TURBOQUANT`                                             | OFF       | TurboQuant                                              |
-| `REEX_SAGE_A8W8`                                              | ON        | SageAttention A8W8                                      |
+| `REEX_SAGE_A8W8`                                              | ON        | 文本及音频 SageAttention A8W8，运行时分别启用          |
 | `REEX_SAGE_VISION`                                            | OFF       | 视觉 SageAttention                                      |
 | `REEX_VISION_PERPLEXITY`                                      | OFF       | MTMD 多模态 VLPPL 评测工具                              |
 | `REEX_TEXT_LOGITS`                                           | OFF       | 独立原始 F32 文本 logits 评测工具                       |
-| `REEX_AUDIO_ADAPTERS`                                         | OFF       | 原生音频 loader/图/输入适配及显式数学模块                |
+| `REEX_AUDIO_ADAPTERS`                                         | OFF       | 原生音频 loader/图/输入适配、显式数学和投影输出 R1     |
 | `REEX_AUDIO_ADAPTER_TESTS`                                    | OFF       | 独立旧音频/视觉图兼容探针                               |
 | `REEX_HW_CONVERT` / `REEX_GEMM_DATAGEN`                     | OFF       | 离线工具                                                |
 | `REEX_Q64_HW_DUMP`                                            | 关        | 编译期 MMVQ dump                                        |
 
-运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`LLAMA_REEX_PAD_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype`、`--vision-quant-pad`。
+运行时 / CLI（不进 CMake）：`REEX_Q64_PSUM_BITS`、`LLAMA_REEX_Q64_TRACE`、`LLAMA_REEX_PAD_TRACE`、`REEX_DUMP_*`、`REEX_CUSTOM_UNIFIED_SPLIT`、`REEX_TQ_*`、`LLAMA_REEX_SAGE_A8W8`、`LLAMA_REEX_SAGE_AUDIO`、`LLAMA_REEX_SAGE_GROUP`、`LLAMA_REEX_SAGE_VISION`、`--reex-ppl-prefill-decode`、`--reex-outtype-all`、`--vision-quant-sidecar`、`--vision-quant-mode`、`--vision-scale-dtype`、`--vision-fallback-dtype`、`--vision-quant-pad`。
 
 离线架构选择（不进 CMake）：`GlmAsrForConditionalGeneration` 语言解码器及现代音频
 转换，由精确架构选择；`llm_quant.glmasr_nano.export/verify` 为显式离线配对/校验入口，
@@ -1031,8 +1065,9 @@ HF 实际返回 BF16 logits 时无损扩展到 F32 容器保存，没有额外�
 9. `conversion/base.py`、`conversion/__init__.py`、`conversion/llama.py`、`conversion/ultravox.py`、`convert_hf_to_gguf.py`、`gguf-py/gguf/constants.py`
 10. 各层 `CMakeLists.txt`（含 `ggml/CMakeLists.txt`、`ggml/src/CMakeLists.txt`、CPU/CUDA、`src/`、`tests/CMakeLists.txt`）
 11. `tools/mtmd/clip-graph.h`、`clip-impl.h`、`clip.cpp`、`CMakeLists.txt`、`mtmd.cpp`、`mtmd-helper.cpp`、`mtmd-cli.cpp`、`models/qwen3vl.cpp`
+12. `vendor/hash/hash.h`、`vendor/hash/hash.cpp`（GLM-ASR 单文件音频量化的流式载荷摘要）
 
-更新日期：2026-11-06。
+更新日期：2026-12-28。
 
 ## 2026-09-16 上游同步的接口迁移
 

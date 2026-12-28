@@ -561,9 +561,11 @@ mtmd_context_params mtmd_context_params_default() {
 }
 
 struct mtmd_context {
+    // === REEX BEGIN: keep the paired GLM-ASR decoder's R1 basis with the audio context ===
 #ifdef REEX_AUDIO_ADAPTERS
     glmasr_rotation glmasr_r1;
 #endif
+    // === REEX END ===
     struct clip_ctx * ctx_v; // vision
     struct clip_ctx * ctx_a; // audio
     std::vector<float> out_embd; // image embedding vector
@@ -668,9 +670,11 @@ struct mtmd_context {
             /* progress_callback_user_data */ ctx_params.progress_callback_user_data,
         };
 
+        // === REEX BEGIN: read the text model's R1 before allocating the audio encoder ===
 #ifdef REEX_AUDIO_ADAPTERS
         glmasr_r1.load(text_model);
 #endif
+        // === REEX END ===
         auto res = clip_init(mmproj_fname, ctx_clip_params);
         // === REEX BEGIN: validate modern text/audio pairing with constructor-failure cleanup ===
 #ifdef REEX_AUDIO_ADAPTERS
@@ -1872,8 +1876,8 @@ struct mtmd_tokenizer {
                         GGML_ASSERT(buf.size() >= sizeof(float));
                     } else
 #endif
-                    // === REEX END ===
                     { GGML_ASSERT(buf.size() > sizeof(float)); }
+                    // === REEX END ===
                     GGML_ASSERT(buf.size() % sizeof(float) == 0);
 
                     samples = (const float *)buf.data();
@@ -2266,7 +2270,7 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
                             track->embd.begin() + off + (size_t) chunk->tokens_audio->n_tokens * n_mmproj_embd);
             return 0;
         }
-        // === REEX BEGIN: encode the padded modern window before cropping its valid prefix ===
+        // === REEX BEGIN: encode the padded window, crop the valid prefix and apply the decoder's R1 ===
 #ifdef REEX_AUDIO_ADAPTERS
         if (reex_glmasr_nano_is_modern_context(ctx)) {
             if (!reex_glmasr_nano_encode_valid_audio(ctx->ctx_a, &chunk->tokens_audio->batch_f32,

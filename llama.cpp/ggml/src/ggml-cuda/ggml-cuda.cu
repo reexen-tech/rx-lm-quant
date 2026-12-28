@@ -2707,7 +2707,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
     if (src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32) {
         static_assert(MMVQ_MAX_BATCH_SIZE == MMVF_MAX_BATCH_SIZE);
-        // === REEX_QOQ BEGIN ===
+        // === REEX_QOQ BEGIN: route QServe and A16W4G64 experts around the MMVQ path ===
         // QSERVE_G64 has no MMVQ vec_dot; use sorted expert path then per-expert W4A8.
         // A16W4G64 has no int8 MMVQ; the sorted expert loop calls ggml_cuda_mul_mat.
 #ifdef GGML_USE_REEX_Q64
@@ -2716,6 +2716,7 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         const bool reex_a16w4_q4 = false;
 #endif
         if (src0->type != GGML_TYPE_QSERVE_G64 && !reex_a16w4_q4 && ne2 <= MMVQ_MAX_BATCH_SIZE) {
+        // === REEX_QOQ END ===
             if (ggml_is_quantized(src0->type)) {
                 const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
                 if (ne2 <= mmvq_mmid_max) {
@@ -4720,13 +4721,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         const bool contig_ok = ggml_is_contiguous(x) && ggml_is_contiguous(add) &&
                                ggml_is_contiguous(a) && ggml_is_contiguous(inv_b);
 
+        // === REEX BEGIN: skip approximate Snake fusion for precise audio sine ===
         if (types_ok && shape_ok && dim_ok && contig_ok && x_in_add == x
-            // === REEX BEGIN: fused Snake uses approximate sine ===
 #ifdef REEX_AUDIO_ADAPTERS
             && !ggml_reex_is_precise_trig(sin1)
 #endif
-            // === REEX END ===
         ) {
+        // === REEX END ===
             ggml_cuda_op_snake_fused(*cuda_ctx, x, a, inv_b, add);
             return 4;
         }

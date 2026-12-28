@@ -78,6 +78,9 @@ metadata_ptr metadata(const std::string & kind) {
     gguf_set_val_f32(result.get(), (arch + ".rope.freq_base").c_str(), 10000.0f);
     gguf_set_val_f32(result.get(), (arch + ".attention.layer_norm_rms_epsilon").c_str(), 1e-5f);
     gguf_set_val_str(result.get(), "tokenizer.ggml.model", "none");
+    if (kind == "reject-r4") {
+        gguf_set_val_str(result.get(), "reex.glmasr.spin.r4", "hadamard-64-v1");
+    }
     if (kind == "moe") {
         integer("expert_count", n_expert);
         integer("expert_used_count", n_expert);
@@ -475,6 +478,11 @@ int main(int argc, char ** argv) {
         model_params.n_gpu_layers = gpu ? 99 : 0;
         model_ptr model = (kind == "glm-no-bias" || kind == "moe") ? load_no_bias_model(meta.get(), model_params, kind == "moe") :
             model_ptr(llama_model_init_from_user(meta.get(), fill_tensor, nullptr, model_params), llama_model_free);
+        if (kind == "reject-r4") {
+            check.test(!model && errors.find("GGML_USE_REEX_Q64=ON") != std::string::npos,
+                    "a build without Q64 rejects folded R4 weights before graph creation");
+            return check.failed ? 1 : 0;
+        }
         if (!model) {
             throw std::runtime_error("tiny model creation failed before policy selection");
         }

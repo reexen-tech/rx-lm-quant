@@ -82,7 +82,13 @@ if (GGML_REEX_LUT)
 endif()
 if (GGML_USE_REEX_Q64)
     target_compile_definitions(llama PRIVATE GGML_USE_REEX_Q64)
+    # === REEX BEGIN: load GLM-ASR Q64 rotations even in text-only builds ===
+    target_sources(llama PRIVATE reex/llama-reex-glmasr-spin.h reex/llama-reex-glmasr-spin.cpp)
+    # === REEX END ===
 endif()
+# === REEX BEGIN: shared GLM-ASR metadata keys and rejection of unsupported weights ===
+target_sources(llama PRIVATE reex/llama-reex-glmasr-guard.h)
+# === REEX END ===
 # === REEX BEGIN: GLM-ASR file metadata for the offline quantizer ===
 target_sources(llama PRIVATE reex/llama-reex-glmasr-quant.cpp)
 target_link_libraries(llama PRIVATE vendor::hash)
