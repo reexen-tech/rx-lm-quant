@@ -201,10 +201,12 @@ def validate_current_pair_metadata(
     if text[PREFIX + "pair_id"] != _digest(origin):
         raise ValueError("GLM-ASR source pair ID does not match its BF16 origin contract")
     has_plan = any(key.startswith("reex.audio.quant.") for key in audio)
+    calibrated = False
     if has_plan:
         from .audio_quant_plan import AudioQuantPlan
 
         plan = AudioQuantPlan.from_metadata(audio)
+        calibrated = plan.calibration_sha256 is not None
         if current["audio"] != plan.target_type.lower():
             raise ValueError("Current audio storage disagrees with its validated quant plan")
     from gguf import LlamaFileType
@@ -216,7 +218,9 @@ def validate_current_pair_metadata(
         scale = metadata.get(PREFIX + "quant.scale_dtype")
         if scale is not None and (storage == "bf16" or scale != "bf16"):
             raise ValueError(f"Incompatible {role} Q64 scale dtype")
-    if current["audio"] != "bf16" and not has_plan:
+    if audio.get(PREFIX + "audio.weight_quantization") != ("gptq" if calibrated else None):
+        raise ValueError("audio GPTQ marker disagrees with the calibrated plan")
+    if current["audio"] != "bf16" and (not has_plan or calibrated):
         if audio.get(PREFIX + "quant.scale_dtype") != "bf16":
             raise ValueError("Missing or incompatible audio Q64 scale dtype")
         digest = audio.get(PREFIX + "audio.payload_sha256")

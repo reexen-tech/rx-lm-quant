@@ -190,8 +190,11 @@ def verify_audio_weights(source_audio: Path, artifact: Path) -> dict[str, int]:
     for key in ("reex.glmasr.source_sha256", "reex.glmasr.pair_id"):
         if meta[key] != original_meta[key]:
             raise ValueError(f"mismatched source field: {key}")
-    legacy = any(key.startswith(PREFIX) for key in meta)
-    if legacy and AudioQuantPlan.from_metadata(meta).target_type != target:
+    plan = AudioQuantPlan.from_metadata(meta) if any(key.startswith(PREFIX) for key in meta) else None
+    legacy = plan is not None and plan.calibration_sha256 is None
+    if meta.get("reex.glmasr.audio.weight_quantization") != ("gptq" if plan and not legacy else None):
+        raise ValueError("audio GPTQ marker disagrees with the calibrated plan")
+    if plan and plan.target_type != target:
         raise ValueError("audio plan disagrees with storage")
     if not legacy or "reex.glmasr.quant.scale_dtype" in meta:
         if meta.get("reex.glmasr.quant.scale_dtype") != "bf16":
@@ -202,6 +205,11 @@ def verify_audio_weights(source_audio: Path, artifact: Path) -> dict[str, int]:
             raise ValueError("audio payload SHA256 mismatch")
     inventory = describe_audio_tensors(original_meta)
     originals = {t.name: t for t in source.tensors}
+    calibrated = {t.name: t for t in plan.tensors} if plan and not legacy else {}
+    if calibrated:
+        from .contract import sha256_file
+        if set(calibrated) != set(inventory) or sha256_file(source_audio) != plan.source_bf16_audio_sha256:
+            raise ValueError("GPTQ plan does not match source audio")
     if set(inventory) != set(originals) or set(inventory) != {t.name for t in current.tensors}:
         raise ValueError("audio tensor inventory mismatch")
     counts = {target: 0, "BF16": 0}
@@ -213,7 +221,19 @@ def verify_audio_weights(source_audio: Path, artifact: Path) -> dict[str, int]:
             raise ValueError(f"audio tensor type mismatch: {tensor.name}")
         if tuple(tensor.shape) != spec.shape or tuple(original.shape) != spec.shape:
             raise ValueError(f"audio tensor shape mismatch: {tensor.name}")
-        if spec.quantize:
+        if calibrated:
+            record = calibrated[tensor.name]
+            if (record.role != spec.role or record.target_type != expected or record.stored_shape != spec.shape
+                    or record.source_payload_sha256 != hashlib.sha256(memoryview(original.data)).hexdigest()
+                    or record.payload_sha256 != hashlib.sha256(memoryview(tensor.data)).hexdigest()):
+                raise ValueError(f"GPTQ tensor record mismatch: {tensor.name}")
+        if spec.quantize and calibrated:
+            # GPTQ codes depend on the calibrated Hessian. Check the full emitted
+            # payload and scales here, not a nearest-rounding oracle.
+            blocks = tensor.data.reshape(-1, 34 if target == "Q4_0_64" else 66)
+            if ((blocks[:, 1] & 127 == 127) & (blocks[:, 0] >= 128)).any():
+                raise ValueError(f"nonfinite GPTQ scale: {tensor.name}")
+        elif spec.quantize:
             bits = original.data.view("<u2").reshape(-1, spec.shape[0])
             packed = tensor.data.reshape(len(bits), -1)
             for start in range(0, len(bits), 128):

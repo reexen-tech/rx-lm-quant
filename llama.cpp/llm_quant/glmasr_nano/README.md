@@ -1,5 +1,32 @@
 # GLM-ASR-Nano 离线转换与音频量化
 
+## 音频 GPTQ 与局部旋转
+
+已导出原始 BF16 配对时，可用独立训练数据校准音频 GPTQ。以下命令在 `llama.cpp` 下执行。
+校准清单每行一个 JSON 对象，包含唯一 `id`、相对清单的 `audio` WAV 路径、
+文件 `sha256`，以及 `source_split=train` 或 `calibration`。音频为 16 kHz 单声道 PCM16，
+时长 0.1 至 30 秒。清单须与开发集和测试集隔离。
+
+```bash
+export PYTHONPATH=.:gguf-py
+python3 -m llm_quant.glmasr_nano.audio_calibrate \
+  --model "$HF" --manifest "$DATA/calib.jsonl" --output "$WORK/grams"
+python3 -m llm_quant.glmasr_nano.audio_gptq \
+  --model-dir "$HF" --audio "$BF16/glm-asr-nano-audio-bf16.gguf" \
+  --text "$BF16/glm-asr-nano-text-bf16.gguf" --hessian-dir "$WORK/grams" \
+  --bits 4 --output "$WORK/audio-gptq.gguf"
+reex-audio-quant-plan-test "$WORK/audio-gptq.gguf" "$BF16/glm-asr-nano-text-bf16.gguf"
+```
+
+HF 编码器使用完整窗口计算，各 Linear 的输入 Gram 只累计有效帧，同一层的 Q/K/V 共享输入。
+使用 `--bits 8` 可导出 Q8。加 `--rotate` 时使用固定的每头 H64 和 Householder 反射构造正交矩阵 R，
+保持 V 的原始偏置不变，并融合到 V 与 O 的权重，O 输入统计同步变换成 RᵀHR。
+这是局部可行性实验，不含可学习旋转训练。每次导出请指定新文件。
+
+校准产物沿用块长 64、BF16 scale 和 strict Q64。音频计划 v3 绑定校准清单、旋转类型、
+原 BF16 配对和每个张量的摘要。载荷 SHA-256 在离线阶段核验，GPTQ 校验依据是计划和实际写出
+的字节，基础量化仍依据逐块舍入公式。仅支持旧版计划的运行时需先重新构建。
+
 本模块把现代 `GlmAsrForConditionalGeneration` 模型导出为配对的文本和音频 GGUF 文件，
 校验两者的来源、张量映射、形状、类型和数据，再按需量化音频侧的线性层。
 本页给出转换、量化和诊断命令。要从模型文件追到原生推理及最终评分，见
@@ -271,3 +298,39 @@ MER双语数字候选按重叠分量处理：同span同语义去重；只有完�
 才将较短无单位scalar视为完整金额/年份解释的一部分，保留完整单位和全部语法来源。
 无唯一完整解释、交叉重叠或语义不一致时，局部保留共同base字面并记录unsupported，继续按真实文本计数。
 未独立输出的候选不伪造canonical子串坐标；不按最长span或样本ID任意覆盖，也不扩大旧有限数字语法。
+
+## 文本 Q64 的 GPTQ 与结构化 R1 旋转
+
+在 llama.cpp 目录运行，使用本仓库的 gguf-py、支持 GlmAsrForConditionalGeneration
+的 Transformers、safetensors 和 CUDA PyTorch。HF 目录应为单文件 model.safetensors。
+变量 HF、OUT、CALIB、TEXT_BF16、TEXT_Q4 分别指向原始模型目录、全新实验目录、
+校准 JSONL、已验证的 BF16 文本 GGUF 和同源 llama-quantize --pure Q4_0_64 文本模板。
+先设置 CUDA_VISIBLE_DEVICES 为独占的空闲 GPU UUID。校准集与评测集分离，每行需含
+id、audio（相对清单的 16 kHz 单声道 PCM16 WAV）、sha256（WAV 文件）、text。
+
+```bash
+export PYTHONPATH=.:gguf-py
+python3 -m llm_quant.glmasr_nano.capture_text --hf "$HF" --manifest "$CALIB" --out "$OUT/grams"
+python3 -m llm_quant.glmasr_nano.fit_spin --hf "$HF" --grams "$OUT/grams" --out "$OUT/text" --steps 64
+python3 -m llm_quant.glmasr_nano.export_text_q64 --bf16 "$TEXT_BF16" --layout "$TEXT_Q4" \
+  --bits 4 --grams "$OUT/grams" --rotation "$OUT/text/spin.r1" --out "$OUT/text/spin-gptq.gguf"
+```
+
+去掉 --rotation 可单独做 GPTQ。去掉 --grams 可只做旋转和基础量化。Q8 需同步更换
+--layout 与 --bits 8。用 BF16 作为模板、--bits 16 且省略 --grams 可做旋转浮点对照。
+模板只提供布局，所有权重均从原始 BF16 读取。导出后回读名称、形状、类型与各张量 SHA-256。
+不能使用已旋转或已做 GPTQ 的文件作为输入或模板。
+
+校准走真实音频前端、默认提示词和参考转写。每层共享输入只统计一次。
+折叠 RMSNorm 权重时，先对残差执行无缩放的 RMS 归一化，再将 Gram 矩阵变换到 R1 坐标。
+输出头两种路径均只统计参考词元的预测位置。导出器要求 glm-asr-text-grams-v2 清单，
+离线核对 HF 来源与 29 份矩阵文件。词嵌入保留基础分组量化，其他矩阵可做 GPTQ，
+使用 64 元素一组、BF16 scale，默认阻尼 0.01。
+
+训练只更新带符号 Hadamard 之后的 1024 个 Givens 角。采用 Q4 权重 STE 和 BF16 激活，
+未模拟运行时 A8。最后一个校准批次在学习到的检查点中选交叉熵最低者。
+固定和随机旋转是额外对照，能否改善识别率需再用独立开发集验证。
+
+含 reex.glmasr.spin.r1 的文件必须使用编入 reex_glmasr_nano_rotation.h 的新版
+MTMD，音频投影后需要执行同一旋转。旧库可能直接忽略此字段。
+请在独立服务验证该路径，勿将旋转 GGUF 放进旧服务目录。无 R1 时保持原路径。

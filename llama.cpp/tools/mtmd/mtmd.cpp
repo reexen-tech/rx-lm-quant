@@ -10,6 +10,7 @@
 #ifdef REEX_AUDIO_ADAPTERS
 #include "../reex_mtmd/reex_glmasr_nano_audio.h"
 #include "../reex_mtmd/reex_glmasr_nano_prompt.h"
+#include "../reex_mtmd/reex_glmasr_nano_rotation.h"
 #include "../reex_mtmd/reex_glmasr_nano_mtmd.h"
 #endif
 // === REEX END ===
@@ -560,6 +561,9 @@ mtmd_context_params mtmd_context_params_default() {
 }
 
 struct mtmd_context {
+#ifdef REEX_AUDIO_ADAPTERS
+    glmasr_rotation glmasr_r1;
+#endif
     struct clip_ctx * ctx_v; // vision
     struct clip_ctx * ctx_a; // audio
     std::vector<float> out_embd; // image embedding vector
@@ -664,6 +668,9 @@ struct mtmd_context {
             /* progress_callback_user_data */ ctx_params.progress_callback_user_data,
         };
 
+#ifdef REEX_AUDIO_ADAPTERS
+        glmasr_r1.load(text_model);
+#endif
         auto res = clip_init(mmproj_fname, ctx_clip_params);
         // === REEX BEGIN: validate modern text/audio pairing with constructor-failure cleanup ===
 #ifdef REEX_AUDIO_ADAPTERS
@@ -2262,8 +2269,10 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
         // === REEX BEGIN: encode the padded modern window before cropping its valid prefix ===
 #ifdef REEX_AUDIO_ADAPTERS
         if (reex_glmasr_nano_is_modern_context(ctx)) {
-            return reex_glmasr_nano_encode_valid_audio(ctx->ctx_a, &chunk->tokens_audio->batch_f32,
-                chunk->tokens_audio->n_tokens, ctx->n_threads, out_embd) ? 0 : 1;
+            if (!reex_glmasr_nano_encode_valid_audio(ctx->ctx_a, &chunk->tokens_audio->batch_f32,
+                chunk->tokens_audio->n_tokens, ctx->n_threads, out_embd)) return 1;
+            ctx->glmasr_r1.apply(out_embd);
+            return 0;
         }
 #endif
         // === REEX END ===

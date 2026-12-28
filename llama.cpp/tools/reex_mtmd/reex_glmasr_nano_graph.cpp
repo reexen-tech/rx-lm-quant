@@ -4,13 +4,56 @@
 
 #include <stdexcept>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include "../../src/reex/reex_sage_attention.h"
 #include "ggml-backend.h"
 #include "reex_audio_q64_linear.h"
 #include "reex/ggml-reex-precise-trig.h"
 #include "reex/ggml-reex-softmax-f32.h"
 #include "reex/ggml-reex-layer-norm-f32.h"
 
+static bool glmasr_sage_audio_enabled() {
+    const char * value = std::getenv("LLAMA_REEX_SAGE_AUDIO");
+    if (!value || !*value || !std::strcmp(value, "0") || !std::strcmp(value, "off") || !std::strcmp(value, "false")) {
+        return false;
+    }
+    if (std::strcmp(value, "1") && std::strcmp(value, "on") && std::strcmp(value, "true")) {
+        throw std::runtime_error("invalid LLAMA_REEX_SAGE_AUDIO value");
+    }
+#ifdef REEX_SAGE_A8W8
+    return true;
+#else
+    throw std::runtime_error("LLAMA_REEX_SAGE_AUDIO requires REEX_SAGE_A8W8");
+#endif
+}
+
+static void glmasr_check_sage_placement(ggml_cgraph * graph, int n_layer) {
+    int qk = 0, pv = 0;
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        const auto * node = ggml_graph_node(graph, i);
+        if (node->op != GGML_OP_MUL_MAT) {
+            continue;
+        }
+        const int tag = node->op_params[1];
+        if (tag != REEX_SAGE_MM_QK && tag != REEX_SAGE_MM_PV) {
+            continue;
+        }
+        if (!node->buffer || std::strncmp(ggml_backend_buffer_name(node->buffer), "CUDA", 4) != 0) {
+            throw std::runtime_error("GLM-ASR-Nano Sage audio requires CUDA QK and PV");
+        }
+        qk += tag == REEX_SAGE_MM_QK;
+        pv += tag == REEX_SAGE_MM_PV;
+    }
+    if (qk != n_layer || pv != n_layer) {
+        throw std::runtime_error("GLM-ASR-Nano Sage audio QK/PV coverage incomplete");
+    }
+}
+
 void reex_glmasr_nano_set_inputs(ggml_cgraph * graph, const clip_hparams & hparams) {
+    if (glmasr_sage_audio_enabled()) {
+        glmasr_check_sage_placement(graph, hparams.n_layer);
+    }
     ggml_tensor * input = ggml_graph_get_tensor(graph, "glmasr_inv_freq");
     const int rotary_dimensions = hparams.n_embd_head / 2;
     if (input == nullptr || input->type != GGML_TYPE_F32 || !(input->flags & GGML_TENSOR_FLAG_INPUT) ||
@@ -125,6 +168,12 @@ ggml_tensor * reex_glmasr_nano_graph::attention(
     key = ggml_permute(ctx0, key, 0, 2, 1, 3);
     key = ggml_cast(ctx0, key, GGML_TYPE_BF16);
     ggml_tensor * scores = ggml_mul_mat(ctx0, key, query);
+    const bool sage = glmasr_sage_audio_enabled();
+    if (sage) {
+        // Keep the HF scale after the BF16 QK round. No cache epoch for independent windows.
+        reex_sage_write_mm_tag(scores, REEX_SAGE_MM_QK, 1.0f);
+        reex_sage_stamp_meta(scores, REEX_SAGE_V_UNSET, index, false);
+    }
     scores = round_bf16(scores);
     cb(scores, "glmasr_attn_qk", index);
     scores = round_bf16(ggml_scale(ctx0, scores, kq_scale));
@@ -142,6 +191,10 @@ ggml_tensor * reex_glmasr_nano_graph::attention(
     value = ggml_cont(ctx0, ggml_permute(ctx0, value, 1, 2, 0, 3));
     value = ggml_cast(ctx0, value, GGML_TYPE_BF16);
     ggml_tensor * result = ggml_mul_mat(ctx0, value, probabilities);
+    if (sage) {
+        reex_sage_write_mm_tag(result, REEX_SAGE_MM_PV, 1.0f);
+        reex_sage_stamp_meta(result, REEX_SAGE_V_TRANS, index, false);
+    }
     result = round_bf16(result);
     result = ggml_permute(ctx0, result, 0, 2, 1, 3);
     result = ggml_cont_2d(ctx0, result, n_embd, frames);

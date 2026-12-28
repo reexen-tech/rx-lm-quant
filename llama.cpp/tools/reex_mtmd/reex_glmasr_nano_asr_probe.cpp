@@ -254,7 +254,7 @@ json runtime_environment() {
     json result = json::object();
     for (const auto * name : {"NVIDIA_TF32_OVERRIDE", "CUDA_VISIBLE_DEVICES", "CUBLAS_WORKSPACE_CONFIG",
             "LLAMA_REEX_SAGE_A8W8", "LLAMA_REEX_SAGE_GROUP", "LLAMA_REEX_SAGE_F16_KV", "LLAMA_REEX_SAGE_TRACE",
-            "LLAMA_REEX_SAGE_VISION", "LLAMA_REEX_SAGE_FUSED_PREFILL",
+            "LLAMA_REEX_SAGE_VISION", "LLAMA_REEX_SAGE_AUDIO", "LLAMA_REEX_SAGE_FUSED_PREFILL",
             "LLAMA_REEX_SAGE_TC", "LLAMA_REEX_A16W4G64", "REEX_Q64_PSUM_BITS", "GGML_CUDA_DISABLE_GRAPHS"}) {
         const char * value = std::getenv(name);
         result[name] = value ? json(value) : json(nullptr);
@@ -1035,6 +1035,11 @@ int main(int argc, char ** argv) {
         const bool gpu = std::string(argv[5]) == "gpu";
         require(gpu || std::string(argv[5]) == "cpu", "backend must be cpu or gpu");
         validate_audio_profile(opt, gpu);
+        if (!opt.frozen_audio_profile.empty() || !opt.acceptance_permit.empty()) {
+            const auto audio_sage = runtime_environment().at("LLAMA_REEX_SAGE_AUDIO");
+            require(audio_sage.is_null() || audio_sage == "0",
+                    "frozen audio profiles require LLAMA_REEX_SAGE_AUDIO unset or 0");
+        }
         const fs::path manifest_path = fs::absolute(argv[3]);
         const auto manifest_bytes = read_bytes(manifest_path, 64 * 1024 * 1024);
         const json specification = json::parse(manifest_bytes.begin(), manifest_bytes.end());

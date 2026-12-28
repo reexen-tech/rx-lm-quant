@@ -1,5 +1,21 @@
 # BF16 ASR 开发工具
 
+## 独立验证 SageAttention
+
+在 `REEX_AUDIO_ADAPTERS=ON`、`GGML_CUDA=ON`、`REEX_SAGE_A8W8=ON` 构建中，
+文本开关为 `LLAMA_REEX_SAGE_A8W8=1`，音频开关为 `LLAMA_REEX_SAGE_AUDIO=1`。
+两个开关默认关闭，分别控制解码器和音频编码器的 QK、PV 矩阵乘。
+音频使用完整的非因果窗口，保留 QK 舍入、缩放和原有 softmax，并对每个窗口重新打包 K/V。
+音频开关不依赖视觉开关。已有冻结的 logits 和验收配置要求音频开关未设置或为 0。
+
+建议以 BF16 KV、`GGML_CUDA_DISABLE_GRAPHS=1`、`LLAMA_REEX_SAGE_GROUP=64`
+进行对照。设置 `LLAMA_REEX_SAGE_TRACE=1` 后检查 CUDA 日志中的
+`reex_sage_full_qk` 和 `reex_sage_full_pv`。音频为 20 头、维度 64、完整窗口
+1500 帧，文本为 16 头、维度 128。用 `reex-glmasr-sage-test` 核对 CUDA
+内核在 BF16 输入和等值 F32 展开输入下的结果。
+
+## 基本用法
+
 `reex-glmasr-nano-asr-probe`是独立开发/诊断入口，不代表完整ASR精度或产品交付已验收。
 开启默认OFF的通用`REEX_AUDIO_ADAPTERS`后构建对应target，复用MTMD、llama和common；
 原模型及配对GGUF只读，输出目录必须全新。

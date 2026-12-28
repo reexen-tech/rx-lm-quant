@@ -5,6 +5,7 @@
 #include "llama-model.h"
 #include "llama-context.h"
 #include "llama-cparams.h"
+#include "reex/llama-reex-glmasr-spin.h"
 
 #ifdef REEX_TURBOQUANT
 #include "reex/reex_turboquant_layer_spec.h"
@@ -457,6 +458,15 @@ llama_kv_cache::llama_kv_cache(
             n_embd_head_k_all > 0 &&
             ggml_is_quantized(type_k) &&
             hparams.n_embd_head_k() % 64 == 0;
+
+        // SpinQuant R3 is explicit in the model even for floating-point KV.
+        // The existing self_k_rot path applies H to both Q and K before storing K.
+        if (model.gguf_kv.count(reex_glmasr_spin::r3_key)) {
+            if (attn_rot_disable || n_embd_head_k_all != 128) {
+                throw std::runtime_error("GLM-ASR R3 requires enabled 128-wide Q/K rotation");
+            }
+            attn_rot_k = true;
+        }
 
         // always create Hadamard rotation tensors for DeepSeek lightning indexers
         if ((model.arch == LLM_ARCH_DEEPSEEK32 || model.arch == LLM_ARCH_DEEPSEEK4 ||
@@ -2373,8 +2383,8 @@ ggml_tensor * llama_kv_cache::build_rope_shift(
                                 : hparams.rope_type;
     ggml_tensor * tmp;
 
-    if (ggml_is_quantized(cur->type)) {
-        // dequantize to f32 -> RoPE -> quantize back
+    if (ggml_is_quantized(cur->type) || (rot && model.gguf_kv.count(reex_glmasr_spin::r3_key))) {
+        // A shifted R3 key must undo H before RoPE and reapply H before storage.
         tmp = ggml_cast(ctx, cur, GGML_TYPE_F32);
 
         // rotate back

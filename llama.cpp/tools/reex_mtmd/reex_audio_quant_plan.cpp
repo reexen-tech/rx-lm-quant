@@ -111,14 +111,29 @@ plan read_plan(const gguf_context * metadata) {
     }
     const uint32_t version = gguf_get_val_u32(metadata, key(metadata, "schema_version", GGUF_TYPE_UINT32));
     const std::string mode = text(metadata, "mode");
-    const bool q4 = version == 2 && mode == "w4a8";
-    if ((!q4 && (version != 1 || mode != "w8a8")) ||
+    const bool q4 = mode == "w4a8";
+    const bool gptq = version == 3;
+    const std::string method = text(metadata, "weight_quantization");
+    if ((!q4 && mode != "w8a8") || (!gptq && version != (q4 ? 2u : 1u)) ||
             text(metadata, "modality") != "audio" ||
             gguf_get_val_u32(metadata, key(metadata, "block_size", GGUF_TYPE_UINT32)) != 64 ||
             text(metadata, "scale_dtype") != "bf16" || text(metadata, "fallback_dtype") != "bf16" ||
             gguf_get_val_bool(metadata, key(metadata, "pad", GGUF_TYPE_BOOL)) ||
-            text(metadata, "weight_quantization") != "basic-quantization") {
+            method != (gptq ? "gptq" : "basic-quantization")) {
         invalid("unsupported audio Q64 schema/mode policy");
+    }
+    std::string gptq_fields;
+    if (gptq) {
+        const std::string calibration = text(metadata, "calibration_sha256");
+        const std::string rotation = text(metadata, "rotation");
+        if (!is_digest(calibration) || (rotation != "none" && rotation != "head-vo-h64-bias-v1" &&
+                                        rotation != "head-vo-learned-bias-v1")) {
+            invalid("invalid GPTQ calibration or rotation");
+        }
+        gptq_fields = calibration + "\n" + rotation + "\n";
+    } else if (gguf_find_key(metadata, "reex.audio.quant.rotation") >= 0 ||
+               gguf_find_key(metadata, "reex.audio.quant.calibration_sha256") >= 0) {
+        invalid("basic plans cannot carry GPTQ settings");
     }
 #ifndef GGML_USE_REEX_Q64
     invalid("requires a GGML_USE_REEX_Q64 build");
@@ -183,9 +198,8 @@ plan read_plan(const gguf_context * metadata) {
         invalid("quant plan has no target Linear tensors");
     }
     // Version 1 remains byte-for-byte canonical with the reviewed M5 plans.
-    std::string canonical = std::string(q4 ? "reex-audio-quant-plan-v2\naudio\nw4a8\n" :
-        "reex-audio-quant-plan-v1\naudio\nw8a8\n") + "64\nbf16\nbf16\n0\n"
-        "basic-quantization\n" + source_audio + "\n" + source_text + "\n";
+    std::string canonical = "reex-audio-quant-plan-v" + std::to_string(version) + "\naudio\n" + mode +
+        "\n64\nbf16\nbf16\n0\n" + method + "\n" + source_audio + "\n" + source_text + "\n" + gptq_fields;
     for (const auto & item : ordered) {
         for (size_t column = 0; column < array_fields.size(); ++column) {
             canonical += result.columns[column][item.second];
@@ -216,6 +230,7 @@ bool reex_audio_quant_plan_metadata_key(const std::string & name) {
     static const std::set<std::string> fields = {
         "schema_version", "modality", "mode", "block_size", "scale_dtype", "fallback_dtype", "pad",
         "weight_quantization", "source_bf16_audio_sha256", "source_bf16_text_sha256", "plan_sha256",
+        "calibration_sha256", "rotation",
         "tensor_names", "tensor_roles", "source_types", "tensor_types", "logical_shapes", "stored_shapes",
         "reasons", "source_payload_sha256", "payload_sha256",
     };

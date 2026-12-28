@@ -157,9 +157,13 @@ std::map<std::string, shape> expected_tensors() {
 std::string reex_glmasr_nano_audio_storage(const gguf_context * metadata) {
     metadata_contract check { metadata, {} };
     const uint32_t ftype = gguf_get_val_u32(metadata, check.key("general.file_type", GGUF_TYPE_UINT32));
-    const bool legacy_plan = reex_audio_quant_plan_present(metadata);
+    const bool has_plan = reex_audio_quant_plan_present(metadata);
+    const bool calibrated = gguf_find_key(metadata, "reex.glmasr.audio.weight_quantization") >= 0;
+    if (calibrated && !has_plan) {
+        invalid("calibrated audio requires its full GPTQ plan");
+    }
     if (ftype == LLAMA_FTYPE_MOSTLY_BF16) {
-        if (legacy_plan || gguf_find_key(metadata, GLMASR_SCALE_DTYPE) >= 0 ||
+        if (has_plan || gguf_find_key(metadata, GLMASR_SCALE_DTYPE) >= 0 ||
                 gguf_find_key(metadata, GLMASR_AUDIO_PAYLOAD_SHA256) >= 0) {
             invalid("BF16 file type disagrees with quantized audio metadata");
         }
@@ -172,9 +176,16 @@ std::string reex_glmasr_nano_audio_storage(const gguf_context * metadata) {
     invalid("audio Q64 requires a GGML_USE_REEX_Q64 and GGML_REEX_BF16_SCALE build");
 #endif
     const bool q4 = ftype == LLAMA_FTYPE_MOSTLY_Q4_0_64;
-    if (legacy_plan) {
+    bool legacy_plan = false;
+    if (has_plan) {
         reex_audio_quant_plan_validate_metadata(metadata);
         check.text("reex.audio.quant.mode", q4 ? "w4a8" : "w8a8");
+        legacy_plan = gguf_get_val_u32(metadata, check.key("reex.audio.quant.schema_version", GGUF_TYPE_UINT32)) < 3;
+        if (!legacy_plan) {
+            check.text("reex.glmasr.audio.weight_quantization", "gptq");
+        } else if (calibrated) {
+            invalid("a legacy audio plan cannot declare GPTQ");
+        }
     }
     if (!legacy_plan || gguf_find_key(metadata, GLMASR_SCALE_DTYPE) >= 0) {
         check.text(GLMASR_SCALE_DTYPE, "bf16");
@@ -193,7 +204,8 @@ void reex_glmasr_nano_validate_metadata(const gguf_context * metadata) {
     metadata_contract check { metadata, {} };
     const auto storage = reex_glmasr_nano_audio_storage(metadata);
     const bool quantized = storage != "bf16";
-    check.allowed.insert({"general.file_type", GLMASR_SCALE_DTYPE, GLMASR_AUDIO_PAYLOAD_SHA256});
+    check.allowed.insert({"general.file_type", GLMASR_SCALE_DTYPE, GLMASR_AUDIO_PAYLOAD_SHA256,
+                          "reex.glmasr.audio.weight_quantization"});
     check.text("general.architecture", "clip");
     check.text("general.type", "mmproj");
     check.u32("general.quantization_version", 2, false);

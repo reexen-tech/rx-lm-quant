@@ -97,6 +97,11 @@ void update_digest(gguf_context * metadata) {
             std::to_string(gguf_get_val_u32(metadata, id));
         canonical += '\n';
     }
+    if (version == 3) {
+        for (const char * field : {"calibration_sha256", "rotation"}) {
+            canonical += std::string(gguf_get_val_str(metadata, gguf_find_key(metadata, (prefix + field).c_str()))) + "\n";
+        }
+    }
     std::array<std::vector<std::string>, 9> records;
     for (size_t column = 0; column < columns.size(); ++column) {
         records[column] = array(metadata, columns[column]);
@@ -362,9 +367,25 @@ int main(int argc, char ** argv) {
             gguf_set_val_f64(audio.metadata, name.c_str(), 1.0);
         });
     }
+    const bool calibrated = std::find(mandatory.begin(), mandatory.end(), prefix + "calibration_sha256") != mandatory.end();
+    if (calibrated) {
+        for (const auto & item : std::map<std::string, std::string> {
+                {"calibration_sha256", "incorrect"}, {"rotation", "unsupported"}}) {
+            mutate("invalid-gptq-" + item.first, [&](model_metadata & audio) {
+                gguf_set_val_str(audio.metadata, (prefix + item.first).c_str(), item.second.c_str());
+                update_digest(audio.metadata);
+            });
+        }
+        for (const char * field : {"reex.glmasr.audio.payload_sha256", "reex.glmasr.quant.scale_dtype",
+                                   "reex.glmasr.audio.weight_quantization"}) {
+            mutate(std::string("missing-gptq-") + field, [&](model_metadata & audio) {
+                gguf_remove_key(audio.metadata, field);
+            });
+        }
+    }
     for (const auto & item : std::map<std::string, std::string> {
             {"modality", "vision"}, {"mode", "w8w4a8"}, {"scale_dtype", "fp16"},
-            {"fallback_dtype", "f16"}, {"weight_quantization", "gptq"},
+            {"fallback_dtype", "f16"}, {"weight_quantization", calibrated ? "basic-quantization" : "gptq"},
             {"source_bf16_audio_sha256", "invalid"}, {"source_bf16_text_sha256", "invalid"},
             {"plan_sha256", std::string(64, '0')}}) {
         mutate("bad-policy-" + item.first, [&](model_metadata & audio) {
@@ -372,7 +393,7 @@ int main(int argc, char ** argv) {
         });
     }
     mutate("unknown-schema", [&](model_metadata & audio) {
-        gguf_set_val_u32(audio.metadata, (prefix + "schema_version").c_str(), 3);
+        gguf_set_val_u32(audio.metadata, (prefix + "schema_version").c_str(), 4);
     });
     mutate("wrong-block", [&](model_metadata & audio) {
         gguf_set_val_u32(audio.metadata, (prefix + "block_size").c_str(), 32);

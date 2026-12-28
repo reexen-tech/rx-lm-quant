@@ -25,6 +25,14 @@ int main(int argc, char ** argv) {
         const bool actual_enabled = reex_sage_a8w8_enabled();
         require(actual_enabled == expected_enabled, "actual Sage runtime enable decision differs from contract");
         size_t checks = 1;
+        ggml_tensor key {}, query {};
+        key.type = GGML_TYPE_BF16;
+        query.type = GGML_TYPE_F32;
+        key.ne[0] = query.ne[0] = 128;
+        key.ne[1] = 256;
+        require(reex_sage_softmax_scale(0.125f, &key, &query) == (expected_enabled ? 1.0f : 0.125f),
+                "BF16 Sage QK must apply the scaling factor exactly once");
+        ++checks;
         for (const auto kind : {REEX_SAGE_MM_QK, REEX_SAGE_MM_PV, REEX_SAGE_MM_PLAIN}) {
             for (float scale : {1.0f, 0.125f, 0.0f, -2.0f}) {
                 for (auto op : {GGML_OP_MUL_MAT, GGML_OP_ADD}) {

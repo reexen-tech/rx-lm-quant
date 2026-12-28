@@ -72,31 +72,11 @@ void reex_sage_stamp_epoch(ggml_tensor * node, uint64_t epoch) {
     }
 }
 
-void reex_sage_stamp_meta(ggml_tensor * node, int layout, int il, bool swa) {
-    if (node == nullptr) {
-        return;
-    }
-    int32_t * params = reinterpret_cast<int32_t *>(node->op_params);
-    const int32_t layer = il >= 0 ? il + 1 : 0;
-    const int32_t swa_i = swa ? 1 : 0;
-    if (node->op == GGML_OP_FLASH_ATTN_EXT) {
-        params[8] = layout;
-        params[9] = layer;
-        params[10] = swa_i;
-    } else if (node->op == GGML_OP_MUL_MAT) {
-        params[6] = layout;
-        params[7] = layer;
-        params[8] = swa_i;
-    }
-}
-
 void reex_sage_tag_mm(ggml_tensor * tensor, reex_sage_mm_kind kind, float q_scale_input) {
     if (!reex_sage_a8w8_enabled() || tensor == nullptr || tensor->op != GGML_OP_MUL_MAT || kind == REEX_SAGE_MM_PLAIN) {
         return;
     }
-    const int32_t tag = int32_t(kind);
-    memcpy(reinterpret_cast<int32_t *>(tensor->op_params) + 1, &tag, sizeof(tag));
-    memcpy(reinterpret_cast<int32_t *>(tensor->op_params) + 2, &q_scale_input, sizeof(q_scale_input));
+    reex_sage_write_mm_tag(tensor, kind, q_scale_input);
 }
 
 void reex_sage_attach_mask(ggml_tensor * tensor, ggml_tensor * mask) {
@@ -115,7 +95,7 @@ static bool reex_sage_qk_applies_input_scale(const ggml_tensor * k, const ggml_t
         k->ne[0] > 0 && k->ne[0] <= k_max_d &&
         (k->ne[0] % 32) == 0 &&
         k->ne[1] > 0 &&
-        (k->type == GGML_TYPE_Q8_0 || k->type == GGML_TYPE_F16 || k->type == GGML_TYPE_F32) &&
+        (k->type == GGML_TYPE_Q8_0 || k->type == GGML_TYPE_F16 || k->type == GGML_TYPE_BF16 || k->type == GGML_TYPE_F32) &&
         (q->type == GGML_TYPE_F32 || q->type == GGML_TYPE_F16);
 }
 

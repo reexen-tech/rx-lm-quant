@@ -22,6 +22,9 @@ POLICY = {
     "weight_quantization": "basic-quantization",
 }
 Q4_POLICY = POLICY | {"schema_version": 2, "mode": "w4a8"}
+VO_ROTATION = "head-vo-h64-bias-v1"
+LEARNED_VO_ROTATION = "head-vo-learned-bias-v1"
+GPTQ_FIELDS = ("calibration_sha256", "rotation")
 GLOBAL_ORDER = (
     "modality", "mode", "block_size", "scale_dtype", "fallback_dtype", "pad",
     "weight_quantization", "source_bf16_audio_sha256", "source_bf16_text_sha256",
@@ -124,10 +127,17 @@ class AudioQuantPlan:
     source_bf16_text_sha256: str
     tensors: tuple[AudioTensorPlan, ...]
     mode: str = "w8a8"
+    calibration_sha256: str | None = None
+    rotation: str = "none"
 
     def __post_init__(self) -> None:
         require_digest(self.source_bf16_audio_sha256)
         require_digest(self.source_bf16_text_sha256)
+        if self.calibration_sha256 is not None:
+            require_digest(self.calibration_sha256)
+        if self.rotation != "none" and (self.calibration_sha256 is None or
+                                        self.rotation not in (VO_ROTATION, LEARNED_VO_ROTATION)):
+            raise ValueError("unsupported audio rotation policy")
         names = [tensor.name for tensor in self.tensors]
         if not names or names != sorted(set(names)):
             raise ValueError("audio plan requires nonempty, sorted, unique tensor names")
@@ -145,6 +155,11 @@ class AudioQuantPlan:
 
     @property
     def policy(self) -> dict[str, Any]:
+        if self.calibration_sha256 is not None:
+            return POLICY | {
+                "schema_version": 3, "mode": self.mode, "weight_quantization": "gptq",
+                "calibration_sha256": self.calibration_sha256, "rotation": self.rotation,
+            }
         return POLICY if self.mode == "w8a8" else Q4_POLICY
 
     @property
@@ -156,7 +171,8 @@ class AudioQuantPlan:
             "source_bf16_audio_sha256": self.source_bf16_audio_sha256,
             "source_bf16_text_sha256": self.source_bf16_text_sha256,
         }
-        lines = [str(int(globals_[key])) if type(globals_[key]) is bool else str(globals_[key]) for key in GLOBAL_ORDER]
+        order = GLOBAL_ORDER + (GPTQ_FIELDS if self.calibration_sha256 is not None else ())
+        lines = [str(int(globals_[key])) if type(globals_[key]) is bool else str(globals_[key]) for key in order]
         lines.extend("\t".join(tensor.canonical_fields()) for tensor in self.tensors)
         return (self.schema + "\n" + "\n".join(lines) + "\n").encode("ascii")
 
@@ -177,20 +193,22 @@ class AudioQuantPlan:
     def from_metadata(cls, metadata: dict[str, Any]) -> AudioQuantPlan:
         expected = set(POLICY) | set(ARRAY_FIELDS) | {"source_bf16_audio_sha256", "source_bf16_text_sha256", "plan_sha256"}
         values = {key[len(PREFIX):]: value for key, value in metadata.items() if key.startswith(PREFIX)}
+        gptq = values.get("schema_version") == 3
+        if gptq:
+            expected.update(GPTQ_FIELDS)
         if set(values) != expected:
             raise ValueError("audio plan metadata field set mismatch")
-        policy = POLICY if values.get("mode") == "w8a8" else Q4_POLICY if values.get("mode") == "w4a8" else None
-        if policy is None:
-            raise ValueError("unsupported audio quant mode")
-        for key, expected_value in policy.items():
-            if type(values[key]) is not type(expected_value) or values[key] != expected_value:
-                raise ValueError(f"incompatible audio quant policy: {key}")
+        calibration = require_digest(values["calibration_sha256"]) if gptq else None
         arrays = [values[key] for key in ARRAY_FIELDS]
         if any(not isinstance(array, list) for array in arrays) or len({len(array) for array in arrays}) != 1:
             raise ValueError("audio plan metadata arrays have different lengths or types")
         tensors = tuple(AudioTensorPlan(name, role, source, target, parse_shape(logical), parse_shape(stored), reason, source_sha, sha)
                         for name, role, source, target, logical, stored, reason, source_sha, sha in zip(*arrays))
-        plan = cls(values["source_bf16_audio_sha256"], values["source_bf16_text_sha256"], tensors, mode=values["mode"])
+        plan = cls(values["source_bf16_audio_sha256"], values["source_bf16_text_sha256"], tensors, mode=values["mode"],
+                   calibration_sha256=calibration, rotation=values.get("rotation", "none"))
+        for key, expected_value in plan.policy.items():
+            if type(values[key]) is not type(expected_value) or values[key] != expected_value:
+                raise ValueError(f"incompatible audio quant policy: {key}")
         if values["plan_sha256"] != plan.digest:
             raise ValueError("audio plan digest mismatch")
         return plan

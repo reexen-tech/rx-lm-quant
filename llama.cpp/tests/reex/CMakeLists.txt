@@ -16,6 +16,11 @@ add_test(NAME test-reex-gdn-norm COMMAND test-reex-gdn-norm CPU)
 # CUDA is explicitly requested by the sync validation on a GPU-equipped host:
 # test-reex-gdn-norm CUDA0
 
+add_executable(test-reex-glmasr-spin src/test-reex-glmasr-spin.cpp)
+target_link_libraries(test-reex-glmasr-spin PRIVATE ggml)
+target_include_directories(test-reex-glmasr-spin PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME test-reex-glmasr-spin COMMAND test-reex-glmasr-spin CPU)
+
 llama_build_and_test(src/test-reex-custom-switch.cpp)
 llama_build_and_test(src/test-reex-fattn-policy.cpp)
 

@@ -35,6 +35,10 @@ static __device__ __forceinline__ float reex_sage_load_xy(
     if (type == GGML_TYPE_F16) {
         return __half2float(*reinterpret_cast<const half *>(ptr + i0 * nb0 + i1 * nb1));
     }
+    if (type == GGML_TYPE_BF16) {
+        const uint16_t bits = *reinterpret_cast<const uint16_t *>(ptr + i0 * nb0 + i1 * nb1);
+        return __uint_as_float(uint32_t(bits) << 16);
+    }
     return *reinterpret_cast<const float *>(ptr + i0 * nb0 + i1 * nb1);
 }
 
@@ -1126,7 +1130,7 @@ static int32_t reex_sage_mm_tag(const ggml_tensor * dst) {
 static bool reex_sage_full_qk_ok(const ggml_tensor * k, const ggml_tensor * q, const ggml_tensor * dst) {
     return k != nullptr && q != nullptr && dst != nullptr &&
         q->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 &&
-        (k->type == GGML_TYPE_Q8_0 || k->type == GGML_TYPE_F16 || k->type == GGML_TYPE_F32) &&
+        (k->type == GGML_TYPE_Q8_0 || k->type == GGML_TYPE_F16 || k->type == GGML_TYPE_BF16 || k->type == GGML_TYPE_F32) &&
         k->ne[0] == q->ne[0] && k->ne[0] <= REEX_SAGE_MAX_D &&
         (k->ne[0] % REEX_SAGE_QK) == 0 &&
         k->ne[1] > 0 &&
@@ -1347,7 +1351,7 @@ static void reex_sage_launch_v_pack(
 static bool reex_sage_full_pv_ok(const ggml_tensor * v, const ggml_tensor * p, const ggml_tensor * dst) {
     if (v == nullptr || p == nullptr || dst == nullptr ||
         p->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32 ||
-        !(v->type == GGML_TYPE_Q8_0 || v->type == GGML_TYPE_F16 || v->type == GGML_TYPE_F32) ||
+        !(v->type == GGML_TYPE_Q8_0 || v->type == GGML_TYPE_F16 || v->type == GGML_TYPE_BF16 || v->type == GGML_TYPE_F32) ||
         (v->type == GGML_TYPE_Q8_0 && (v->ne[0] % REEX_SAGE_QK) != 0) ||
         p->ne[2] % v->ne[2] != 0 || dst->ne[1] != p->ne[1]) {
         return false;
