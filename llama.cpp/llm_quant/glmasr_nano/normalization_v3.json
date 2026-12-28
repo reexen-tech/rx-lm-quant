@@ -1,0 +1,49 @@
+{
+  "schema": "glmasr-asr-text-policy-v3",
+  "normalization": "glmasr-engineering-text-v3-numeric-r1",
+  "revision": "NP-1-NP-2-r1: finite Chinese quantity context and original signed-list/malformed-number barriers",
+  "unit_version": "typed-numeric-and-local-opaque-v1",
+  "raw_normalization": "glmasr-raw-nfc-whitespace-v1",
+  "base_normalization": "glmasr-engineering-text-v2",
+  "scope": "Finite offline numeric representation equivalence; implementation pending independent review",
+  "numerical_equivalence_principle_confirmed": true,
+  "quality_budget_approved": false,
+  "formal_gate_enabled": false,
+  "step_order": [
+    "detect raw local signed numeric lists, Arabic-number spacing and malformed-decimal barriers, including units, before v2 can erase them; preserve existing Chinese transcript word-segmentation handling",
+    "apply unchanged finite v2 mapping, NFC, punctuation, case and whitespace handling",
+    "preserve local erased-barrier fragments as typed opaque atoms",
+    "reject dates, ranges, identifiers, leading zeros and unsupported numeric syntax without partial parsing",
+    "parse supported independently determined numeric spans into exact rational typed atoms",
+    "emit typed units, collision-free canonical JSON keys and complete source traces"
+  ],
+  "arithmetic": "fractions.Fraction using integer coefficients and powers of ten; no float or Decimal context rounding; signed negative zero preserved",
+  "units": {
+    "zh": "Unicode code point outside accepted numeric spans or local opaque fragments",
+    "en": "Whitespace-delimited word outside accepted numeric spans or local opaque fragments",
+    "number": "One semantic numeric atom, including explicit kind/value/unit; magnitude is an exact coefficient scale",
+    "opaque": "One local unsupported numeric-format atom preserving a raw separator that v2 would erase; never an entire sentence",
+    "denominator": "Sum of independently normalized human-reference typed units; v2 denominators are not reused"
+  },
+  "grammar": {
+    "zh_integer": "Canonical simplified Chinese cardinals below 10^16, including zero; 两 maps to 二; noncanonical omitted-place forms such as 一百一 reject",
+    "zh_decimal": "Canonical integer then 点 followed by individual digit characters; optional exact 十/百/千/万/亿/万亿 suffix scale",
+    "arabic": "ASCII decimal coefficient, optional leading decimal point, no leading zero except 0; optional exact Chinese or English magnitude suffix",
+    "year": "Integers in 1000..9999 followed by 年, including exactly four digit-by-digit Chinese digits, outside date contexts; explicit 持续/经历/过去/长达/历时/经过 prefix selects duration instead",
+    "en_integer": "Finite zero..nineteen, tens, hundred/thousand/million/billion grammar; optional and only at defined magnitude boundaries",
+    "en_decimal": "Integer then point then individual digit words; no ordinal, scientific, fraction or colloquial year parsing",
+    "recognition_context": "Percent prefix/suffix, isolated complete number/quantity, or a defined scalar context and right boundary; Chinese known units also require finite quantity context, not only a unit-shaped lexical prefix. Explicit entity-name fields are excluded. Complete quantity phrase endings and already-bounded calendar years are retained; supported internal continuations are structural 的/之内/之外, 个/套/宗 classifier plus a finite noun, time continuations, amount predicate plus object boundary, quantity-field plus cash wording, and discount noun phrases. Unknown word-internal continuations are retained unsupported. Generic 为/以 are not quantity-field prefixes. Bare Arabic integer strings of five or more digits require explicit scalar/unit context; Chinese proper-name/lexical numeral substrings are not guessed"
+  },
+  "semantic_kinds": ["scalar", "percentage", "percentage_point", "multiplier", "discount", "share_tenth", "calendar_year", "currency", "quantity", "ordinal"],
+  "unit_rules": {
+    "currency": "元/美元/欧元/英镑 and yuan/dollar(s)/euro(s) keep separate literal units; numeric 万/亿 scale is expanded exactly; no FX conversion. English pound(s) is a lexical unspecified quantity, not inferred GBP currency",
+    "physical": "Known literal units remain distinct: 米/厘米/毫米/千米/公里/平方米/平方厘米/公斤/克/吨 and English units; no physical unit conversion",
+    "ratios": "百分之 and percent/per cent/% share percentage kind; percentage points, 倍, 折 and 成 remain distinct kinds",
+    "counts": "Finite classifiers and unambiguous durations; 第 plus a known count unit produces ordinal kind, not a bare proper-name rule. English unit singular/plural spellings remain distinct literal units; no grammatical or spelling equivalence is inferred"
+  },
+  "preserve_and_report": ["date/month/day", "range/ratio/list/thousands separator", "phone/ID/account/model/serial context", "leading zeros", "scientific or non-decimal notation", "unknown or incomplete numeral", "digit-by-digit integer outside explicit four-digit year", "unsupported context"],
+  "disallowed": ["sample-ID exceptions", "reference-conditioned prediction rewriting", "float epsilon", "LLM or phonetic judgments", "English spelling/name equivalence", "unit conversion", "partial parsing inside rejected ambiguous fragments"],
+  "trace_coordinates": "unit_source_spans and matches.source_span use half-open character offsets in base_v2. Raw barrier traces additionally retain original raw_span and mapped_surface. Positions never enter semantic keys.",
+  "aggregation": "corpus-micro-sum-errors-over-sum-reference-units",
+  "rate": "Nonnegative and unbounded above; new numeric-aware CER/WER are not directly interchangeable with v2 denominators"
+}

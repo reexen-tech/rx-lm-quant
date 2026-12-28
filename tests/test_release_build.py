@@ -369,7 +369,13 @@ class ReleaseBuildPreflightTest(unittest.TestCase):
             ):
                 mocks[name] = stack.enter_context(patch.object(obj, name, **values))
             stack.enter_context(patch('sys.argv', ['artifacts.py', 'build', *options]))
+            stack.enter_context(patch.dict('os.environ', {'VERSION': '9.9.9', 'ENV_VERSION': '200001'}))
             artifacts.main()
+        bake_calls = [call for call in mocks['run'].call_args_list if call.args[:3] == ('docker', 'buildx', 'bake')]
+        self.assertEqual([call.args[-1] for call in bake_calls], expected)
+        for call in bake_calls:
+            self.assertEqual(call.kwargs['env']['VERSION'], '1.1.0')
+            self.assertEqual(call.kwargs['env']['ENV_VERSION'], '202610')
         self.assertEqual([call.args[2] for call in mocks['assemble'].call_args_list], expected)
         self.assertEqual([call.args[1] for call in self.ensure_image.call_args_list],
                          [variant for variant in expected for _ in ('runtime', 'build')])

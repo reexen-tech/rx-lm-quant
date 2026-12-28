@@ -19,6 +19,8 @@
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 #include "llama-reex-custom.h"
+#include "reex/llama-reex-audio-model.h"
+#include "reex/llama-reex-glmasr-spin.h"
 
 #include "llama.h"
 #include "models/models.h"
@@ -1380,6 +1382,10 @@ void llama_model_base::load_stats(llama_model_loader & ml) {
 void llama_model_base::load_hparams(llama_model_loader & ml) {
     const gguf_context * ctx = ml.metadata;
 
+#ifdef REEX_AUDIO_ADAPTERS
+    llama_reex_glmasr_validate_text_metadata(ctx);
+#endif
+
     // get metadata as string
     for (int i = 0; i < gguf_get_n_kv(ctx); i++) {
         gguf_type type = gguf_get_kv_type(ctx, i);
@@ -1591,6 +1597,26 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
 
     // per-arch hparams
     load_arch_hparams(ml);
+
+    const auto spin = reex_glmasr_spin::read(ctx);
+    if (spin.r3 || spin.r4) {
+        if (arch != LLM_ARCH_LLAMA || hparams.n_layer() != 28 || hparams.n_embd != 2048 || hparams.n_expert) {
+            throw std::runtime_error("GLM-ASR rotations require the Nano text decoder");
+        }
+        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+            if (hparams.n_head(il) != 16 || hparams.n_head_kv(il) != 4 ||
+                    hparams.n_embd_head_k(il) != 128 || hparams.n_embd_head_v(il) != 128 ||
+                    hparams.n_rot(il) != 128 || hparams.n_ff(il) != 6144) {
+                throw std::runtime_error("GLM-ASR rotation dimensions do not match the decoder");
+            }
+            if (spin.r4) {
+                // Reuse the activation transform and graph coverage check for folded weights.
+                hdmd.weight_blocks.emplace("blk." + std::to_string(il) + ".ffn_down.weight", 64);
+            }
+        }
+        LLAMA_LOG_INFO("%s: GLM-ASR SpinQuant post-RoPE QK R3=%d FFN down R4=%d layers=%u\n",
+                __func__, spin.r3 ? 128 : 0, spin.r4 ? 64 : 0, hparams.n_layer());
+    }
 
     pimpl->n_bytes = ml.n_bytes;
 

@@ -118,12 +118,18 @@ void ggml_reex_cuda_note_q64_w8a8_hit(
     const char * multiply = src0->type == GGML_TYPE_Q4_0_64 ? "int4xint8" : "int8xint8";
     std::fprintf(stderr,
         "REEX_Q64_STRICT dispatch=mmvq tensor=%s weight_type=%s group=64 weight_scale=%s activation_scale=%s "
-        "multiply=%s accumulate=int32 src1_type=%s dst_type=%s ncols=%lld\n",
+        "multiply=%s accumulate=int32 src1_type=%s dst_type=%s ncols=%lld "
+        "weight_ne=[%lld,%lld,%lld,%lld] src1_ne=[%lld,%lld,%lld,%lld] dst_ne=[%lld,%lld,%lld,%lld]\n",
         src0->name, ggml_type_name(src0->type), scale_dtype, scale_dtype,
         multiply,
         src1 ? ggml_type_name(src1->type) : "null",
         dst ? ggml_type_name(dst->type) : "null",
-        (long long) (src1 ? src1->ne[1] : 0));
+        (long long) (src1 ? src1->ne[1] : 0),
+        (long long) src0->ne[0], (long long) src0->ne[1], (long long) src0->ne[2], (long long) src0->ne[3],
+        (long long) (src1 ? src1->ne[0] : 0), (long long) (src1 ? src1->ne[1] : 0),
+        (long long) (src1 ? src1->ne[2] : 0), (long long) (src1 ? src1->ne[3] : 0),
+        (long long) (dst ? dst->ne[0] : 0), (long long) (dst ? dst->ne[1] : 0),
+        (long long) (dst ? dst->ne[2] : 0), (long long) (dst ? dst->ne[3] : 0));
 }
 
 void ggml_reex_cuda_note_q64_w8a8_fallback(const ggml_tensor * src0, const char * reason) {

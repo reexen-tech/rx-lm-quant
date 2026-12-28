@@ -78,6 +78,12 @@ void ggml_cuda_init_trigonometric_lut_REEX(int device_id) {
 
 #include "convert.cuh"
 
+// === REEX BEGIN: opt-in accurate argument reduction for tagged trig nodes ===
+#ifdef REEX_AUDIO_ADAPTERS
+#include "reex/reex_precise_trig.cuh"
+#endif
+// === REEX END ===
+
 static __device__ __forceinline__ float op_abs(float x) {
     return fabsf(x);
 }
@@ -406,10 +412,26 @@ void ggml_cuda_op_sqrt(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 }
 
 void ggml_cuda_op_sin(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    // === REEX BEGIN: preserve the ordinary unary path unless explicitly tagged ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (ggml_reex_is_precise_trig(dst)) {
+        ggml_cuda_op_unary<ggml_reex_cuda_sin_precise>(ctx, dst);
+        return;
+    }
+#endif
+    // === REEX END ===
     ggml_cuda_op_unary<op_sin>(ctx, dst);
 }
 
 void ggml_cuda_op_cos(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    // === REEX BEGIN: preserve the ordinary unary path unless explicitly tagged ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (ggml_reex_is_precise_trig(dst)) {
+        ggml_cuda_op_unary<ggml_reex_cuda_cos_precise>(ctx, dst);
+        return;
+    }
+#endif
+    // === REEX END ===
     ggml_cuda_op_unary<op_cos>(ctx, dst);
 }
 

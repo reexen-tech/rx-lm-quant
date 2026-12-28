@@ -97,6 +97,18 @@ std::unique_ptr<llm_graph_context> llama_model_llama::build_arch_graph(const llm
 
 template <bool embed>
 llama_model_llama::graph<embed>::graph(const llama_model & model, const llm_graph_params & params) : llm_graph_context(params) {
+    // === REEX BEGIN: activate the existing BF16 pipeline for LLAMA graphs ===
+#ifdef GGML_REEX_BF16_PIPELINE
+    reex_bf16_pipeline = true;
+    const auto pipeline_boundary = [&](ggml_tensor * tensor, const char * marker, int il) {
+        ggml_tensor * rounded = reex_cast_bf16(tensor);
+        // The BF16 store keeps its marker when a later callback names the F32 carrier.
+        // The legacy marker prefix is observation-only, not a model selection rule.
+        cb(rounded->src[0], marker, il);
+        return rounded;
+    };
+#endif
+    // === REEX END ===
     const int64_t n_embd_head = hparams.n_embd_head_v();
 
     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -106,6 +118,12 @@ llama_model_llama::graph<embed>::graph(const llama_model & model, const llm_grap
     ggml_tensor * inpL;
 
     inpL = build_inp_embd(model.tok_embd);
+
+    // === REEX BEGIN: round consumed embeddings without changing the injection tensor ===
+#ifdef GGML_REEX_BF16_PIPELINE
+    inpL = pipeline_boundary(inpL, "reex_glmasr_bf16_input_consumed", -1);
+#endif
+    // === REEX END ===
 
     // inp_pos - contains the positions
     ggml_tensor * inp_pos = build_inp_pos();
@@ -155,6 +173,13 @@ llama_model_llama::graph<embed>::graph(const llama_model & model, const llm_grap
                     ext_factor, attn_factor, beta_fast, beta_slow
                     );
 
+            // === REEX BEGIN: round the local LLAMA Q/K RoPE outputs ===
+#ifdef GGML_REEX_BF16_PIPELINE
+            Qcur = pipeline_boundary(Qcur, "reex_glmasr_bf16_q_rope", il);
+            Kcur = pipeline_boundary(Kcur, "reex_glmasr_bf16_k_rope", il);
+#endif
+            // === REEX END ===
+
             cb(Qcur, "Qcur", il);
             cb(Kcur, "Kcur", il);
             cb(Vcur, "Vcur", il);
@@ -176,6 +201,11 @@ llama_model_llama::graph<embed>::graph(const llama_model & model, const llm_grap
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
         ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
+        // === REEX BEGIN: round the LLAMA attention residual output ===
+#ifdef GGML_REEX_BF16_PIPELINE
+        ffn_inp = pipeline_boundary(ffn_inp, "reex_glmasr_bf16_attn_residual", il);
+#endif
+        // === REEX END ===
         cb(ffn_inp, "ffn_inp", il);
 
         // feed-forward network (non-MoE)
@@ -218,9 +248,26 @@ llama_model_llama::graph<embed>::graph(const llama_model & model, const llm_grap
             cb(cur, "ffn_moe_out", il);
         }
         cur = ggml_add(ctx0, cur, ffn_inp);
+        // === REEX BEGIN: round the LLAMA FFN residual output ===
+#ifdef GGML_REEX_BF16_PIPELINE
+        cur = pipeline_boundary(cur, "reex_glmasr_bf16_ffn_residual", il);
+#endif
+        // === REEX END ===
         cb(cur, "ffn_out", il);
 
+        // === REEX BEGIN: detect whether cvec changes the LLAMA activation ===
+#ifdef GGML_REEX_BF16_PIPELINE
+        ggml_tensor * cvec_input = cur;
+#endif
+        // === REEX END ===
         cur = build_cvec(cur, il);
+        // === REEX BEGIN: round cvec output only after an actual adapter update ===
+#ifdef GGML_REEX_BF16_PIPELINE
+        if (cur != cvec_input) {
+            cur = pipeline_boundary(cur, "reex_glmasr_bf16_cvec", il);
+        }
+#endif
+        // === REEX END ===
         cb(cur, "l_out", il);
 
         // input for next layer

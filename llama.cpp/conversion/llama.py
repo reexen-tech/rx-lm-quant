@@ -21,6 +21,9 @@ from .base import ModelBase, TextModel, gguf, logger
     "MixtralForCausalLM",
     "VLlama3ForCausalLM",
     "LlavaForConditionalGeneration",
+    # === REEX_GLM_ASR BEGIN: register the modern GLM-ASR text decoder ===
+    "GlmAsrForConditionalGeneration",
+    # === REEX_GLM_ASR END ===
     "VoxtralForConditionalGeneration",
     "LlamaForCausalLMEagle3",
     "Eagle3LlamaForCausalLM",
@@ -112,8 +115,10 @@ class LlamaModel(TextModel):
             original_dir_model = self.dir_model
             self.dir_model = self.target_model_dir
 
-        if self.origin_hf_arch == "GlmasrModel":
+        # === REEX_GLM_ASR BEGIN: reuse the GLM tokenizer for modern checkpoints ===
+        if self.origin_hf_arch in ("GlmasrModel", "GlmAsrForConditionalGeneration"):
             return self._set_vocab_glmedge()
+        # === REEX_GLM_ASR END ===
 
         if self.is_mistral_format:
             return self._set_vocab_mistral()

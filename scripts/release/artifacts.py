@@ -223,7 +223,7 @@ def main():
             if option == '--runtime-env-dir' and args.with_env and not directory.exists():
                 continue
             parser.error(f'{option} 目录不存在: {directory}')
-    version = (ROOT / 'VERSION').read_text().strip()
+    version = dependencies.load_project_version(ROOT / 'VERSION')
     destination = (args.output_dir or ROOT / '.release/export' / f'rx-lm-quant-v{version}').resolve()
     custom_runtime = args.runtime_env_dir.resolve() if args.runtime_env_dir else None
     if args.build_env_dir is not None:
@@ -254,7 +254,8 @@ def main():
             if not args.skip_build:
                 run('docker', 'buildx', 'bake', '-f', ROOT / 'docker/docker-bake.hcl', '--progress=plain',
                     '--set', f'{variant}.args.JOBS={args.jobs}', '--set', f'{variant}.args.BUILD_ENV_IMAGE={build_ref}',
-                    '--set', f'{variant}.output=type=local,dest={wheel_output}', variant, cwd=ROOT)
+                    '--set', f'{variant}.output=type=local,dest={wheel_output}', variant, cwd=ROOT,
+                    env={**os.environ, 'VERSION': version, 'ENV_VERSION': env_version})
                 if image_info(build_ref, 'build', variant, env_version)['Id'] != build['Id']:
                     raise RuntimeError('构建过程中 build-env 身份发生变化')
                 if source_digest() != fingerprint['source_sha256']:

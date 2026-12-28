@@ -530,6 +530,11 @@ enum projector_type {
     PROJECTOR_TYPE_QWEN2A,
     PROJECTOR_TYPE_QWEN3A,
     PROJECTOR_TYPE_GLMA,
+    // === REEX BEGIN: gated modern audio architecture ===
+#ifdef REEX_AUDIO_ADAPTERS
+    PROJECTOR_TYPE_GLMASR_NANO,
+#endif
+    // === REEX END ===
     PROJECTOR_TYPE_QWEN25O, // will be replaced by QWEN2A or QWEN25VL depending on clip_ctx
     PROJECTOR_TYPE_VOXTRAL,
     PROJECTOR_TYPE_VOXTRAL_RT,
@@ -611,6 +616,11 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_QWEN2A,            "qwen2a"},
     { PROJECTOR_TYPE_QWEN3A,            "qwen3a"},
     { PROJECTOR_TYPE_GLMA,              "glma"},
+    // === REEX BEGIN: gated modern audio architecture ===
+#ifdef REEX_AUDIO_ADAPTERS
+    { PROJECTOR_TYPE_GLMASR_NANO,        "glmasr_nano"},
+#endif
+    // === REEX END ===
     { PROJECTOR_TYPE_QWEN25O,           "qwen2.5o"},
     { PROJECTOR_TYPE_VOXTRAL,           "voxtral"},
     { PROJECTOR_TYPE_VOXTRAL_RT,        "voxtral_rt"},

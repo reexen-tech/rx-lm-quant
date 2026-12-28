@@ -1,0 +1,23 @@
+set(TARGET llama-text-logits)
+add_executable(${TARGET} reex_text_logits.cpp)
+target_link_libraries(${TARGET} PRIVATE llama-common vendor::hash Threads::Threads)
+target_compile_features(${TARGET} PRIVATE cxx_std_17)
+if (GGML_REEX_LUT)
+    target_compile_definitions(${TARGET} PRIVATE REEX_TEXT_LOGITS_BUILD_LUT=1)
+endif()
+if (GGML_REEX_BF16_PIPELINE)
+    target_compile_definitions(${TARGET} PRIVATE REEX_TEXT_LOGITS_BUILD_BF16_PIPELINE=1)
+endif()
+foreach(REEX_EVAL_OPTION IN ITEMS
+        GGML_REEX_LUT GGML_REEX_LUT_SFU GGML_REEX_LUT_SFU_TANH GGML_REEX_LUT_DIV_HIGH_PRECISION
+        GGML_REEX_BF16_PIPELINE GGML_REEX_GDN_STEP_BF16 GGML_REEX_BF16_FMA
+        REEX_SAGE_A8W8 GGML_USE_REEX_Q64 GGML_REEX_BF16_SCALE
+        GGML_REEX_LUT_NATIVE_SIN_COS GGML_REEX_LUT_NATIVE_EXP GGML_REEX_LUT_NATIVE_LOG
+        GGML_REEX_LUT_NATIVE_RECIPROCAL GGML_REEX_LUT_NATIVE_RSQRT GGML_REEX_LUT_NATIVE_SQRT)
+    if (${REEX_EVAL_OPTION})
+        target_compile_definitions(${TARGET} PRIVATE REEX_EVAL_BUILD_${REEX_EVAL_OPTION}=1)
+    endif()
+endforeach()
+if (LLAMA_TOOLS_INSTALL)
+    install(TARGETS ${TARGET} RUNTIME)
+endif()

@@ -13,6 +13,12 @@
 #include "llama.h"
 #include "../src/llama-ext.h"
 
+// === REEX BEGIN: modern audio context preflight uses the actual decoder context ===
+#ifdef REEX_AUDIO_ADAPTERS
+#include "../reex_mtmd/reex_glmasr_nano_mtmd.h"
+#endif
+// === REEX END ===
+
 #include "hash/hash.h"
 
 #include <algorithm>
@@ -210,6 +216,18 @@ int32_t mtmd_helper_eval_chunk_single(mtmd_context * ctx,
         bool logits_last,
         llama_pos * new_n_past) {
     GGML_ASSERT(n_batch > 0);
+    // === REEX BEGIN: protect direct single-chunk evaluation before changing KV state ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (reex_glmasr_nano_is_modern_context(ctx)) {
+        try {
+            reex_glmasr_nano_require_chunk_context(chunk, n_past, llama_n_ctx(lctx));
+        } catch (const std::exception & error) {
+            LOG_ERR("%s: %s\n", __func__, error.what());
+            return 1;
+        }
+    }
+#endif
+    // === REEX END ===
     int32_t ret;
     auto chunk_type = mtmd_input_chunk_get_type(chunk);
 
@@ -278,6 +296,18 @@ int32_t mtmd_helper_eval_chunks(mtmd_context * ctx,
                                 bool logits_last,
                                 llama_pos * new_n_past) {
     size_t n_chunks = mtmd_input_chunks_size(chunks);
+    // === REEX BEGIN: reject an oversized modern prompt before any chunk is evaluated ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (reex_glmasr_nano_is_modern_context(ctx)) {
+        try {
+            reex_glmasr_nano_require_chunks_context(chunks, n_past, llama_n_ctx(lctx));
+        } catch (const std::exception & error) {
+            LOG_ERR("%s: %s\n", __func__, error.what());
+            return 1;
+        }
+    }
+#endif
+    // === REEX END ===
     if (n_chunks == 0) {
         LOG_WRN("no chunks to eval\n");
         return 0;

@@ -116,6 +116,9 @@ TEXT_MODEL_MAP: dict[str, str] = {
     "Glm4vForConditionalGeneration": "glm",
     "Glm4vMoeForConditionalGeneration": "glm",
     "Glm5NextForConditionalGeneration": "glm",
+    # === REEX_GLM_ASR BEGIN: route modern GLM-ASR text checkpoints to Llama ===
+    "GlmAsrForConditionalGeneration": "llama",
+    # === REEX_GLM_ASR END ===
     "GlmForCausalLM": "chatglm",
     "GlmMoeDsaForCausalLM": "glm",
     "GlmOcrForConditionalGeneration": "glm",
@@ -351,6 +354,9 @@ MMPROJ_MODEL_MAP: dict[str, str] = {
     "Glm5vForConditionalGeneration": "kimivl",
     "GlmOcrForConditionalGeneration": "qwen3vl",
     "GlmasrModel": "ultravox",
+    # === REEX BEGIN: exact modern GLM-ASR audio architecture ===
+    "GlmAsrForConditionalGeneration": "ultravox",
+    # === REEX END ===
     "Granite4VisionForConditionalGeneration": "granite",
     "GraniteSpeechForConditionalGeneration": "granite",
     "GraniteSpeechPlusForConditionalGeneration": "granite",

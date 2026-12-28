@@ -1,8 +1,12 @@
 # rx-lm-quant 应用包发布
 
-产品 VERSION 保持独立；CPU/GPU 统一使用公共 `rx-quant-env` 的固定月份版本 `202610`，
-CPU、cu118、cu126 和 cu130 按变体交付和校验。版本规则详见 [公共环境](Shared_environment.md)。
-环境定义和构建材料由本仓库维护，应用安装与环境发布独立。
+只更新产品版本时，修改仓库根目录的 `VERSION`，并在 `CHANGELOG.md` 中为该版本填写
+唯一且非空的 `## [<版本>]` 章节。发布脚本将产品版本传给 Docker Bake，无需重新生成
+Bake 配置或依赖锁文件。
+
+公共 `rx-quant-env` 的版本由 `docker/variants.json` 中的 `environment_version` 指定。
+CPU、cu118、cu126 和 cu130 按变体交付和校验。环境定义和构建材料由本仓库维护，
+应用安装与环境发布独立。环境版本和复用规则见[公共环境](Shared_environment.md)。
 
 ## 日常发布
 
@@ -82,7 +86,8 @@ SageAttention 默认值来自应用 manifest，缓存身份包含产品源码、
 
 需要复用共享盘归档时，加上 `--runtime-env-dir /path/to/public-runtime-archives`。
 带 `--with-env` 时，该目录不存在会自动创建；已有归档损坏时会报错，不会覆盖。
-缺少本机环境镜像时，仍需通过两个环境目录参数导入已发布镜像。
+本机缺少 build 镜像时，用 `--build-env-dir` 指定归档目录。缺少 runtime 镜像时，脚本从
+`.release/runtime-images/<环境版本>/` 导入，归档位于其他目录时用 `--runtime-env-dir` 指定。
 
 交付目录布局如下，产品与公共环境独立，应用包内部不嵌入镜像：
 
@@ -171,6 +176,16 @@ sha256sum -c rx-lm-quant-v1.0.0-cpu-linux-amd64.tar.gz.sha256
 根 CHANGELOG 保留历史；打包前按 VERSION 校验并提取唯一且非空的当前版本，
 应用包和安装目录内的 CHANGELOG 均只保留当前版本内容，产品外层不再放置 CHANGELOG。
 已安装内容参与完整性校验。
+
+本机已有对应的 build 环境镜像时，可以在仓库根目录向 Docker Bake 显式传入 `VERSION`，
+构建 wheel 和 native 工具包。
+
+```bash
+VERSION="$(cat VERSION)" docker buildx bake -f docker/docker-bake.hcl cu126
+```
+
+产物位于 `.release/artifacts/<产品版本>/<环境版本>/cu126/`。应用包的组装与验收由发布脚本
+完成，步骤见[日常发布](#日常发布)。
 
 ## 验证
 

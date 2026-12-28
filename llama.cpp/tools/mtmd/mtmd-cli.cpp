@@ -10,6 +10,14 @@
 #include "mtmd.h"
 #include "mtmd-helper.h"
 
+// === REEX BEGIN: isolated modern audio CLI prompt and context adapters ===
+#ifdef REEX_AUDIO_ADAPTERS
+#include "../reex_mtmd/reex_glmasr_nano_cli.h"
+#include "../reex_mtmd/reex_glmasr_nano_mtmd.h"
+#include "../reex_mtmd/reex_glmasr_nano_prompt.h"
+#endif
+// === REEX END ===
+
 #include <vector>
 #include <limits.h>
 #include <cinttypes>
@@ -137,6 +145,14 @@ struct mtmd_cli_context {
 
         tmpls = common_chat_templates_init(model, params.chat_template);
         use_jinja = params.use_jinja;
+        // === REEX BEGIN: modern source templates require actual Jinja rendering ===
+#ifdef REEX_AUDIO_ADAPTERS
+        if (reex_glmasr_nano_is_modern_context(ctx_vision.get())) {
+            use_jinja = params.use_jinja = true;
+            n_batch = static_cast<int32_t>(llama_n_batch(lctx));
+        }
+#endif
+        // === REEX END ===
         chat_history.clear();
         LOG_INF("%s: chat template example:\n%s\n", __func__, common_chat_format_example(tmpls.get(), params.use_jinja, params.default_template_kwargs).c_str());
 
@@ -354,9 +370,23 @@ static int run_audio_stream(mtmd_cli_context & ctx, const std::string & fname, i
 static std::string chat_add_and_format(mtmd_cli_context & ctx, common_chat_msg & new_msg) {
     LOG_DBG("chat_add_and_format: new_msg.role='%s', new_msg.content='%s'\n",
         new_msg.role.c_str(), new_msg.content.c_str());
+    // === REEX BEGIN: route actual CLI media messages through source typed-audio semantics ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (reex_glmasr_nano_is_modern_context(ctx.ctx_vision.get())) {
+        reex_glmasr_nano_cli_prepare_message(new_msg, mtmd_default_marker());
+    }
+#endif
+    // === REEX END ===
     auto formatted = common_chat_format_single(ctx.tmpls.get(), ctx.chat_history,
         new_msg, new_msg.role == "user",
         ctx.use_jinja);
+    // === REEX BEGIN: retain source text boundaries while handing audio spans to MTMD ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (reex_glmasr_nano_is_modern_context(ctx.ctx_vision.get())) {
+        formatted = reex_glmasr_nano_normalize_prompt(formatted, mtmd_default_marker());
+    }
+#endif
+    // === REEX END ===
     ctx.chat_history.push_back(new_msg);
     return formatted;
 }
@@ -418,6 +448,19 @@ static int eval_message(mtmd_cli_context & ctx, common_chat_msg & msg) {
         LOG_ERR("Unable to tokenize prompt, res = %d\n", res);
         return 1;
     }
+
+    // === REEX BEGIN: reject an oversized modern CLI prompt before any KV writes ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (reex_glmasr_nano_is_modern_context(ctx.ctx_vision.get())) {
+        try {
+            reex_glmasr_nano_require_chunks_context(chunks.ptr.get(), ctx.n_past, llama_n_ctx(ctx.lctx));
+        } catch (const std::exception & error) {
+            LOG_ERR("%s: %s\n", __func__, error.what());
+            return 1;
+        }
+    }
+#endif
+    // === REEX END ===
 
     ctx.bitmaps.entries.clear();
     ctx.videos.clear();
@@ -542,6 +585,14 @@ int main(int argc, char ** argv) {
 
     mtmd_cli_context ctx(params);
     LOG_INF("%s: loading model: %s\n", __func__, params.model.path.c_str());
+
+    // === REEX BEGIN: source transcription request is the modern audio-only CLI default ===
+#ifdef REEX_AUDIO_ADAPTERS
+    if (reex_glmasr_nano_is_modern_context(ctx.ctx_vision.get())) {
+        params.prompt = reex_glmasr_nano_cli_default_prompt(params.prompt, params.image.size());
+    }
+#endif
+    // === REEX END ===
 
     bool is_single_turn = !params.prompt.empty() && !params.image.empty();
 

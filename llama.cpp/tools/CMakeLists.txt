@@ -34,6 +34,11 @@ else()
         add_subdirectory(reex-vision-perplexity)
     endif()
     # === REEX END: optional vision perplexity evaluation tool ===
+    # === REEX BEGIN: optional raw text logits evaluation tool ===
+    if (REEX_TEXT_LOGITS)
+        add_subdirectory(reex-text-logits)
+    endif()
+    # === REEX END: optional raw text logits evaluation tool ===
     if (GGML_RPC)
         add_subdirectory(rpc)
     endif()

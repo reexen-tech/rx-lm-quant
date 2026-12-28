@@ -4,6 +4,9 @@
 #include "llama-reex-ftype.h"
 #include "llama-ext.h"
 #include "llama.h"
+// === REEX BEGIN: GLM-ASR storage contract ===
+#include "reex/llama-reex-glmasr-quant.h"
+// === REEX END ===
 
 #include <algorithm>
 #include <cmath>
@@ -1137,6 +1140,8 @@ static void init_quantize_state_counters(quantize_state_impl & qs, std::vector<t
 // main quantization driver
 //
 
+
+
 static void llama_model_quantize_impl(const std::string & fname_inp, const std::string & fname_out, const llama_model_quantize_params * params) {
     llama_ftype ftype = params->ftype;
 
@@ -1240,6 +1245,11 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         }
     }
 
+    // === REEX BEGIN: derive GLM-ASR storage metadata from this input ===
+    const auto glmasr_role = params->only_copy ? glmasr_quant_role::none :
+        reex_glmasr_prepare_quantization(ml.metadata, ctx_out.get(), ftype);
+    // === REEX END ===
+
     std::map<int, std::string> mapped;
     int blk_id = 0;
 
@@ -1292,6 +1302,9 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
         }
     }
     std::vector<gguf_context_ptr> ctx_outs(n_split);
+    if (glmasr_role == glmasr_quant_role::audio && n_split > 1) {
+        throw std::runtime_error("GLM-ASR audio projector must be stored in a single GGUF");
+    }
     ctx_outs[0] = std::move(ctx_out);
 
     // flag for --dry-run
@@ -1319,6 +1332,12 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             metadata[i].target_type = tensor->type;
         }
 
+        // === REEX BEGIN: validate the common selector against the GLM-ASR storage declaration ===
+        if (glmasr_role != glmasr_quant_role::none && (tensor->type != GGML_TYPE_BF16 ||
+                metadata[i].target_type != (ggml_n_dims(tensor) == 2 ? default_type : GGML_TYPE_BF16))) {
+            throw std::runtime_error("unsupported GLM-ASR-Nano source/target tensor type: " + metadata[i].name);
+        }
+        // === REEX END ===
         metadata[i].requires_imatrix = tensor_requires_imatrix(tensor->name, metadata[i].target_type, ftype);
 
         if (params->imatrix) {
@@ -1362,9 +1381,15 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
 
     int cur_split = -1;
     std::ofstream fout;
+    std::string current_output;
     auto close_ofstream = [&]() {
         // Write metadata and close file handler
         if (fout.is_open()) {
+            // === REEX BEGIN: finalize the audio payload digest before writing the header ===
+            if (glmasr_role == glmasr_quant_role::audio) {
+                reex_glmasr_finish_audio_quantization(ctx_outs[cur_split].get(), current_output, fout);
+            }
+            // === REEX END ===
             fout.seekp(0);
             std::vector<uint8_t> data(gguf_get_meta_size(ctx_outs[cur_split].get()));
             gguf_get_meta_data(ctx_outs[cur_split].get(), data.data());
@@ -1382,6 +1407,7 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             fname = std::string(split_path.data());
         }
 
+        current_output = fname;
         fout = std::ofstream(fname, std::ios::binary);
         fout.exceptions(std::ofstream::failbit); // fail fast on write errors
         const size_t meta_size = gguf_get_meta_size(ctx_outs[cur_split].get());

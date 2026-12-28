@@ -3,6 +3,7 @@
 #include "ggml.h"
 
 #include <cstdint>
+#include <cstring>
 
 struct llama_hparams;
 
@@ -33,6 +34,13 @@ ggml_tensor * reex_sage_mul_mat_a8w8(
 
 void reex_sage_tag_mm(ggml_tensor * tensor, reex_sage_mm_kind kind, float q_scale_input = 1.0f);
 
+// Caller owns the runtime gate. Audio and text share the CUDA node format.
+inline void reex_sage_write_mm_tag(ggml_tensor * tensor, reex_sage_mm_kind kind, float q_scale_input) {
+    const int32_t tag = int32_t(kind);
+    std::memcpy(tensor->op_params + 1, &tag, sizeof(tag));
+    std::memcpy(tensor->op_params + 2, &q_scale_input, sizeof(q_scale_input));
+}
+
 // KV-cache generation. CUDA reuses a packed prefix only while this value is unchanged.
 // FLASH_ATTN_EXT stores it in op_params[6..7], MUL_MAT in op_params[4..5]. 0 means "do not reuse".
 void reex_sage_stamp_epoch(ggml_tensor * node, uint64_t epoch);
@@ -47,7 +55,15 @@ enum reex_sage_v_layout : int32_t {
 
 // FLASH_ATTN_EXT: op_params[8]=layout [9]=layer+1 [10]=swa
 // MUL_MAT:        op_params[6]=layout [7]=layer+1 [8]=swa
-void reex_sage_stamp_meta(ggml_tensor * node, int layout, int il, bool swa);
+inline void reex_sage_stamp_meta(ggml_tensor * node, int layout, int il, bool swa) {
+    if (!node || (node->op != GGML_OP_FLASH_ATTN_EXT && node->op != GGML_OP_MUL_MAT)) {
+        return;
+    }
+    const int offset = node->op == GGML_OP_FLASH_ATTN_EXT ? 8 : 6;
+    node->op_params[offset] = layout;
+    node->op_params[offset + 1] = il >= 0 ? il + 1 : 0;
+    node->op_params[offset + 2] = swa ? 1 : 0;
+}
 
 void reex_sage_attach_mask(ggml_tensor * tensor, ggml_tensor * mask);
 
