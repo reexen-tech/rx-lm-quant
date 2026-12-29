@@ -11,7 +11,8 @@
 
 #include "reex_a16w4g64.cuh"
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-reduce.cuh"
 #include "reex/ggml-reex-q64-common.h"
 
 #include <stdint.h>

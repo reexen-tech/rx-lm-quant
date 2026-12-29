@@ -50,7 +50,7 @@ static void glmasr_check_sage_placement(ggml_cgraph * graph, int n_layer) {
     }
 }
 
-void reex_glmasr_nano_set_inputs(ggml_cgraph * graph, const clip_hparams & hparams) {
+void reex_glmasr_nano_set_inputs(ggml_cgraph * graph, const mtmd_hparams & hparams) {
     if (glmasr_sage_audio_enabled()) {
         glmasr_check_sage_placement(graph, hparams.n_layer);
     }
@@ -146,7 +146,7 @@ ggml_tensor * reex_glmasr_nano_graph::rotary(
 }
 
 ggml_tensor * reex_glmasr_nano_graph::attention(
-        ggml_tensor * input, const clip_layer & layer,
+        ggml_tensor * input, const mtmd_layer & layer,
         ggml_tensor * cosine, ggml_tensor * sine, int index) const {
     const int64_t frames = input->ne[1];
     ggml_tensor * query = linear(input, layer.q_w, layer.q_b);
@@ -212,7 +212,7 @@ ggml_cgraph * reex_glmasr_nano_graph::build() {
             encoder_frames % hparams.proj_stack_factor != 0) {
         throw std::runtime_error("GLM-ASR-Nano graph requires one full mel window with stack-aligned encoder frames");
     }
-    if (flash_attn_type == CLIP_FLASH_ATTN_TYPE_ENABLED) {
+    if (flash_attn_type == MTMD_FLASH_ATTN_TYPE_ENABLED) {
         throw std::runtime_error("GLM-ASR-Nano M2 graph requires FlashAttention disabled");
     }
 

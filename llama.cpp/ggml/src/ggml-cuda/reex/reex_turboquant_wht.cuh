@@ -20,7 +20,7 @@
 
 #ifdef REEX_TURBOQUANT
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
 
 #include <cuda_runtime.h>
 #include <stdint.h>

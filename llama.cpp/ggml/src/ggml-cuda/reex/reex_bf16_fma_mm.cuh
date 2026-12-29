@@ -1,7 +1,9 @@
 // === REEX BEGIN: SIMT GEMM with BF16 FMA (2D mul_mat + 3D mul_mat_id) ===
 #pragma once
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-reduce.cuh"
+#include "ggml-cuda/common-launch.cuh"
 
 #ifdef GGML_REEX_BF16_FMA
 

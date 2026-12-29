@@ -2,7 +2,7 @@
 
 #ifdef REEX_AUDIO_ADAPTERS
 
-#include "clip-model.h"
+#include "mtmd-model.h"
 #include "gguf.h"
 
 #include <functional>
@@ -202,7 +202,7 @@ int main(int argc, char ** argv) {
     });
     check.test("reviewed-hparams", [&]() {
         model_metadata baseline(path);
-        clip_hparams hparams;
+        mtmd_hparams hparams;
         reex_glmasr_nano_load_hparams(baseline.metadata, hparams);
         require(hparams.n_embd == 1280 && hparams.n_ff == 5120 && hparams.n_layer == 32 &&
                 hparams.n_head == 20 && hparams.n_head_kv == 20 && hparams.n_embd_head == 64 &&
@@ -215,7 +215,7 @@ int main(int argc, char ** argv) {
     });
     check.test("conv-projector-tensor-assignments", [&]() {
         model_metadata baseline(path);
-        clip_model model;
+        mtmd_model model;
         std::set<std::string> requested;
         reex_glmasr_nano_load_tensor_fields(model, [&](const std::string & name, bool required) {
             require(required && requested.insert(name).second, "optional or duplicate required tensor assignment");

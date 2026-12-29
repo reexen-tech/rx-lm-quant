@@ -28,12 +28,15 @@ llama_memory_hybrid::llama_memory_hybrid(
                             /* common */
                  uint32_t   n_seq_max,
                  uint32_t   n_rs_seq,
+                     bool   rs_replay,
                      bool   offload,
                     bool   unified,
                     bool   reex_custom_unified_split,
                             /* layer filters */
     const layer_filter_cb & filter_attn,
     const layer_filter_cb & filter_recr,
+               const char * attn_mmap_dir,
+    const layer_filter_cb & filter_attn_mmap,
                             /* REEX_TURBOQUANT */
     const llama_cparams *   cparams) :
     hparams(model.hparams),
@@ -59,6 +62,9 @@ llama_memory_hybrid::llama_memory_hybrid(
         nullptr,
         nullptr,
         "",
+        false,
+        attn_mmap_dir,
+        filter_attn_mmap,
         cparams
     )),
     mem_recr(new llama_memory_recurrent(
@@ -70,6 +76,7 @@ llama_memory_hybrid::llama_memory_hybrid(
         rs_size,
         n_seq_max,
         n_rs_seq,
+        rs_replay,
         reex_custom_unified_split,
         filter_recr == nullptr ?
             [&](int32_t il) { return hparams.is_recr(il); }
@@ -192,6 +199,10 @@ llama_pos llama_memory_hybrid::seq_pos_min(llama_seq_id seq_id) const {
 llama_pos llama_memory_hybrid::seq_pos_max(llama_seq_id seq_id) const {
     // the max of the total cache is the min of the two caches' max values
     return std::min(mem_attn->seq_pos_max(seq_id), mem_recr->seq_pos_max(seq_id));
+}
+
+uint32_t llama_memory_hybrid::n_layers_in_file() const {
+    return mem_attn->n_layers_in_file();
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_memory_hybrid::memory_breakdown() const {

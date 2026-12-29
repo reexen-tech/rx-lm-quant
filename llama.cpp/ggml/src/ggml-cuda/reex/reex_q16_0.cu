@@ -71,23 +71,27 @@ static void quantize_q16_0_cuda(
 template <int ncols_tile, bool has_ids>
 static __global__ void mul_mat_q16_0_kernel(
         const block_q16_0 * __restrict__ vx, const block_q16_0 * __restrict__ vy,
-        const int32_t * __restrict__ ids_dst, const int32_t * __restrict__ expert_bounds,
+        const int32_t * __restrict__ ids_dst, const ggml_cuda_mm_id_tile_spec * __restrict__ tiles,
         float * __restrict__ dst,
         const int nblocks, const int nrows_x,
         const int stride_row_x, const int stride_channel_x, const int stride_col_dst,
         const int ncols_dst) {
 
     const int lane = threadIdx.x;
-    const int row  = blockIdx.x*blockDim.y + threadIdx.y;
+    const int row  = (has_ids ? blockIdx.y : blockIdx.x)*blockDim.y + threadIdx.y;
 
     int col_lo;
     int col_hi;
     const block_q16_0 * x = vx;
 
     if constexpr (has_ids) {
-        const int expert = blockIdx.y;
-        col_lo = expert_bounds[expert];
-        col_hi = expert_bounds[expert + 1];
+        const auto tile = tiles[blockIdx.x];
+        if (tile.expert < 0 || tile.col_low >= tile.col_high) {
+            return;
+        }
+        const int expert = tile.expert;
+        col_lo = tile.col_low;
+        col_hi = tile.col_high;
         x += (int64_t) expert*stride_channel_x;
     } else {
         col_lo = 0;
@@ -155,32 +159,33 @@ static __global__ void mul_mat_q16_0_kernel(
 template <int ncols_tile>
 static void launch_mul_mat_q16_0(
         const block_q16_0 * vx, const block_q16_0 * vy,
-        const int32_t * ids_dst, const int32_t * expert_bounds, float * dst,
+        const int32_t * ids_dst, const ggml_cuda_mm_id_tile_spec * tiles, float * dst,
         const int nblocks, const int nrows_x, const int stride_row_x, const int stride_channel_x,
         const int stride_col_dst, const int ncols_dst, const int nchannels, cudaStream_t stream) {
 
     const dim3 block_dims(WARP_SIZE, WARPS_Q16_0, 1);
-    const dim3 block_nums((nrows_x + WARPS_Q16_0 - 1) / WARPS_Q16_0, nchannels, 1);
+    const int row_blocks = (nrows_x + WARPS_Q16_0 - 1) / WARPS_Q16_0;
+    const dim3 block_nums = tiles ? dim3(nchannels, row_blocks, 1) : dim3(row_blocks, 1, 1);
 
-    if (expert_bounds) {
+    if (tiles) {
         mul_mat_q16_0_kernel<ncols_tile, true><<<block_nums, block_dims, 0, stream>>>(
-            vx, vy, ids_dst, expert_bounds, dst,
+            vx, vy, ids_dst, tiles, dst,
             nblocks, nrows_x, stride_row_x, stride_channel_x, stride_col_dst, ncols_dst);
     } else {
         mul_mat_q16_0_kernel<ncols_tile, false><<<block_nums, block_dims, 0, stream>>>(
-            vx, vy, ids_dst, expert_bounds, dst,
+            vx, vy, ids_dst, tiles, dst,
             nblocks, nrows_x, stride_row_x, stride_channel_x, stride_col_dst, ncols_dst);
     }
 }
 
 static void launch_mul_mat_q16_0_switch_tile(
         const block_q16_0 * vx, const block_q16_0 * vy,
-        const int32_t * ids_dst, const int32_t * expert_bounds, float * dst,
+        const int32_t * ids_dst, const ggml_cuda_mm_id_tile_spec * tiles, float * dst,
         const int nblocks, const int nrows_x, const int stride_row_x, const int stride_channel_x,
         const int stride_col_dst, const int ncols_dst, const int nchannels,
         const int64_t ncols_hint, cudaStream_t stream) {
 
-#define LAUNCH_Q16_0(tile) launch_mul_mat_q16_0<tile>(vx, vy, ids_dst, expert_bounds, dst, \
+#define LAUNCH_Q16_0(tile) launch_mul_mat_q16_0<tile>(vx, vy, ids_dst, tiles, dst, \
         nblocks, nrows_x, stride_row_x, stride_channel_x, stride_col_dst, ncols_dst, nchannels, stream)
 
     if (ncols_hint <= 1) {
@@ -251,13 +256,16 @@ void ggml_cuda_mul_mat_q16_0(
 
         ggml_cuda_pool_alloc<int32_t> ids_src1     (ctx.pool(), n_slots);
         ggml_cuda_pool_alloc<int32_t> ids_dst      (ctx.pool(), n_slots);
-        ggml_cuda_pool_alloc<int32_t> expert_bounds(ctx.pool(), ne02 + 1);
+        constexpr int tile_width = 32;
+        const int64_t n_tiles = ggml_cuda_mm_ids_n_tiles(ne02, n_slots, tile_width);
+        ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> tiles(ctx.pool(), n_tiles);
 
         const int si1  = ids->nb[1] / ggml_element_size(ids);
         const int sis1 = nb12 / nb11;
 
         ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(),
-            expert_bounds.get(), ne02, ne12, n_expert_used, ne11, si1, sis1, /*write_inverse =*/ false, stream);
+            tiles.get(), ne02, ne12, n_expert_used, ne11, tile_width, si1, sis1, /*write_inverse =*/ false,
+            vd, ne0, nb1/sizeof(float), nb2/sizeof(float), dst->type, stream);
         CUDA_CHECK(cudaGetLastError());
 
         ggml_cuda_pool_alloc<block_q16_0> src1_q(ctx.pool(), n_slots*nblocks);
@@ -270,8 +278,8 @@ void ggml_cuda_mul_mat_q16_0(
         // after the average number of tokens routed to one expert.
         const int64_t ncols_hint = (n_slots + ne02 - 1) / ne02;
 
-        launch_mul_mat_q16_0_switch_tile(vx, src1_q.get(), ids_dst.get(), expert_bounds.get(), vd,
-            nblocks, ne01, stride_row_x, stride_channel_x, ne0, 0, ne02, ncols_hint, stream);
+        launch_mul_mat_q16_0_switch_tile(vx, src1_q.get(), ids_dst.get(), tiles.get(), vd,
+            nblocks, ne01, stride_row_x, stride_channel_x, ne0, 0, n_tiles, ncols_hint, stream);
     } else {
         GGML_ASSERT(ne02 == 1 && ne03 == 1);
         GGML_ASSERT(nb3 == (size_t) ne2*nb2);

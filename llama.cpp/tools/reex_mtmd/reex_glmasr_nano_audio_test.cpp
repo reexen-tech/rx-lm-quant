@@ -17,8 +17,8 @@ using json = nlohmann::ordered_json;
 namespace fs = std::filesystem;
 
 namespace {
-clip_hparams parameters() {
-    clip_hparams result{};
+mtmd_hparams parameters() {
+    mtmd_hparams result{};
     result.audio_sample_rate = 16000;
     result.n_mel_bins = 128;
     result.audio_n_fft = 400;
@@ -137,9 +137,9 @@ int self_test() {
                     [](float value) { return value == -1.5f; });
             }), "oversized audio caps before discarded-tail validation", passed);
 
-    int32_t clip_hparams::* const fields[] = {&clip_hparams::audio_sample_rate, &clip_hparams::n_mel_bins,
-        &clip_hparams::audio_n_fft, &clip_hparams::audio_window_len, &clip_hparams::audio_hop_len,
-        &clip_hparams::audio_chunk_len};
+    int32_t mtmd_hparams::* const fields[] = {&mtmd_hparams::audio_sample_rate, &mtmd_hparams::n_mel_bins,
+        &mtmd_hparams::audio_n_fft, &mtmd_hparams::audio_window_len, &mtmd_hparams::audio_hop_len,
+        &mtmd_hparams::audio_chunk_len};
     for (auto field : fields) {
         auto invalid = hparams;
         ++(invalid.*field);

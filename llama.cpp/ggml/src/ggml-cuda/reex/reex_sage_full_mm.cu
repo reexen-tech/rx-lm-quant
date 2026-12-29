@@ -1,4 +1,5 @@
 #include "reex_sage_full_mm.cuh"
+#include "reex/reex_sage_mm.h"
 #include "reex_sage_quant.cuh"
 #include "reex_sage_registry.cuh"
 
@@ -1475,7 +1476,7 @@ bool reex_sage_try_full_mm(
         if (!(q_scale_input > 0.0f) || !std::isfinite(q_scale_input)) {
             q_scale_input = 1.0f;
         }
-        const ggml_tensor * mask = dst->src[2];
+        const ggml_tensor * mask = dst->src[REEX_SAGE_MM_MASK_SRC];
         const char * mask_ptr = mask ? (const char *) mask->data : nullptr;
         const ggml_type mask_type = mask ? mask->type : GGML_TYPE_F32;
         const size_t mask_nb0 = mask ? mask->nb[0] : 0;
@@ -1657,7 +1658,7 @@ bool reex_sage_try_full_mm(
         const int DV = v_fa_layout ? int(src0->ne[0]) : int(src0->ne[1]);
         const int NQ = int(src1->ne[1]);
         const int gqa = int(src1->ne[2] / src0->ne[2]);
-        const ggml_tensor * mask = dst->src[2];
+        const ggml_tensor * mask = dst->src[REEX_SAGE_MM_MASK_SRC];
         const char * mask_ptr = mask ? (const char *) mask->data : nullptr;
         const ggml_type mask_type = mask ? mask->type : GGML_TYPE_F32;
         const size_t mask_nb0 = mask ? mask->nb[0] : 0;

@@ -2,7 +2,7 @@
 
 #ifdef REEX_AUDIO_ADAPTERS
 
-#include "clip-model.h"
+#include "mtmd-model.h"
 #include "reex_audio_quant_plan.h"
 #include "../../src/llama-reex-ftype.h"
 #include "../../src/reex/llama-reex-glmasr-quant.h"
@@ -412,7 +412,7 @@ void reex_glmasr_nano_require_payload_read(
     }
 }
 
-void reex_glmasr_nano_load_hparams(const gguf_context * metadata, clip_hparams & hparams) {
+void reex_glmasr_nano_load_hparams(const gguf_context * metadata, mtmd_hparams & hparams) {
     reex_glmasr_nano_validate_metadata(metadata);
     hparams.n_embd = 1280;
     hparams.n_ff = 5120;
@@ -437,7 +437,7 @@ void reex_glmasr_nano_load_hparams(const gguf_context * metadata, clip_hparams &
 }
 
 void reex_glmasr_nano_load_tensor_fields(
-        clip_model & model,
+        mtmd_model & model,
         const std::function<ggml_tensor *(const std::string &, bool)> & get_tensor) {
     model.conv1d_1_w = get_tensor("a.conv1d.1.weight", true);
     model.conv1d_1_b = get_tensor("a.conv1d.1.bias", true);

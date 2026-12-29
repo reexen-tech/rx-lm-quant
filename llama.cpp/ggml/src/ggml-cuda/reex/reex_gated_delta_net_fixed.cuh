@@ -1,6 +1,7 @@
 #pragma once
 
-#include "ggml-cuda/common.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-launch.cuh"
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 

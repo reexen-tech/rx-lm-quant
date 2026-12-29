@@ -4,6 +4,9 @@
 #ifdef GGML_REEX_GDN_STEP_BF16
 
 #include "../convert.cuh"
+#include "../common-arch.cuh"
+#include "../common-context.cuh"
+#include "../common-math.cuh"
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
@@ -117,7 +120,7 @@ bool ggml_cuda_should_use_reex_gdn_bf16_mm(
     if (!GGML_CUDA_CC_IS_NVIDIA(cc) || !bf16_mma_hardware_available(cc)) {
         return false;
     }
-    if (!fast_fp16_available(cc) || ggml_prec(dst->op_params[0]) != GGML_PREC_DEFAULT) {
+    if (!fast_fp16_available(cc) || ggml_prec_get_acc(dst) != GGML_PREC_UNDEFINED) {
         return false;
     }
     if (!ggml_is_contiguous(dst)) {
@@ -136,10 +139,10 @@ bool ggml_cuda_should_use_reex_gdn_bf16_mm(
     if (dst->ne[2] != src1->ne[2] || dst->ne[3] != src1->ne[3]) {
         return false;
     }
-    if (src1->ne[2] % src0->ne[2] != 0 || src1->ne[3] % src0->ne[3] != 0) {
+    if (src0->ne[2] < 1 || src0->ne[3] < 1) {
         return false;
     }
-    if (src0->ne[2] < 1 || src0->ne[3] < 1) {
+    if (src1->ne[2] % src0->ne[2] != 0 || src1->ne[3] % src0->ne[3] != 0) {
         return false;
     }
 
@@ -149,10 +152,9 @@ bool ggml_cuda_should_use_reex_gdn_bf16_mm(
     if (src0->nb[0] != ts0 || src1->nb[0] != ts1 || dst->nb[0] != tsd) {
         return false;
     }
-    if (src0->nb[1] % (2 * ts0) != 0 || src1->nb[1] % (2 * ts1) != 0) {
-        return false;
-    }
-    return true;
+    // Both packed loads must stay aligned at the view origin and in every batch.
+    return ggml_cuda_is_aligned(src0, sizeof(nv_bfloat162)) &&
+           ggml_cuda_is_aligned(src1, sizeof(nv_bfloat162));
 #endif
 }
 

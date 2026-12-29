@@ -4,44 +4,36 @@
 
 #include "reex_glmasr_nano_audio.h"
 #include "reex_glmasr_nano_prompt.h"
-#include "../mtmd/clip-impl.h"
+#include "../mtmd/mtmd-subcontext.h"
 
 #include <limits>
 #include <stdexcept>
 
 void reex_glmasr_nano_validate_loaded_pair(
-        const char * path, const llama_model * text_model, clip_init_result & loaded, bool no_alloc) {
-    if (!loaded.ctx_a || clip_get_projector_type(loaded.ctx_a) != PROJECTOR_TYPE_GLMASR_NANO ||
+        const char * path, const llama_model * text_model, const mtmd_models & loaded, bool no_alloc) {
+    if (!loaded.a || loaded.a->proj_type != PROJECTOR_TYPE_GLMASR_NANO ||
             (no_alloc && !text_model)) {
         return;
     }
-    try {
-        reex_glmasr_nano_validate_text_pair(path, text_model);
-    } catch (...) {
-        clip_free(loaded.ctx_a);
-        clip_free(loaded.ctx_v);
-        clip_free(loaded.ctx_gen_a);
-        loaded = {};
-        throw;
-    }
+    reex_glmasr_nano_validate_text_pair(path, text_model);
 }
 
-size_t reex_glmasr_nano_valid_audio_tokens(const mtmd_audio_mel & mel) {
-    const int64_t count = reex_glmasr_nano_audio_token_count(mel.n_len_org);
-    if (count < 0 || mel.n_len != REEX_GLMASR_AUDIO_MEL_FRAMES || mel.n_mel != 128 ||
-            mel.data.size() != static_cast<size_t>(mel.n_len * mel.n_mel)) {
+size_t reex_glmasr_nano_valid_audio_tokens(const mtmd_image_f32 & mel) {
+    const int64_t count = reex_glmasr_nano_audio_token_count(mel.audio_n_len_org);
+    if (count < 0 || mel.nx() != REEX_GLMASR_AUDIO_MEL_FRAMES || mel.ny() != 128 ||
+            mel.get_ro_buf().size() != static_cast<size_t>(mel.nx() * mel.ny())) {
         throw std::runtime_error("modern audio window or effective mel length is invalid");
     }
     return static_cast<size_t>(count);
 }
 
-bool reex_glmasr_nano_encode_valid_audio(clip_ctx * context, const clip_image_f32_batch * batch,
+bool reex_glmasr_nano_encode_valid_audio(mtmd_subcontext * context, const mtmd_image_f32_batch * batch,
         size_t valid_tokens, int threads, std::vector<float> & output) {
     if (!context || !batch || batch->entries.size() != 1 || !batch->is_audio) {
         return false;
     }
-    const int full_tokens = clip_n_output_tokens(context, &batch->entries[0]);
-    const int width = clip_n_mmproj_embd(context);
+    const int full_tokens = context->model.n_output_tokens(&batch->entries[0]);
+    const int width = context->model.n_mmproj_embd();
     if (full_tokens <= 0 || width <= 0 || valid_tokens > static_cast<size_t>(full_tokens) ||
             static_cast<size_t>(full_tokens) > std::numeric_limits<size_t>::max() / static_cast<size_t>(width)) {
         return false;
@@ -52,7 +44,7 @@ bool reex_glmasr_nano_encode_valid_audio(clip_ctx * context, const clip_image_f3
     }
     // The graph computes its complete padded window; crop only the returned projector prefix.
     std::vector<float> full(static_cast<size_t>(full_tokens) * width);
-    if (!clip_image_batch_encode(context, threads, batch, full) || full.size() != static_cast<size_t>(full_tokens) * width) {
+    if (!context->encode_batch(threads, batch, full) || full.size() != static_cast<size_t>(full_tokens) * width) {
         return false;
     }
     output.assign(full.begin(), full.begin() + valid_tokens * width);

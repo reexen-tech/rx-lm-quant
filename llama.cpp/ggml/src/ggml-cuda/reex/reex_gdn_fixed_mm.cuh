@@ -2,7 +2,7 @@
 
 #ifdef GGML_REEX_LINEAR_ATTN_FIXED_SIM
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
 
 bool ggml_cuda_reex_gdn_fixed_mm_tagged(const ggml_tensor * dst);
 bool ggml_cuda_reex_gdn_fixed_mul_tagged(const ggml_tensor * dst);

@@ -8,6 +8,7 @@
 #include "gguf.h"
 #include "llama.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -103,14 +104,20 @@ model_ptr load_no_bias_model(gguf_context * meta, const llama_model_params & par
     const ggml_init_params init = {4 * 1024 * 1024 + size_t(n_layer) * 256 * 1024, nullptr, false};
     std::unique_ptr<ggml_context, decltype(&ggml_free)> tensors(ggml_init(init), ggml_free);
     const auto add = [&](const std::string & name, int64_t rows, int64_t columns = 1, int64_t experts = 1) {
+        // Match the dense GLM-ASR GGUFs: even Q4 models retain BF16 norm weights.
+        const bool norm = name.find("norm") != std::string::npos;
+        const ggml_type vector_type = norm && !moe ? GGML_TYPE_BF16 : GGML_TYPE_F32;
         auto * tensor = experts != 1 ? ggml_new_tensor_3d(tensors.get(), GGML_TYPE_F32, rows, columns, experts) :
-            columns == 1 ? ggml_new_tensor_1d(tensors.get(), GGML_TYPE_F32, rows) :
+            columns == 1 ? ggml_new_tensor_1d(tensors.get(), vector_type, rows) :
                 ggml_new_tensor_2d(tensors.get(), GGML_TYPE_F32, rows, columns);
         ggml_set_name(tensor, name.c_str());
-        float * values = static_cast<float *>(tensor->data);
-        const bool norm = name.find("norm") != std::string::npos;
-        for (int64_t i = 0; i < rows * columns * experts; ++i) {
-            values[i] = norm ? 1.0f : 0.03125f * std::sin(float(i + 1));
+        if (tensor->type == GGML_TYPE_BF16) {
+            std::fill_n(static_cast<ggml_bf16_t *>(tensor->data), rows, ggml_fp32_to_bf16(1.0f));
+        } else {
+            float * values = static_cast<float *>(tensor->data);
+            for (int64_t i = 0; i < rows * columns * experts; ++i) {
+                values[i] = norm ? 1.0f : 0.03125f * std::sin(float(i + 1));
+            }
         }
         gguf_add_tensor(meta, tensor);
     };
@@ -414,6 +421,9 @@ void sage_types(checks & check, ggml_cgraph * graph) {
             continue;
         }
         tag == REEX_SAGE_MM_QK ? ++qk : ++pv;
+        check.test(node->src[2] == nullptr && node->src[3] == nullptr,
+                "Sage mask must not occupy a MUL_MAT scale input");
+        check.test(node->src[4] != nullptr, "Sage keeps the attention mask as a graph dependency");
         check.test(node->type == GGML_TYPE_F32 && node->src[1]->type == GGML_TYPE_F32,
                 tag == REEX_SAGE_MM_QK ? "Sage QK F32 arithmetic carrier" : "Sage PV F32 arithmetic carrier");
         check.test(node->src[0]->type == (tag == REEX_SAGE_MM_QK ? GGML_TYPE_Q8_0 : GGML_TYPE_F16),

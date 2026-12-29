@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
 
 #ifdef REEX_SAGE_VISION
 bool reex_sage_vision_supported(const ggml_tensor * dst);

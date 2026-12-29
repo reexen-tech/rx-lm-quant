@@ -4,6 +4,8 @@
 #ifdef GGML_REEX_BF16_FMA
 
 #include "../convert.cuh"
+#include "../common-arch.cuh"
+#include "../common-math.cuh"
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
@@ -146,7 +148,7 @@ bool ggml_cuda_should_use_reex_bf16_fma_mm(
     }
     // TODO(GGML_REEX_BF16_FMA): PREC_F32 skips us (attention KQ). Same packed
     // BF16 FMA is possible for F32×F32 activation GEMM; left for later.
-    if (!fast_fp16_available(cc) || ggml_prec(dst->op_params[0]) != GGML_PREC_DEFAULT) {
+    if (!fast_fp16_available(cc) || ggml_prec_get_acc(dst) != GGML_PREC_UNDEFINED) {
         return false;
     }
 
@@ -239,7 +241,7 @@ bool ggml_cuda_should_use_reex_bf16_fma_mm_id(
     if (!GGML_CUDA_CC_IS_NVIDIA(cc) || !bf16_mma_hardware_available(cc)) {
         return false;
     }
-    if (!fast_fp16_available(cc) || ggml_prec(dst->op_params[0]) != GGML_PREC_DEFAULT) {
+    if (!fast_fp16_available(cc) || ggml_prec_get_acc(dst) != GGML_PREC_UNDEFINED) {
         return false;
     }
 

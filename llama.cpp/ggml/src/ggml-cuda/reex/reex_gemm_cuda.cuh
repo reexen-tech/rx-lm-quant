@@ -20,7 +20,8 @@
  *   3. ggml_cuda_mul_mat_reex_q16: 顶层调度入口
  */
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-reduce.cuh"
 #include <cstdint>
 
 /* ================================================================
@@ -64,4 +65,3 @@ extern "C" int  ggml_reex_cuda_get_q16_mul_mat_id_unsupported(void);
 // Internal trace hooks used by the CUDA dispatcher.
 void ggml_reex_cuda_note_q16_batch_fallback(void);
 void ggml_reex_cuda_note_q16_mul_mat_id_unsupported(void);
-

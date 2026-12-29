@@ -25,11 +25,14 @@ int64_t reex_glmasr_nano_audio_token_count(int64_t valid_mel);
 bool reex_glmasr_nano_audio_windows(size_t n_samples, std::vector<reex_glmasr_nano_audio_window> & windows);
 
 struct reex_glmasr_nano_audio_preprocessor : mtmd_audio_preprocessor {
-    explicit reex_glmasr_nano_audio_preprocessor(const clip_ctx * ctx) : mtmd_audio_preprocessor(ctx) {}
-    explicit reex_glmasr_nano_audio_preprocessor(const clip_hparams & hparams) : mtmd_audio_preprocessor(hparams) {}
+    explicit reex_glmasr_nano_audio_preprocessor(const mtmd_model * model) : mtmd_audio_preprocessor(model) {}
+    explicit reex_glmasr_nano_audio_preprocessor(const mtmd_hparams & hparams) : mtmd_audio_preprocessor(hparams, nullptr) {}
 
     void initialize() override;
-    bool preprocess(const float * samples, size_t n_samples, std::vector<mtmd_audio_mel> & output) const override;
+    bool preprocess(const float * samples, size_t n_samples, std::vector<mtmd_audio_mel> & output) const;
+    bool process(const float * samples, size_t n_samples, std::vector<mtmd_audio_mel> & output, bool) const override {
+        return preprocess(samples, n_samples, output);
+    }
 
   private:
     mtmd_audio_cache cache;

@@ -8,7 +8,8 @@
 // GEMM, so the only error against the F16 reference is the Q16_0 grid itself.
 #pragma once
 
-#include "../common.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-reduce.cuh"
 
 void ggml_cuda_mul_mat_q16_0(
     ggml_backend_cuda_context & ctx,

@@ -68,6 +68,7 @@ llama_memory_hybrid_iswa::llama_memory_hybrid_iswa(
         rs_size,
         n_seq_max,
         n_rs_seq,
+        false,
         reex_custom_unified_split,
         filter_recr == nullptr ?
             [&](int32_t il) { return hparams.is_recr(il); }
